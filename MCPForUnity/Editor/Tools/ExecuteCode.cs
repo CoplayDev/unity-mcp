@@ -218,7 +218,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 case "csc":
                     if (!BundledCscCompiler.IsAvailable)
-                        return new ErrorResponse("The Editor's bundled Roslyn compiler was not found (Data/DotNetSdkRoslyn/csc.dll on Data/NetCoreRuntime). Use compiler='roslyn' or 'codedom'.");
+                        return new ErrorResponse("The Editor's bundled Roslyn compiler was not found (Data/DotNetSdkRoslyn/csc.dll on Data/NetCoreRuntime, or Data/DotNetSdk/sdk/<version>/Roslyn/bincore/csc.dll from Unity 6.7). Use compiler='roslyn' or 'codedom'.");
                     compiled = BundledCscCompiler.Compile(wrappedSource, assemblyPaths, out var cscErrors, out _);
                     if (compiled == null)
                         return new ErrorResponse("Compilation failed", new { errors = OffsetErrors(cscErrors), compiler = "csc" });
@@ -889,7 +889,8 @@ namespace MCPForUnity.Editor.Tools
     }
     /// <summary>
     /// Compiles with the Roslyn compiler the Editor ships for its own script compilation
-    /// (<c>Data/DotNetSdkRoslyn/csc.dll</c> on <c>Data/NetCoreRuntime/dotnet</c>), out of process, through
+    /// (<c>Data/DotNetSdkRoslyn/csc.dll</c> on <c>Data/NetCoreRuntime/dotnet</c>, or the SDK in <c>Data/DotNetSdk</c>
+    /// from 6.7 on; see <see cref="Locate"/>), out of process, through
     /// its compiler server (<c>-shared</c>, VBCSCompiler), and loads the DLL it writes.
     /// <para>Why: the in-process Microsoft.CodeAnalysis backend runs on the Editor's Mono, which JIT-compiles
     /// Roslyn from scratch in every domain, so the first execute_code after each script change or domain
@@ -920,16 +921,49 @@ namespace MCPForUnity.Editor.Tools
             {
                 if (_available == null)
                 {
-                    string data = UnityEditor.EditorApplication.applicationContentsPath;
-                    string dotnet = Path.Combine(data, "NetCoreRuntime",
-                        Application.platform == RuntimePlatform.WindowsEditor ? "dotnet.exe" : "dotnet");
-                    string csc = Path.Combine(data, "DotNetSdkRoslyn", "csc.dll");
-                    _available = File.Exists(dotnet) && File.Exists(csc);
-                    _dotnetPath = dotnet;
-                    _cscPath = csc;
+                    _available = Locate(UnityEditor.EditorApplication.applicationContentsPath,
+                        Application.platform == RuntimePlatform.WindowsEditor ? "dotnet.exe" : "dotnet",
+                        out _dotnetPath, out _cscPath);
                 }
                 return _available.Value;
             }
+        }
+
+        /// <summary>
+        /// Finds the Editor's dotnet host and csc.dll. Two layouts ship: editors up to at least 6000.3 have a runtime and
+        /// a bare compiler (<c>Data/NetCoreRuntime/dotnet</c>, <c>Data/DotNetSdkRoslyn/csc.dll</c>); 6000.7 replaced
+        /// both with a full SDK (<c>Data/DotNetSdk/dotnet</c>, <c>Data/DotNetSdk/sdk/&lt;version&gt;/Roslyn/bincore/csc.dll</c>),
+        /// where only the first was looked for, so every compile there fell back to the in-process backend.
+        /// </summary>
+        internal static bool Locate(string data, string dotnetExe, out string dotnetPath, out string cscPath)
+        {
+            dotnetPath = Path.Combine(data, "NetCoreRuntime", dotnetExe);
+            cscPath = Path.Combine(data, "DotNetSdkRoslyn", "csc.dll");
+            if (File.Exists(dotnetPath) && File.Exists(cscPath))
+                return true;
+
+            string sdkRoot = Path.Combine(data, "DotNetSdk");
+            string sdkDotnet = Path.Combine(sdkRoot, dotnetExe);
+            string sdks = Path.Combine(sdkRoot, "sdk");
+            if (!File.Exists(sdkDotnet) || !Directory.Exists(sdks))
+                return false;
+            // The newest SDK that carries the compiler, should a future Editor ship more than one.
+            string sdkCsc = Directory.GetDirectories(sdks)
+                .Select(dir => new { dir, version = ParseVersion(Path.GetFileName(dir)) })
+                .OrderByDescending(x => x.version)
+                .Select(x => Path.Combine(x.dir, "Roslyn", "bincore", "csc.dll"))
+                .FirstOrDefault(File.Exists);
+            if (sdkCsc == null)
+                return false;
+            dotnetPath = sdkDotnet;
+            cscPath = sdkCsc;
+            return true;
+        }
+
+        private static Version ParseVersion(string name)
+        {
+            int dash = name.IndexOf('-');
+            return Version.TryParse(dash >= 0 ? name.Substring(0, dash) : name, out var v) ? v : new Version(0, 0);
         }
 
         /// <summary>

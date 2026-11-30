@@ -398,6 +398,62 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual("csc", result["data"]["compiler"].Value<string>());
         }
 
+        // Unity 6.7 ships a full .NET SDK in place of NetCoreRuntime + DotNetSdkRoslyn. Looking only
+        // for the old layout made every compile there fall back to the in-process backend, and the
+        // csc tests above report Inconclusive rather than fail, so it went unseen.
+        [Test]
+        public void Locate_FindsTheOldRuntimeAndCompilerLayout()
+        {
+            string data = FakeEditorData("NetCoreRuntime/dotnet.exe", "DotNetSdkRoslyn/csc.dll");
+            try
+            {
+                Assert.IsTrue(BundledCscCompiler.Locate(data, "dotnet.exe", out var dotnet, out var csc));
+                Assert.AreEqual(Path.Combine(data, "NetCoreRuntime", "dotnet.exe"), dotnet);
+                Assert.AreEqual(Path.Combine(data, "DotNetSdkRoslyn", "csc.dll"), csc);
+            }
+            finally { Directory.Delete(data, true); }
+        }
+
+        [Test]
+        public void Locate_FindsTheSdkLayout_NewestSdkWithACompiler()
+        {
+            string data = FakeEditorData(
+                "DotNetSdk/dotnet.exe",
+                "DotNetSdk/sdk/9.0.100/Roslyn/bincore/csc.dll",
+                "DotNetSdk/sdk/10.0.303/Roslyn/bincore/csc.dll",
+                "DotNetSdk/sdk/11.0.100-preview.1/readme.txt");
+            try
+            {
+                Assert.IsTrue(BundledCscCompiler.Locate(data, "dotnet.exe", out var dotnet, out var csc));
+                Assert.AreEqual(Path.Combine(data, "DotNetSdk", "dotnet.exe"), dotnet);
+                Assert.AreEqual(Path.Combine(data, "DotNetSdk", "sdk", "10.0.303", "Roslyn", "bincore", "csc.dll"), csc);
+            }
+            finally { Directory.Delete(data, true); }
+        }
+
+        [Test]
+        public void Locate_ReportsMissingWhenNeitherLayoutIsComplete()
+        {
+            string data = FakeEditorData("DotNetSdk/dotnet.exe", "DotNetSdkRoslyn/csc.dll");
+            try
+            {
+                Assert.IsFalse(BundledCscCompiler.Locate(data, "dotnet.exe", out _, out _));
+            }
+            finally { Directory.Delete(data, true); }
+        }
+
+        private static string FakeEditorData(params string[] files)
+        {
+            string data = Path.Combine(Path.GetTempPath(), "mcp-locate-" + Guid.NewGuid().ToString("N"));
+            foreach (var file in files)
+            {
+                string path = Path.Combine(data, file.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path, "");
+            }
+            return data;
+        }
+
         // ──────────────────── CodeDom backend ────────────────────
 
         // Regression for CoplayDev/unity-mcp#1144: large projects (~100+ asmdefs) blew past the
