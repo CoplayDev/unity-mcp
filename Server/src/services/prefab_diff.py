@@ -32,6 +32,7 @@ _HEX_FLOAT = re.compile(r"^0[xX]([0-9a-fA-F]{8}(?:[0-9a-fA-F]{8})?)(?:\([^()\r\n
 _YAML_TAG = "tag:yaml.org,2002:"
 _HEX_FLOAT_TAG = "!unity-hex-float"
 _TEXT_FIELDS = {"m_Name", "m_TagString", "m_EditorClassIdentifier", "fileID", "guid"}
+_MONO_BEHAVIOUR_NUMERIC_FIELDS = {"m_ObjectHideFlags", "m_Enabled", "m_EditorHideFlags"}
 _MISSING = object()
 _MAX_CHANGE_OUTPUT_BYTES = 256 * 1024
 _TRANSFORM_VECTORS = {"m_LocalPosition", "m_LocalRotation", "m_LocalScale", "m_LocalEulerAnglesHint"}
@@ -283,8 +284,10 @@ def _same_value(before: Any, after: Any) -> bool:
     return before == after
 
 
-def _report_value(value: Any, other: Any) -> Any:
+def _report_value(value: Any, other: Any, *, preserve_spelling: bool) -> Any:
     if isinstance(value, _Number):
+        if preserve_spelling:
+            return value.spelling
         if value.float32 is None and (
             value.hexadecimal or (
                 isinstance(other, _Number) and value.value == other.value and value.spelling != other.spelling
@@ -294,11 +297,17 @@ def _report_value(value: Any, other: Any) -> Any:
         return value.value
     if isinstance(value, dict):
         matching = other if isinstance(other, dict) else {}
-        return {key: _report_value(item, matching.get(key)) for key, item in value.items()}
+        preserve_spelling = preserve_spelling and not _is_reference(value)
+        return {
+            key: _report_value(item, matching.get(key), preserve_spelling=preserve_spelling)
+            for key, item in value.items()
+        }
     if isinstance(value, list):
         matching = other if isinstance(other, list) else []
-        return [_report_value(item, matching[index] if index < len(matching) else None)
-                for index, item in enumerate(value)]
+        return [
+            _report_value(item, matching[index] if index < len(matching) else None, preserve_spelling=preserve_spelling)
+            for index, item in enumerate(value)
+        ]
     return None if value is _MISSING else value
 
 
@@ -350,14 +359,16 @@ def compare_prefabs(before: str, after: str, *, max_changes: int = 200) -> dict[
                 if total > max_changes or remaining_bytes <= 0:
                     continue
                 kind = "added" if old_value is _MISSING else "removed" if new_value is _MISSING else "modified"
+                # Without the script schema, a numeric-looking value may be text.
+                preserve_spelling = document.class_id == "114" and field not in _MONO_BEHAVIOUR_NUMERIC_FIELDS
                 change = {
                     "object": prefab.path_to(owner),
                     "gameObjectFileId": owner,
                     "component": document.component,
                     "componentFileId": document.file_id,
                     "field": field,
-                    "oldValue": _report_value(old_value, new_value),
-                    "newValue": _report_value(new_value, old_value),
+                    "oldValue": _report_value(old_value, new_value, preserve_spelling=preserve_spelling),
+                    "newValue": _report_value(new_value, old_value, preserve_spelling=preserve_spelling),
                     "kind": kind,
                 }
                 # Count JSON escaping as well as the values themselves.

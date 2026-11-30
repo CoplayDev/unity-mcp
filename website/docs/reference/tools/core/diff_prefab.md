@@ -35,5 +35,7 @@ Call `diff_prefab` in a local Unity MCP session with the Prefab's project-relati
 ```
 
 Each entry in `data.changes` includes the GameObject path, component, serialized field path, and old and new values. File IDs distinguish same-name GameObjects and multiple components of the same type.
+
+For script fields of unknown type, numeric-looking values are returned as strings to preserve the saved spelling.
 <!-- examples:end -->
 

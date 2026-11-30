@@ -189,7 +189,11 @@ def test_unity_object_names_are_strings_even_when_they_look_like_yaml_types() ->
     assert change["newValue"] == "123"
 
 
-@pytest.mark.parametrize(("old", "new"), [("1", "1.0"), ("1.0", "1.00")])
+@pytest.mark.parametrize(("old", "new"), [
+    ("1", "1.0"),
+    ("1.0", "1.00"),
+    ("1234567890123456789.00", "2234567890123456789.00"),
+])
 def test_numeric_looking_script_text_preserves_serialized_spelling(old: str, new: str) -> None:
     result = compare_prefabs(
         _prefab_with_script_fields(f"  m_text: {old}\n"),
@@ -201,6 +205,24 @@ def test_numeric_looking_script_text_preserves_serialized_spelling(old: str, new
     assert (change["component"], change["field"], change["oldValue"], change["newValue"]) == (
         "MonoBehaviour", "m_text", old, new,
     )
+
+
+def test_script_list_preserves_numeric_spellings_and_builtin_metadata_types() -> None:
+    before = _prefab_with_script_fields(
+        "  m_Enabled: 0\n  entries: [{label: 1234567890123456789.00, asset: {fileID: 1, type: 3}}]\n"
+    )
+    after = before.replace("m_Enabled: 0", "m_Enabled: 1").replace(
+        "1234567890123456789.00", "2234567890123456789.00",
+    )
+    changes = {row["field"]: row for row in compare_prefabs(before, after)["changes"]}
+
+    assert (changes["m_Enabled"]["oldValue"], changes["m_Enabled"]["newValue"]) == (0, 1)
+    assert changes["entries"]["oldValue"] == [
+        {"label": "1234567890123456789.00", "asset": {"fileID": "1", "type": 3}},
+    ]
+    assert changes["entries"]["newValue"] == [
+        {"label": "2234567890123456789.00", "asset": {"fileID": "1", "type": 3}},
+    ]
 
 
 @pytest.mark.parametrize(("hexadecimal", "decimal"), [
