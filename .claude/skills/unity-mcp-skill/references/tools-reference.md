@@ -212,6 +212,8 @@ manage_gameobject(
     save_as_prefab=False,
     prefab_path="Assets/Prefabs/MyCube.prefab"
 )
+# save_as_prefab=True saves the asset AND keeps the new object in the scene, now connected
+# to that prefab. Delete it afterwards if you only wanted the asset.
 
 # Prefab instantiation — place a prefab instance in the scene
 manage_gameobject(
@@ -821,6 +823,8 @@ manage_build(action="scenes", scenes='["Assets/Scenes/Menu.unity", "Assets/Scene
 manage_build(action="build", target="windows64", output_path="Builds/Win/Game.exe", development="true")
 manage_build(action="status", job_id="<job_id>")
 ```
+
+`status` can report `Succeeded` with `errors` above 0: the result comes from the build report, while `errors` also counts error messages logged during the build (by editor scripts or packages). Read them before deciding the build is broken, and launch the player to be sure.
 
 Targets: `windows64`, `osx`, `linux64`, `android`, `ios`, `webgl`, `uwp`, `tvos`, `visionos`. Switching `platform` reimports assets. [Full parameters](https://coplaydev.github.io/unity-mcp/reference/tools/core/manage_build)
 
@@ -1717,6 +1721,8 @@ Group: `scripting_ext`.
 ### execute_code
 
 Runs a C# method body inside the editor, compiled in memory (no script file). `System`, `System.Collections.Generic`, `System.Linq`, `System.Reflection`, `UnityEngine` and `UnityEditor` are imported; `return` a value to get it back. Actions: `execute`, `get_history`, `replay` (`index`), `clear_history`. `safety_checks` (default on) blocks known dangerous calls but is not a sandbox. `compiler`: `auto` (Roslyn if installed, else CodeDom with C# 6), `roslyn`, `codedom`.
+
+Under CodeDom, write C# 6: no `out var`, tuples, `is T x` patterns, switch expressions, local functions or `using var` declarations. With both `System` and `UnityEngine` imported, a bare `Object` is ambiguous: write `UnityEngine.Object`.
 
 ```python
 execute_code(action="execute", code="return Selection.gameObjects.Select(g => g.name).ToArray();")
