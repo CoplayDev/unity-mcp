@@ -45,5 +45,43 @@ namespace MCPForUnityTests.Editor.Services
                 || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("UNITY_MCP_ALLOW_BATCH"));
             Assert.AreEqual(expected, McpEditorShutdownCleanup.ShouldRunCleanup());
         }
+
+        [Test]
+        public void HasOtherConnectedInstance_OtherProjectConnected_ReturnsTrue()
+        {
+            // Regression for #1299: another editor still uses the shared server, so quitting must not stop it.
+            const string json = "{\"success\": true, \"instances\": ["
+                + "{\"session_id\": \"a\", \"project\": \"Mine\", \"hash\": \"aaaa\"},"
+                + "{\"session_id\": \"b\", \"project\": \"Other\", \"hash\": \"bbbb\"}]}";
+            Assert.IsTrue(McpEditorShutdownCleanup.HasOtherConnectedInstance(json, "aaaa"));
+        }
+
+        [Test]
+        public void HasOtherConnectedInstance_OnlyOwnProject_ReturnsFalse()
+        {
+            // The quitting editor may still be listed if its session has not closed yet; hash compare is case-insensitive.
+            const string json = "{\"success\": true, \"instances\": [{\"session_id\": \"a\", \"project\": \"Mine\", \"hash\": \"AAAA\"}]}";
+            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance(json, "aaaa"));
+        }
+
+        [Test]
+        public void HasOtherConnectedInstance_NoInstances_ReturnsFalse()
+        {
+            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance("{\"success\": true, \"instances\": []}", "aaaa"));
+        }
+
+        [Test]
+        public void HasOtherConnectedInstance_UnusableResponse_ReturnsFalse()
+        {
+            // Anything unreadable keeps the original behavior (stop the server).
+            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance(null, "aaaa"));
+            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance("", "aaaa"));
+            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance("not json", "aaaa"));
+            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance("[]", "aaaa"));
+            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance(
+                "{\"success\": false, \"error\": \"boom\", \"instances\": [{\"hash\": \"bbbb\"}]}", "aaaa"));
+            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance(
+                "{\"success\": true, \"instances\": [{\"project\": \"NoHash\"}]}", "aaaa"));
+        }
     }
 }
