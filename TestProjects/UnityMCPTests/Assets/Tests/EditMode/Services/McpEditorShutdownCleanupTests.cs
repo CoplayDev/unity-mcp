@@ -47,6 +47,35 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void BuildInstancesUrl_UsesManagedServerPort()
+        {
+            // The probe must hit the server StopManagedLocalHttpServer stops (pidfile port), even if the
+            // local URL preference has since been changed to another port.
+            Assert.AreEqual("http://127.0.0.1:8080/api/instances",
+                McpEditorShutdownCleanup.BuildInstancesUrl("http://127.0.0.1:8081", 8080));
+            Assert.AreEqual("http://localhost:8080/api/instances",
+                McpEditorShutdownCleanup.BuildInstancesUrl("http://localhost:8080/", 8080));
+        }
+
+        [Test]
+        public void BuildInstancesUrl_BindOnlyHost_UsesLoopback()
+        {
+            // With LAN bind the local URL can be 0.0.0.0 / ::, which are not valid connect targets.
+            Assert.AreEqual("http://127.0.0.1:8080/api/instances",
+                McpEditorShutdownCleanup.BuildInstancesUrl("http://0.0.0.0:8080", 8080));
+            Assert.AreEqual("http://[::1]:8080/api/instances",
+                McpEditorShutdownCleanup.BuildInstancesUrl("http://[::]:8080", 8080));
+        }
+
+        [Test]
+        public void BuildInstancesUrl_Unusable_ReturnsNull()
+        {
+            Assert.IsNull(McpEditorShutdownCleanup.BuildInstancesUrl("http://127.0.0.1:8080", 0));
+            Assert.IsNull(McpEditorShutdownCleanup.BuildInstancesUrl(null, 8080));
+            Assert.IsNull(McpEditorShutdownCleanup.BuildInstancesUrl("not a url", 8080));
+        }
+
+        [Test]
         public void HasOtherConnectedInstance_OtherProjectConnected_ReturnsTrue()
         {
             // Regression for #1299: another editor still uses the shared server, so quitting must not stop it.

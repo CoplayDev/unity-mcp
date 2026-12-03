@@ -82,13 +82,23 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        // Asks the local server which editors are connected. Any failure (no server, older server
-        // without /api/instances, timeout) counts as "none", so the server is stopped as before.
+        // Asks the server that StopManagedLocalHttpServer would stop which editors are connected. Any failure
+        // (no server, older server without /api/instances, timeout) counts as "none", so the server is stopped as before.
         private static bool OtherEditorsStillConnected()
         {
             try
             {
-                string url = HttpEndpointUtility.GetLocalBaseUrl().TrimEnd('/') + "/api/instances";
+                if (!MCPServiceLocator.Server.TryGetManagedLocalHttpServerPort(out int port))
+                {
+                    return false;
+                }
+
+                string url = BuildInstancesUrl(HttpEndpointUtility.GetLocalBaseUrl(), port);
+                if (url == null)
+                {
+                    return false;
+                }
+
                 using var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(ConnectedInstancesTimeoutMs) };
                 using var response = client.GetAsync(url).GetAwaiter().GetResult();
                 if (!response.IsSuccessStatusCode)
@@ -103,6 +113,38 @@ namespace MCPForUnity.Editor.Services
             {
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Builds the <c>/api/instances</c> URL from the local base URL with <paramref name="port"/> (the managed
+        /// server's port). Bind-only hosts are mapped to loopback, as the WebSocket client does. Null if unusable.
+        /// </summary>
+        internal static string BuildInstancesUrl(string localBaseUrl, int port)
+        {
+            if (port <= 0 || !Uri.TryCreate(localBaseUrl, UriKind.Absolute, out var baseUri))
+            {
+                return null;
+            }
+
+            string host = baseUri.Host;
+            if (host == "0.0.0.0")
+            {
+                host = "127.0.0.1";
+            }
+            else if (host == "[::]" || host == "::")
+            {
+                host = "[::1]";
+            }
+
+            var builder = new UriBuilder(baseUri)
+            {
+                Host = host,
+                Port = port,
+                Path = baseUri.AbsolutePath.TrimEnd('/') + "/api/instances",
+                Query = string.Empty,
+                Fragment = string.Empty
+            };
+            return builder.Uri.AbsoluteUri;
         }
 
         /// <summary>

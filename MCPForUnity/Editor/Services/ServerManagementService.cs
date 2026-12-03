@@ -390,12 +390,22 @@ namespace MCPForUnity.Editor.Services
 
         public bool StopManagedLocalHttpServer()
         {
+            if (!TryGetManagedLocalHttpServerPort(out int port))
+            {
+                return false;
+            }
+
+            return StopLocalHttpServerInternal(quiet: true, portOverride: port, allowNonLocalUrl: true);
+        }
+
+        public bool TryGetManagedLocalHttpServerPort(out int port)
+        {
+            port = 0;
             if (!TryGetLocalHttpServerHandshake(out var pidFilePath, out _))
             {
                 return false;
             }
 
-            int port = 0;
             if (!TryGetPortFromPidFilePath(pidFilePath, out port) || port <= 0)
             {
                 string baseUrl = HttpEndpointUtility.GetLocalBaseUrl();
@@ -407,12 +417,7 @@ namespace MCPForUnity.Editor.Services
                 }
             }
 
-            if (port <= 0)
-            {
-                return false;
-            }
-
-            return StopLocalHttpServerInternal(quiet: true, portOverride: port, allowNonLocalUrl: true);
+            return port > 0;
         }
 
         public bool IsLocalHttpServerRunning()
