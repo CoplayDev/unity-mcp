@@ -57,8 +57,10 @@ namespace MCPForUnity.Editor.Services
         /// <summary>
         /// Resolves the port of the server <see cref="StopManagedLocalHttpServer"/> would stop:
         /// the port in the handshake pidfile name, else the local URL's port. False when there is no handshake.
+        /// <paramref name="handshakeKey"/> identifies the handshake read (pidfile path and instance token), so a
+        /// caller can tell whether another editor replaced it before the stop.
         /// </summary>
-        bool TryGetManagedLocalHttpServerPort(out int port);
+        bool TryGetManagedLocalHttpServerPort(out int port, out string handshakeKey);
 
         /// <summary>
         /// Best-effort detection: returns true if a local MCP HTTP server appears to be running

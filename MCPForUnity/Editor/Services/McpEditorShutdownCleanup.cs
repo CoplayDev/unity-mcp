@@ -64,17 +64,32 @@ namespace MCPForUnity.Editor.Services
             // That handshake lives in EditorPrefs, which every editor of this user shares, so when several
             // editors share one local server each of them matches it (#1299). Leave the server running
             // while editors of other projects are still connected; the last one to quit stops it.
+            // Another editor can replace the shared handshake while the server is probed, so the stop only
+            // goes ahead if the handshake is still the one whose server was probed.
             // This runs on quit only;
             // domain reloads must NOT stop the server (and don't — this handler is gated on EditorApplication.quitting).
-            if (OtherEditorsStillConnected())
-            {
-                McpLog.Info("Shutdown cleanup: other Unity editors are still connected to the local HTTP server; leaving it running.");
-                return;
-            }
-
             try
             {
-                MCPServiceLocator.Server.StopManagedLocalHttpServer();
+                var server = MCPServiceLocator.Server;
+                if (!server.TryGetManagedLocalHttpServerPort(out int port, out string probedHandshake))
+                {
+                    return; // No handshake: nothing for StopManagedLocalHttpServer to stop.
+                }
+
+                if (OtherEditorsStillConnected(port))
+                {
+                    McpLog.Info("Shutdown cleanup: other Unity editors are still connected to the local HTTP server; leaving it running.");
+                    return;
+                }
+
+                server.TryGetManagedLocalHttpServerPort(out _, out string currentHandshake);
+                if (!IsSameHandshake(probedHandshake, currentHandshake))
+                {
+                    McpLog.Info("Shutdown cleanup: another editor replaced the local HTTP server handshake during the check; leaving the server running.");
+                    return;
+                }
+
+                server.StopManagedLocalHttpServer();
             }
             catch (Exception ex)
             {
@@ -82,17 +97,15 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        // Asks the server that StopManagedLocalHttpServer would stop which editors are connected. Any failure
-        // (no server, older server without /api/instances, timeout) counts as "none", so the server is stopped as before.
-        private static bool OtherEditorsStillConnected()
+        internal static bool IsSameHandshake(string probedHandshake, string currentHandshake) =>
+            !string.IsNullOrEmpty(probedHandshake) && string.Equals(probedHandshake, currentHandshake, StringComparison.Ordinal);
+
+        // Asks the server on the managed port which editors are connected. Any failure (no server, older
+        // server without /api/instances, timeout) counts as "none", so the server is stopped as before.
+        private static bool OtherEditorsStillConnected(int port)
         {
             try
             {
-                if (!MCPServiceLocator.Server.TryGetManagedLocalHttpServerPort(out int port))
-                {
-                    return false;
-                }
-
                 string url = BuildInstancesUrl(HttpEndpointUtility.GetLocalBaseUrl(), port);
                 if (url == null)
                 {

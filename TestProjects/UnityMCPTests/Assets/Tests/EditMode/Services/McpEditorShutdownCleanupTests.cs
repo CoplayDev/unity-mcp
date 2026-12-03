@@ -76,6 +76,21 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void IsSameHandshake_Unchanged_AllowsStop()
+        {
+            Assert.IsTrue(McpEditorShutdownCleanup.IsSameHandshake("a/mcp_http_8080.pid|token1", "a/mcp_http_8080.pid|token1"));
+        }
+
+        [Test]
+        public void IsSameHandshake_ReplacedOrMissing_SkipsStop()
+        {
+            // Another editor launched a server while the probe ran: the stop would hit a server that was not checked.
+            Assert.IsFalse(McpEditorShutdownCleanup.IsSameHandshake("a/mcp_http_8080.pid|token1", "b/mcp_http_8080.pid|token2"));
+            Assert.IsFalse(McpEditorShutdownCleanup.IsSameHandshake("a/mcp_http_8080.pid|token1", null));
+            Assert.IsFalse(McpEditorShutdownCleanup.IsSameHandshake(null, null));
+        }
+
+        [Test]
         public void HasOtherConnectedInstance_OtherProjectConnected_ReturnsTrue()
         {
             // Regression for #1299: another editor still uses the shared server, so quitting must not stop it.
