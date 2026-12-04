@@ -95,7 +95,13 @@ async def _optional_docs_tool(
 ):
     return None
 
-print(json.dumps(Tool.from_function(_optional_docs_tool).parameters["properties"]))
+# Checked through a functools.wraps wrapper, as registration wraps every tool (logging, telemetry):
+# on Python 3.14 a wrapper rebuilds its annotations from __annotate__.
+import functools
+@functools.wraps(_optional_docs_tool)
+async def wrapped(*args, **kwargs):
+    return await _optional_docs_tool(*args, **kwargs)
+print(json.dumps(Tool.from_function(wrapped).parameters["properties"]))
 """)
     assert props["name"]["description"] == "The object's name."
     assert props["values"]["description"] == "Values, as an object or JSON."
@@ -111,6 +117,8 @@ import importlib, json, pkgutil, typing
 from fastmcp.tools import Tool
 import services.tools as tools_pkg
 from services.registry import get_registered_tools
+from core.logging_decorator import log_execution
+from core.telemetry_decorator import telemetry_tool
 
 for module in pkgutil.iter_modules(tools_pkg.__path__):
     importlib.import_module(f"services.tools.{module.name}")
@@ -118,7 +126,8 @@ tools = get_registered_tools()
 missing = []
 for tool in tools:
     hints = typing.get_type_hints(tool["func"], include_extras=True)
-    for param, schema in Tool.from_function(tool["func"]).parameters.get("properties", {}).items():
+    registered = telemetry_tool(tool["name"])(log_execution(tool["name"], "Tool")(tool["func"]))  # as register_all_tools wraps it
+    for param, schema in Tool.from_function(registered).parameters.get("properties", {}).items():
         if getattr(hints.get(param), "__metadata__", None) and "description" not in schema:
             missing.append(f"{tool['name']}.{param}")
 print(json.dumps({"tools": len(tools), "missing": missing}))

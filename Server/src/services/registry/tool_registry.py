@@ -126,6 +126,7 @@ def _keep_optional_param_docs(func: Callable) -> None:
         hints = typing.get_type_hints(func, include_extras=True)
     except Exception:  # an annotation that can't be resolved: leave the function as written
         return
+    changed: dict[str, Any] = {}
     for param, hint in hints.items():
         if param == "return":
             continue
@@ -148,7 +149,21 @@ def _keep_optional_param_docs(func: Callable) -> None:
             metadata = [m for m in metadata if not isinstance(m, str)] + [joined]
         if rest:
             inner = typing.Union[(inner, *rest)]
-        func.__annotations__[param] = typing.Annotated[(inner, *metadata)]
+        changed[param] = typing.Annotated[(inner, *metadata)]
+    if not changed:
+        return
+    func.__annotations__.update(changed)
+    if hasattr(func, "__annotate__"):
+        # Python 3.14+: functools.wraps copies __annotate__, not the annotations dict, so the
+        # registration wrappers (logging, telemetry) would rebuild the original annotations from it.
+        annotations = dict(func.__annotations__)
+
+        def __annotate__(format, _annotations=annotations):
+            if format > 2:  # VALUE and VALUE_WITH_FAKE_GLOBALS; others fall back (annotationlib)
+                raise NotImplementedError
+            return dict(_annotations)
+
+        func.__annotate__ = __annotate__
 
 
 def get_registered_tools() -> list[dict[str, Any]]:
