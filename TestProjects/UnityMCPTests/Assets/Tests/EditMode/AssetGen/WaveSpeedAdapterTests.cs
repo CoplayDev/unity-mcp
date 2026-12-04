@@ -124,6 +124,30 @@ namespace MCPForUnityTests.Editor.AssetGen
         }
 
         [Test]
+        public void Submit_ImageMode_WithSize_SendsAspectRatioAndResolution_ToEditEndpoint()
+        {
+            var http = new FakeHttpTransport { Handler = _ => Prediction("created") };
+
+            Submit(new ImageGenRequest { Mode = "image", Prompt = "x", ImageUrl = "https://ex.com/in.png", Width = 1920, Height = 1080 }, http);
+
+            string body = Encoding.UTF8.GetString(http.RecordedRequests[0].Body);
+            StringAssert.Contains("\"aspect_ratio\":\"16:9\"", body);
+            StringAssert.Contains("\"resolution\":\"1.5k\"", body);
+        }
+
+        [Test]
+        public void Submit_ImageMode_WithoutSize_SendsNoAspectRatioOrResolution()
+        {
+            var http = new FakeHttpTransport { Handler = _ => Prediction("created") };
+
+            Submit(new ImageGenRequest { Mode = "image", Prompt = "x", ImageUrl = "https://ex.com/in.png" }, http);
+
+            string body = Encoding.UTF8.GetString(http.RecordedRequests[0].Body);
+            StringAssert.DoesNotContain("aspect_ratio", body);
+            StringAssert.DoesNotContain("resolution", body);
+        }
+
+        [Test]
         public void Submit_ImageMode_LocalPath_SendsDataUri()
         {
             string rel = WriteProjectFile("Assets/Generated/__assetgen_wavespeed_adapter/ref.png", new byte[] { 137, 80, 78, 71 });

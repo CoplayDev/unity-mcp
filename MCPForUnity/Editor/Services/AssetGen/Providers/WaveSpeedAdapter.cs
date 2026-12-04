@@ -56,12 +56,12 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
                 string imageRef = !string.IsNullOrEmpty(req.ImageUrl) ? req.ImageUrl : LocalImage.ToDataUri(req.ImagePath);
                 body["images"] = new JArray(imageRef);
             }
-            else if (req.Width > 0 && req.Height > 0)
+            if (req.Width > 0 && req.Height > 0)
             {
                 // Image models take an aspect ratio rather than pixel dimensions: use the nearest supported one.
                 body["aspect_ratio"] = NearestAspectRatio(req.Width, req.Height);
-                // The default model also takes a size tier; pick the one nearest to the requested pixel count.
-                if (model == DefaultModel) body["resolution"] = NearestResolution(req.Width, req.Height);
+                // The default text and edit models also take a size tier; pick the one nearest to the requested pixel count.
+                if (model == DefaultModel || model == DefaultEditModel) body["resolution"] = NearestResolution(req.Width, req.Height);
             }
 
             string url = ApiBase + model;
