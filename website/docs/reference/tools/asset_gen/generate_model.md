@@ -36,7 +36,7 @@ ACTIONS:
 | `target_size` | `float \| None` | — | Normalize the largest dimension to this size (meters). |
 | `texture` | `bool \| None` | — | Whether to generate textures for the model. |
 | `tier` | `str \| None` | — | Provider quality/cost tier. |
-| `model` | `str \| None` | — | Provider model id/version (e.g. Tripo v3.1, Meshy meshy-6). Omit for the GUI-selected default. |
+| `model` | `str \| None` | — | Provider model id/version (e.g. Tripo v3.1, Meshy latest, meshy-7.1, or meshy-t2.5). Omit for the GUI-selected default. |
 | `name` | `str \| None` | — | Base name for the imported asset. |
 | `output_folder` | `str \| None` | — | Destination folder under Assets/ for the import. |
 | `job_id` | `str \| None` | — | Job id for status/cancel. |

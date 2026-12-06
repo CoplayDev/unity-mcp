@@ -52,7 +52,7 @@ async def generate_model(
     target_size: Annotated[float, "Normalize the largest dimension to this size (meters)."] | None = None,
     texture: Annotated[bool, "Whether to generate textures for the model."] | None = None,
     tier: Annotated[str, "Provider quality/cost tier."] | None = None,
-    model: Annotated[str, "Provider model id/version (e.g. Tripo v3.1, Meshy meshy-6). "
+    model: Annotated[str, "Provider model id/version (e.g. Tripo v3.1, Meshy latest, meshy-7.1, or meshy-t2.5). "
                      "Omit for the GUI-selected default."] | None = None,
     name: Annotated[str, "Base name for the imported asset."] | None = None,
     output_folder: Annotated[str, "Destination folder under Assets/ for the import."] | None = None,
