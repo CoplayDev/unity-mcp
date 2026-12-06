@@ -72,7 +72,10 @@ namespace MCPForUnity.Editor.Services.AssetGen
             // 3D — tripo / meshy (defaults reference the adapter constants)
             new ModelEntry { Id = TripoAdapter.ModelVersion, Label = "Tripo v3.1", Provider = "tripo", Kind = "model", UseCase = "Text / image -> 3D" },
             new ModelEntry { Id = "P1-20260311", Label = "Tripo P1 (premium)", Provider = "tripo", Kind = "model", UseCase = "Premium 3D" },
-            new ModelEntry { Id = MeshyAdapter.DefaultModel, Label = "Meshy 6", Provider = "meshy", Kind = "model", UseCase = "Text / image -> 3D" },
+            new ModelEntry { Id = MeshyAdapter.DefaultModel, Label = "Meshy Latest", Provider = "meshy", Kind = "model", UseCase = "Text / image -> 3D" },
+            new ModelEntry { Id = "meshy-7.1", Label = "Meshy 7.1", Provider = "meshy", Kind = "model", UseCase = "Text / image -> 3D" },
+            new ModelEntry { Id = MeshyAdapter.SmartTopologyModel, Label = "Meshy T2.5", Provider = "meshy", Kind = "model", UseCase = "Low-poly game assets" },
+            new ModelEntry { Id = "meshy-6", Label = "Meshy 6", Provider = "meshy", Kind = "model", UseCase = "Text / image -> 3D" },
             new ModelEntry { Id = FalModelAdapter.DefaultModel, Label = "Hunyuan3D", Provider = "fal", Kind = "model", UseCase = "Text -> 3D", Modes = new[] { "text" } },
 
             // Audio — fal (order: stable-audio, cassette SFX, cassette music, lyria). DurationField

@@ -56,7 +56,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                 return new ErrorResponse(AssetGenProviders.MissingKeyMessage(provider));
 
             // Empty -> GUI-selected model -> catalog default. Null still reaches the adapter's own
-            // default (Tripo ModelVersion / Meshy meshy-6).
+            // default (Tripo ModelVersion / Meshy latest).
             string model = AssetGenModelCatalog.ResolveModel("model", provider, p.Get("model"));
 
             var req = new ModelGenRequest
