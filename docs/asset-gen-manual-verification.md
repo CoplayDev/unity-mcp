@@ -58,6 +58,9 @@ genuine provider keys and an interactive Editor before shipping.
 - [ ] Enter the Meshy key.
 - [ ] `generate_model(provider=meshy, mode=text, prompt="...")`, poll status.
 - [ ] Confirm the model imports.
+- [ ] With no saved Meshy selection, confirm the model dropdown defaults to Meshy Latest
+      (`latest`, the newest standard model). Confirm Meshy 7.1 (`meshy-7.1`) and the low-poly
+      Meshy T2.5 (`meshy-t2.5`) are selectable, then try T2.5 with both a prompt and a reference image.
 
 ## Image input & provider params (verify the post-review fixes)
 
