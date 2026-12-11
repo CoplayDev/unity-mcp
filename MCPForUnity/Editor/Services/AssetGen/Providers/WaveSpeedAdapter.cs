@@ -164,7 +164,8 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
                 // The envelope code is authoritative even on HTTP 200, so a transient one is retried too.
                 bool ok = res?.Ok == true;
                 int status = ok ? (EnvelopeCode(TryParse(ProviderHttp.BodyText(res))) ?? 200) : (res?.Status ?? 0);
-                bool retryable = (!ok && status == 0) || status == 408 || status == 429 || status >= 500;
+                // UnityWebRequest reports 0 or -1 when no HTTP response arrived.
+                bool retryable = (!ok && status <= 0) || status == 408 || status == 429 || status >= 500;
                 if (!retryable || attempt >= MaxPollRetries) return res;
                 await Delay(TimeSpan.FromSeconds(Math.Min(30, Math.Max(1, res?.RetryAfterSeconds ?? (1 << attempt)))), ct);
             }

@@ -255,6 +255,21 @@ namespace MCPForUnityTests.Editor.AssetGen
             CollectionAssert.AreEqual(new[] { TimeSpan.FromSeconds(7), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4) }, _delays);
         }
 
+        [TestCase(0)]
+        [TestCase(-1)]
+        public void Poll_NoHttpResponse_IsRetried(int status)
+        {
+            var responses = new Queue<HttpResult>(new[]
+            {
+                new HttpResult { Status = status, Text = null },
+                Prediction("processing"),
+            });
+            var http = new FakeHttpTransport { Handler = _ => responses.Dequeue() };
+
+            Assert.AreEqual(ProviderPollState.Running, Poll(http).State);
+            Assert.AreEqual(2, http.RecordedRequests.Count);
+        }
+
         [Test]
         public void Poll_TransientEnvelopeCodeOnHttp200_IsRetried()
         {
