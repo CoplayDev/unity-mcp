@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Runtime.Helpers;
 using MCPForUnity.Editor.Tools;
 using UnityEditor;
 
@@ -153,7 +154,7 @@ namespace MCPForUnity.Editor.Services
                     Parameters = parameters,
                     ClassName = type.Name,
                     Namespace = type.Namespace ?? "",
-                    AssemblyName = type.Assembly.GetName().Name,
+                    AssemblyName = UnityAssembliesCompat.GetSimpleName(type.Assembly),
                     AutoRegister = toolAttr.AutoRegister,
                     RequiresPolling = toolAttr.RequiresPolling,
                     PollAction = string.IsNullOrEmpty(toolAttr.PollAction) ? "status" : toolAttr.PollAction,
