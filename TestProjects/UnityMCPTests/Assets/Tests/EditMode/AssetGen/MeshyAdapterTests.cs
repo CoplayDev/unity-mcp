@@ -55,23 +55,27 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.AreEqual("POST", rec.Method);
             Assert.IsTrue(rec.Headers.ContainsKey("Authorization"));
             StringAssert.StartsWith("Bearer ", rec.Headers["Authorization"]);
+            StringAssert.StartsWith("unity-mcp/", rec.Headers["User-Agent"]);
 
             string body = Encoding.UTF8.GetString(rec.Body);
             StringAssert.Contains("a brass lantern", body);
             StringAssert.Contains("preview", body);
         }
 
-        [Test]
-        public void Submit_UsesRequestModel_WhenProvided()
+        [TestCase("meshy-5")]
+        [TestCase("meshy-7.1")]
+        [TestCase("meshy-t2.5")]
+        public void Submit_UsesRequestModel_WhenProvided(string model)
         {
             var http = new FakeHttpTransport { Handler = _ => Json("{\"result\":\"t\"}") };
             var adapter = new MeshyAdapter();
-            var req = new ModelGenRequest { Provider = "meshy", Mode = "text", Prompt = "x", Model = "meshy-5" };
+            var req = new ModelGenRequest { Provider = "meshy", Mode = "text", Prompt = "x", Model = model };
 
             adapter.SubmitAsync(req, "k", http, CancellationToken.None).GetAwaiter().GetResult();
 
             string body = Encoding.UTF8.GetString(http.RecordedRequests[0].Body);
-            StringAssert.Contains("\"ai_model\":\"meshy-5\"", body);
+            StringAssert.Contains("\"ai_model\":\"" + model + "\"", body);
+            StringAssert.DoesNotContain("model_type", body);
         }
 
         [Test]
@@ -104,6 +108,7 @@ namespace MCPForUnityTests.Editor.AssetGen
 
             ProviderPollResult res = adapter.PollAsync("id1", "k", http, CancellationToken.None).GetAwaiter().GetResult();
 
+            StringAssert.StartsWith("unity-mcp/", http.RecordedRequests[0].Headers["User-Agent"]);
             Assert.AreEqual(ProviderPollState.Succeeded, res.State);
             Assert.AreEqual("https://assets.meshy.ai/model.glb", res.DownloadUrl);
             Assert.AreEqual(1f, res.Progress, 0.001f);
@@ -162,6 +167,20 @@ namespace MCPForUnityTests.Editor.AssetGen
         }
 
         [Test]
+        public void Submit_ImageMode_WithT25_SelectsSmartTopology()
+        {
+            var http = new FakeHttpTransport { Handler = _ => Json("{\"result\":\"img1\"}") };
+            var adapter = new MeshyAdapter();
+            var req = new ModelGenRequest { Provider = "meshy", Mode = "image", ImageUrl = "https://ex.com/ref.png", Model = "meshy-t2.5" };
+
+            adapter.SubmitAsync(req, "k", http, CancellationToken.None).GetAwaiter().GetResult();
+
+            string body = Encoding.UTF8.GetString(http.RecordedRequests[0].Body);
+            StringAssert.Contains("\"ai_model\":\"meshy-t2.5\"", body);
+            StringAssert.Contains("\"model_type\":\"smart-topology\"", body);
+        }
+
+        [Test]
         public void Submit_ImageMode_LocalPath_SendsDataUri()
         {
             string rel = WriteProjectFile("Assets/Generated/__assetgen_meshy_adapter/ref.png", new byte[] { 137, 80, 78, 71 });
@@ -180,8 +199,9 @@ namespace MCPForUnityTests.Editor.AssetGen
             finally { try { Directory.Delete(Path.Combine(ProjectRoot(), "Assets/Generated/__assetgen_meshy_adapter"), true); } catch { } }
         }
 
-        [Test]
-        public void TextWithTexture_PreviewSucceeded_SubmitsRefine_ThenReturnsTexturedModel()
+        [TestCase((string)null)]
+        [TestCase("meshy-t2.5")]
+        public void TextWithTexture_PreviewSucceeded_SubmitsRefine_ThenReturnsTexturedModel(string model)
         {
             var submitFake = new FakeHttpTransport { Handler = _ => Json("{\"result\":\"prev1\"}") };
             var pollFake = new FakeHttpTransport
@@ -192,7 +212,7 @@ namespace MCPForUnityTests.Editor.AssetGen
             };
             var adapter = new MeshyAdapter();
             // Texture defaults to true -> two-phase preview+refine.
-            var req = new ModelGenRequest { Provider = "meshy", Mode = "text", Prompt = "a chair", Format = "glb" };
+            var req = new ModelGenRequest { Provider = "meshy", Mode = "text", Prompt = "a chair", Format = "glb", Model = model };
 
             string previewId = adapter.SubmitAsync(req, "k", submitFake, CancellationToken.None).GetAwaiter().GetResult();
             Assert.AreEqual("prev1", previewId);
@@ -207,6 +227,10 @@ namespace MCPForUnityTests.Editor.AssetGen
                 if (r.Method == "POST" && r.Body != null)
                 {
                     string b = Encoding.UTF8.GetString(r.Body);
+                    if (model == "meshy-t2.5")
+                        StringAssert.DoesNotContain("ai_model", b);
+                    else
+                        StringAssert.Contains("\"ai_model\":\"latest\"", b);
                     if (b.Contains("refine") && b.Contains("prev1")) refinePosted = true;
                 }
             }

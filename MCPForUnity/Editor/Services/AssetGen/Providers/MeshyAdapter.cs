@@ -2,6 +2,7 @@ using System;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Security;
 using MCPForUnity.Editor.Services.AssetGen.Http;
 using Newtonsoft.Json;
@@ -22,7 +23,9 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
         private const string TextEndpoint = "https://api.meshy.ai/openapi/v2/text-to-3d";
         private const string ImageEndpoint = "https://api.meshy.ai/openapi/v1/image-to-3d";
         // Default model; the catalog mirrors this and the drift-guard test pins the two together.
-        internal const string DefaultModel = "meshy-6";
+        internal const string DefaultModel = "latest";
+        internal const string SmartTopologyModel = "meshy-t2.5";
+        private static readonly string UserAgent = "unity-mcp/" + AssetPathUtility.GetPackageVersion();
 
         public string Id => "meshy";
 
@@ -30,7 +33,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
         private string _format = "glb";
         private bool _isImage;
         private bool _wantTexture = true;
-        private string _aiModel = DefaultModel; // stashed so the refine task reuses the submit model
+        private string _aiModel = DefaultModel;
         private string _refineTaskId;
         private bool _refineSubmitted;
 
@@ -59,6 +62,8 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
                     ["ai_model"] = _aiModel,
                     ["should_texture"] = _wantTexture
                 };
+                if (_aiModel == SmartTopologyModel)
+                    body["model_type"] = "smart-topology";
             }
             else
             {
@@ -87,6 +92,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
 
             var spec = new HttpRequestSpec { Method = "GET", Url = statusBase + "/" + pollId };
             spec.Headers["Authorization"] = "Bearer " + apiKey;
+            spec.Headers["User-Agent"] = UserAgent;
 
             HttpResult res = await http.SendAsync(spec, ct);
             JObject json = ParseOk(res, apiKey, "poll");
@@ -110,9 +116,11 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
                     var refineBody = new JObject
                     {
                         ["mode"] = "refine",
-                        ["preview_task_id"] = providerJobId,
-                        ["ai_model"] = _aiModel
+                        ["preview_task_id"] = providerJobId
                     };
+                    // A Smart Topology preview picks its matching texture model when ai_model is omitted.
+                    if (_aiModel != SmartTopologyModel)
+                        refineBody["ai_model"] = _aiModel;
                     _refineTaskId = await PostTask(TextEndpoint, refineBody, apiKey, http, ct, "refine");
                     _refineSubmitted = true;
                     result.State = ProviderPollState.Running;
@@ -150,6 +158,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
                 Body = Encoding.UTF8.GetBytes(body.ToString(Formatting.None))
             };
             spec.Headers["Authorization"] = "Bearer " + apiKey;
+            spec.Headers["User-Agent"] = UserAgent;
 
             HttpResult res = await http.SendAsync(spec, ct);
             JObject json = ParseOk(res, apiKey, phase);
