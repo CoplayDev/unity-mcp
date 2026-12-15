@@ -183,7 +183,7 @@ namespace MCPForUnity.Editor.Tools
                     name = type.Name,
                     full_name = type.FullName,
                     @namespace = type.Namespace,
-                    assembly = type.Assembly.GetName().Name,
+                    assembly = UnityAssembliesCompat.GetSimpleName(type.Assembly),
                     is_generic_type_definition = true,
                     hint = "Open generic type — consult docs for member details."
                 });
@@ -230,7 +230,7 @@ namespace MCPForUnity.Editor.Tools
                 name = FormatTypeName(type),
                 full_name = type.FullName,
                 @namespace = type.Namespace,
-                assembly = type.Assembly.GetName().Name,
+                assembly = UnityAssembliesCompat.GetSimpleName(type.Assembly),
                 base_class = type.BaseType != null ? FormatTypeName(type.BaseType) : null,
                 interfaces,
                 is_abstract = type.IsAbstract,
@@ -432,7 +432,7 @@ namespace MCPForUnity.Editor.Tools
                 var asm = kvp.Value.Length > 0 ? kvp.Value[0].Assembly : null;
                 if (asm == null) continue;
 
-                string asmName = asm.GetName().Name;
+                string asmName = UnityAssembliesCompat.GetSimpleName(asm);
                 if (!MatchesScope(asmName, scope))
                     continue;
 
@@ -461,7 +461,7 @@ namespace MCPForUnity.Editor.Tools
                     name = c.type.Name,
                     full_name = c.type.FullName,
                     @namespace = c.type.Namespace,
-                    assembly = c.type.Assembly.GetName().Name,
+                    assembly = UnityAssembliesCompat.GetSimpleName(c.type.Assembly),
                     is_class = c.type.IsClass,
                     is_enum = c.type.IsEnum,
                     is_interface = c.type.IsInterface,
