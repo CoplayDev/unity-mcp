@@ -338,6 +338,122 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(result.Value<bool>("success"), result.ToString());
         }
 
+        // ──────────────────── Bundled csc backend ────────────────────
+
+        private static JObject ExecuteWith(string compiler, string code)
+        {
+            return ToJObject(ExecuteCode.HandleCommand(new JObject
+            {
+                ["action"] = "execute",
+                ["code"] = code,
+                ["compiler"] = compiler
+            }));
+        }
+
+        [Test]
+        public void Execute_CscBackend_CompilesAndRuns()
+        {
+            Assume.That(BundledCscCompiler.IsAvailable, "This Editor has no bundled Roslyn compiler.");
+            var result = ExecuteWith("csc", "return UnityEngine.Application.unityVersion.Length > 0 ? 7 : 0;");
+
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(7, result["data"]["result"].Value<int>());
+            Assert.AreEqual("csc", result["data"]["compiler"].Value<string>());
+        }
+
+        // The bundled compiler takes the latest language version: tuples, patterns and switch
+        // expressions that CodeDom (C# 6) rejects.
+        [Test]
+        public void Execute_CscBackend_CompilesModernSyntax()
+        {
+            Assume.That(BundledCscCompiler.IsAvailable, "This Editor has no bundled Roslyn compiler.");
+            var result = ExecuteWith("csc",
+                "var t = (name: \"a\", n: 2);\n" +
+                "static int Twice(int v) => v * 2;\n" +
+                "return t is (string s, int k) ? s + (k switch { 2 => Twice(k), _ => 0 }) : null;");
+
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual("a4", result["data"]["result"].Value<string>());
+        }
+
+        [Test]
+        public void Execute_CscBackend_CompileErrorReportsUserLine()
+        {
+            Assume.That(BundledCscCompiler.IsAvailable, "This Editor has no bundled Roslyn compiler.");
+            var result = ExecuteWith("csc", "int ok = 1;\nint bad = \"not an int\";\nreturn ok;");
+
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("Compilation failed", result.Value<string>("error"));
+            Assert.AreEqual("csc", result["data"]["compiler"].Value<string>());
+            StringAssert.StartsWith("Line 2:", result["data"]["errors"][0].Value<string>());
+        }
+
+        [Test]
+        public void Execute_Auto_PrefersBundledCsc()
+        {
+            Assume.That(BundledCscCompiler.IsAvailable, "This Editor has no bundled Roslyn compiler.");
+            var result = ExecuteWith("auto", "return 40 + 2;");
+
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual("csc", result["data"]["compiler"].Value<string>());
+        }
+
+        // Unity 6.7 ships a full .NET SDK in place of NetCoreRuntime + DotNetSdkRoslyn. Looking only
+        // for the old layout made every compile there fall back to the in-process backend, and the
+        // csc tests above report Inconclusive rather than fail, so it went unseen.
+        [Test]
+        public void Locate_FindsTheOldRuntimeAndCompilerLayout()
+        {
+            string data = FakeEditorData("NetCoreRuntime/dotnet.exe", "DotNetSdkRoslyn/csc.dll");
+            try
+            {
+                Assert.IsTrue(BundledCscCompiler.Locate(data, "dotnet.exe", out var dotnet, out var csc));
+                Assert.AreEqual(Path.Combine(data, "NetCoreRuntime", "dotnet.exe"), dotnet);
+                Assert.AreEqual(Path.Combine(data, "DotNetSdkRoslyn", "csc.dll"), csc);
+            }
+            finally { Directory.Delete(data, true); }
+        }
+
+        [Test]
+        public void Locate_FindsTheSdkLayout_NewestSdkWithACompiler()
+        {
+            string data = FakeEditorData(
+                "DotNetSdk/dotnet.exe",
+                "DotNetSdk/sdk/9.0.100/Roslyn/bincore/csc.dll",
+                "DotNetSdk/sdk/10.0.303/Roslyn/bincore/csc.dll",
+                "DotNetSdk/sdk/11.0.100-preview.1/readme.txt");
+            try
+            {
+                Assert.IsTrue(BundledCscCompiler.Locate(data, "dotnet.exe", out var dotnet, out var csc));
+                Assert.AreEqual(Path.Combine(data, "DotNetSdk", "dotnet.exe"), dotnet);
+                Assert.AreEqual(Path.Combine(data, "DotNetSdk", "sdk", "10.0.303", "Roslyn", "bincore", "csc.dll"), csc);
+            }
+            finally { Directory.Delete(data, true); }
+        }
+
+        [Test]
+        public void Locate_ReportsMissingWhenNeitherLayoutIsComplete()
+        {
+            string data = FakeEditorData("DotNetSdk/dotnet.exe", "DotNetSdkRoslyn/csc.dll");
+            try
+            {
+                Assert.IsFalse(BundledCscCompiler.Locate(data, "dotnet.exe", out _, out _));
+            }
+            finally { Directory.Delete(data, true); }
+        }
+
+        private static string FakeEditorData(params string[] files)
+        {
+            string data = Path.Combine(Path.GetTempPath(), "mcp-locate-" + Guid.NewGuid().ToString("N"));
+            foreach (var file in files)
+            {
+                string path = Path.Combine(data, file.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path, "");
+            }
+            return data;
+        }
+
         // ──────────────────── CodeDom backend ────────────────────
 
         // Regression for CoplayDev/unity-mcp#1144: large projects (~100+ asmdefs) blew past the
