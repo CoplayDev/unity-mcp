@@ -59,10 +59,11 @@ namespace MCPForUnity.Editor.Services.Server
             // throwaway cache on each start (about 7 s instead of 1.3 s, online only, and a
             // fresh set of launcher exes for antivirus to trip over).
             string localProject = LocalServerProjectDir(fromUrl);
-            if (localProject != null)
+            string uvPath = localProject != null ? ResolveUvBesideUvx(uvxPath) : null;
+            if (uvPath != null)
             {
-                fileName = BuildUvPathFromUvx(uvxPath);
-                arguments = $"run --directory {QuoteIfNeeded(localProject)} {packageName} --transport http --http-url {httpUrl}{scopedFlag}";
+                fileName = uvPath;
+                arguments = BuildLocalProjectArguments(localProject, packageName, httpUrl, scopedFlag);
                 displayCommand = $"{QuoteIfNeeded(fileName)} {arguments}";
                 return true;
             }
@@ -80,6 +81,33 @@ namespace MCPForUnity.Editor.Services.Server
             arguments = args;
             displayCommand = $"{QuoteIfNeeded(uvxPath)} {args}";
             return true;
+        }
+
+        /// <summary>
+        /// Arguments for running a local server project with uv. The directory is always quoted,
+        /// as the --from path of the uvx launch is, so a path holding shell characters such as
+        /// &amp; reaches uv as one argument when the launcher hands the command to a shell.
+        /// </summary>
+        public static string BuildLocalProjectArguments(string projectDir, string packageName, string httpUrl, string scopedFlag)
+        {
+            return $"run --directory \"{projectDir}\" {packageName} --transport http --http-url {httpUrl}{scopedFlag}";
+        }
+
+        /// <summary>
+        /// The uv that ships beside the configured uvx, or null when there isn't one: then the
+        /// launch keeps the configured uvx rather than running a program nobody selected. A bare
+        /// uvx (found on PATH) maps to a bare uv, since the two are installed together.
+        /// </summary>
+        public static string ResolveUvBesideUvx(string uvxPath)
+        {
+            if (string.IsNullOrWhiteSpace(uvxPath))
+                return null;
+
+            string directory = Path.GetDirectoryName(uvxPath);
+            string uvPath = Path.Combine(directory ?? string.Empty, "uv" + Path.GetExtension(uvxPath));
+            if (string.IsNullOrEmpty(directory))
+                return uvPath;
+            return File.Exists(uvPath) ? uvPath : null;
         }
 
         /// <summary>

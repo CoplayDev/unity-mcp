@@ -75,6 +75,40 @@ namespace MCPForUnityTests.Editor.Services.Server
             Assert.IsNull(ServerCommandBuilder.LocalServerProjectDir(System.IO.Path.GetTempPath())); // a folder, but no pyproject.toml
         }
 
+        [Test]
+        public void BuildLocalProjectArguments_QuotesTheDirectoryEvenWithoutSpaces()
+        {
+            string args = ServerCommandBuilder.BuildLocalProjectArguments(
+                "/tmp/mcp&checkout/Server", "mcp-for-unity", "http://127.0.0.1:8080", " --project-scoped-tools");
+
+            StringAssert.StartsWith("run --directory \"/tmp/mcp&checkout/Server\" mcp-for-unity ", args);
+            StringAssert.EndsWith(" --project-scoped-tools", args);
+        }
+
+        [Test]
+        public void ResolveUvBesideUvx_UsesUvOnlyWhenItSitsBesideTheConfiguredUvx()
+        {
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mcp-uv-" + System.Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(dir);
+            try
+            {
+                string uvx = System.IO.Path.Combine(dir, "uvx.exe");
+                System.IO.File.WriteAllText(uvx, string.Empty);
+                Assert.IsNull(ServerCommandBuilder.ResolveUvBesideUvx(uvx), "no uv beside the override: keep the uvx launch");
+
+                string uv = System.IO.Path.Combine(dir, "uv.exe");
+                System.IO.File.WriteAllText(uv, string.Empty);
+                Assert.AreEqual(uv, ServerCommandBuilder.ResolveUvBesideUvx(uvx));
+
+                Assert.AreEqual("uv", ServerCommandBuilder.ResolveUvBesideUvx("uvx"), "a uvx found on PATH maps to uv on PATH");
+                Assert.IsNull(ServerCommandBuilder.ResolveUvBesideUvx(null));
+            }
+            finally
+            {
+                System.IO.Directory.Delete(dir, true);
+            }
+        }
+
         #endregion
 
         #region QuoteIfNeeded Tests
