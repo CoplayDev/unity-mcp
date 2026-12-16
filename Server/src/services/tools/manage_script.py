@@ -536,7 +536,7 @@ async def manage_script(
     ctx: Context,
     action: Annotated[Literal['create', 'read', 'delete'], "Perform CRUD operations on C# scripts."],
     name: Annotated[str, "Script name (no .cs extension)", "Name of the script to create"],
-    path: Annotated[str, "Asset path (default: 'Assets/')", "Path under Assets/ to create the script at, e.g., 'Assets/Scripts/My.cs'"],
+    path: Annotated[str, "Asset path (default: 'Assets/')", "Folder under Assets/ holding the script, e.g., 'Assets/Scripts'; the file is named after name"],
     contents: Annotated[str, "Contents of the script to create",
                         "C# code for 'create' action"] | None = None,
     script_type: Annotated[str, "Script type (e.g., 'C#')",
