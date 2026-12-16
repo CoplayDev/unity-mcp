@@ -9,6 +9,8 @@ The special group value ``None`` means the tool is *always visible* and
 cannot be disabled by the group system (used for server meta-tools like
 ``set_active_instance`` and ``manage_tools``).
 """
+import functools
+import operator
 import types
 import typing
 from typing import Callable, Any
@@ -148,7 +150,13 @@ def _keep_optional_param_docs(func: Callable) -> None:
             joined = " ".join(t.strip().rstrip(".") + "." for t in texts)
             metadata = [m for m in metadata if not isinstance(m, str)] + [joined]
         if rest:
-            inner = typing.Union[(inner, *rest)]
+            # Built with | as the annotation was written: typing.Union[...] caches unions by
+            # equality, so on Python 3.10 it can return an earlier union with its members in
+            # another order (str | int coming back as int | str).
+            try:
+                inner = functools.reduce(operator.or_, rest, inner)
+            except TypeError:  # a member | can't combine, e.g. a string forward reference
+                inner = typing.Union[(inner, *rest)]
         changed[param] = typing.Annotated[(inner, *metadata)]
     if not changed:
         return
@@ -161,7 +169,9 @@ def _keep_optional_param_docs(func: Callable) -> None:
         def __annotate__(format, _annotations=annotations):
             if format > 2:  # VALUE and VALUE_WITH_FAKE_GLOBALS; others fall back (annotationlib)
                 raise NotImplementedError
-            return dict(_annotations)
+            # No global names here: for the STRING and FORWARDREF fallbacks annotationlib runs this
+            # under fake globals, where `dict` would be a stand-in rather than the builtin.
+            return _annotations.copy()
 
         func.__annotate__ = __annotate__
 

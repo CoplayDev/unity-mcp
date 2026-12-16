@@ -19,10 +19,10 @@ Compatibility router for legacy script operations. Prefer apply_text_edits (rang
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `action` | `Literal['create', 'read', 'delete']` | yes | Perform CRUD operations on C# scripts. |
-| `name` | `str` | yes | Script name (no .cs extension) |
-| `path` | `str` | yes | Asset path (default: 'Assets/') |
-| `contents` | `str \| None` | — | Contents of the script to create |
-| `script_type` | `str \| None` | — | Script type (e.g., 'C#') |
+| `name` | `str` | yes | Script name (no .cs extension). Name of the script to create. |
+| `path` | `str` | yes | Asset path (default: 'Assets/'). Path under Assets/ to create the script at, e.g., 'Assets/Scripts/My.cs'. |
+| `contents` | `str \| None` | — | Contents of the script to create. C# code for 'create' action. |
+| `script_type` | `str \| None` | — | Script type (e.g., 'C#'). Type hint (e.g., 'MonoBehaviour'). |
 | `namespace` | `str \| None` | — | Namespace for the script |
 
 ## Returns

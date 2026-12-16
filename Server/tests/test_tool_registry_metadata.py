@@ -134,3 +134,25 @@ print(json.dumps({"tools": len(tools), "missing": missing}))
 """)
     assert result["tools"] > 20
     assert result["missing"] == []
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="annotationlib and __annotate__ are Python 3.14+")
+def test_rewritten_annotations_can_be_read_as_strings():
+    # annotationlib's STRING and FORWARDREF formats run __annotate__ under fake globals, where a
+    # global name such as `dict` is a stand-in: the rewrite's provider must not depend on one.
+    result = _in_clean_python("""
+import annotationlib, json
+from typing import Annotated
+from services.registry import mcp_for_unity_tool
+
+@mcp_for_unity_tool()
+async def _string_format_tool(name: Annotated[str, "The object's name."] | None = None):
+    return None
+
+out = {}
+for fmt in (annotationlib.Format.STRING, annotationlib.Format.FORWARDREF):
+    out[fmt.name] = str(annotationlib.get_annotations(_string_format_tool, format=fmt)["name"])
+print(json.dumps(out))
+""")
+    assert "The object's name." in result["STRING"]
+    assert "The object's name." in result["FORWARDREF"]
