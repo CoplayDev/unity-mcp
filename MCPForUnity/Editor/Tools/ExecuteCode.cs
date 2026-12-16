@@ -901,7 +901,10 @@ namespace MCPForUnity.Editor.Tools
     /// </summary>
     internal static class BundledCscCompiler
     {
-        private const int TimeoutMs = 60000;
+        // Below the transport's 30 s command timeout, with room for "auto" to fall back: a compile
+        // takes about 0.1 s warm and a few seconds cold, and one still running past the caller's
+        // deadline would go on to run the snippet after the caller was told it timed out.
+        private const int TimeoutMs = 20000;
 
         // file.cs(12,34): error CS0103: The name 'x' does not exist in the current context
         private static readonly Regex DiagnosticLine = new Regex(
@@ -948,7 +951,16 @@ namespace MCPForUnity.Editor.Tools
             if (!File.Exists(sdkDotnet) || !Directory.Exists(sdks))
                 return false;
             // The newest SDK that carries the compiler, should a future Editor ship more than one.
-            string sdkCsc = Directory.GetDirectories(sdks)
+            string[] sdkDirs;
+            try
+            {
+                sdkDirs = Directory.GetDirectories(sdks);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                return false; // can't list the SDKs: report the compiler missing so "auto" falls back
+            }
+            string sdkCsc = sdkDirs
                 .Select(dir => new { dir, version = ParseVersion(Path.GetFileName(dir)) })
                 .OrderByDescending(x => x.version)
                 .Select(x => Path.Combine(x.dir, "Roslyn", "bincore", "csc.dll"))
@@ -977,13 +989,15 @@ namespace MCPForUnity.Editor.Tools
             couldNotRun = false;
 
             string dir = Path.Combine(Path.GetTempPath(), "mcp-csc-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(dir);
             string sourcePath = Path.Combine(dir, "MCPDynamic.cs");
             string outputPath = Path.Combine(dir, "MCPDynamic.dll");
             string responsePath = Path.Combine(dir, "MCPDynamic.rsp");
 
             try
             {
+                // Inside the try: an unwritable temp folder is a compiler that couldn't run, so
+                // "auto" falls back to the in-process backend instead of failing the call.
+                Directory.CreateDirectory(dir);
                 File.WriteAllText(sourcePath, source, new UTF8Encoding(false));
                 var rsp = new StringBuilder();
                 // References go through a response file: ~300 /r: flags overflow the command line.
