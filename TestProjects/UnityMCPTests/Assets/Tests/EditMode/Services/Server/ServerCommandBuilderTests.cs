@@ -109,6 +109,22 @@ namespace MCPForUnityTests.Editor.Services.Server
         }
 
         [Test]
+        public void ChooseUvForLocalProject_HonoursAnExplicitUvxOverride()
+        {
+            Assert.IsNull(ServerCommandBuilder.ChooseUvForLocalProject("uvx", "/opt/tools/uvx"),
+                "an explicit override keeps the uvx launch");
+            Assert.AreEqual("uv", ServerCommandBuilder.ChooseUvForLocalProject("uvx", string.Empty));
+            Assert.AreEqual("uv", ServerCommandBuilder.ChooseUvForLocalProject("uvx", null));
+        }
+
+        [Test]
+        public void LocalServerProjectDir_RejectsAControlCharacterInTheDecodedPath()
+        {
+            Assert.IsNull(ServerCommandBuilder.LocalServerProjectDir("file:///tmp/a%0Ab/Server"));
+            Assert.IsNull(ServerCommandBuilder.LocalServerProjectDir("/tmp/a\nb/Server"));
+        }
+
+        [Test]
         public void ResolveUvBesideUvx_UsesUvOnlyWhenItSitsBesideTheConfiguredUvx()
         {
             string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mcp-uv-" + System.Guid.NewGuid().ToString("N"));

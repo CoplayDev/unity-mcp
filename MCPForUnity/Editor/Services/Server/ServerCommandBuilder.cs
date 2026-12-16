@@ -59,7 +59,9 @@ namespace MCPForUnity.Editor.Services.Server
             // throwaway cache on each start (about 7 s instead of 1.3 s, online only, and a
             // fresh set of launcher exes for antivirus to trip over).
             string localProject = LocalServerProjectDir(fromUrl);
-            string uvPath = localProject != null ? ResolveUvBesideUvx(uvxPath) : null;
+            string uvPath = localProject != null
+                ? ChooseUvForLocalProject(uvxPath, EditorConfigurationCache.Instance.UvxPathOverride)
+                : null;
             if (uvPath != null)
             {
                 fileName = uvPath;
@@ -107,6 +109,17 @@ namespace MCPForUnity.Editor.Services.Server
         }
 
         /// <summary>
+        /// The uv to run a local project with, or null to keep the uvx launch. An explicit uvx
+        /// override in Advanced Settings is the operator's choice of launcher, so it is honoured
+        /// as is rather than swapped for a uv next to it; an auto-discovered uvx uses the uv that
+        /// ships beside it.
+        /// </summary>
+        public static string ChooseUvForLocalProject(string uvxPath, string uvxOverride)
+        {
+            return string.IsNullOrWhiteSpace(uvxOverride) ? ResolveUvBesideUvx(uvxPath) : null;
+        }
+
+        /// <summary>
         /// The uv that ships beside the configured uvx, or null when there isn't one: then the
         /// launch keeps the configured uvx rather than running a program nobody selected. A bare
         /// uvx (found on PATH) maps to a bare uv, since the two are installed together.
@@ -138,6 +151,11 @@ namespace MCPForUnity.Editor.Services.Server
                 path = Uri.UnescapeDataString(path.Substring(7)); // file:///tmp/my%20checkout -> /tmp/my checkout
             if (path.Length >= 3 && path[0] == '/' && char.IsLetter(path[1]) && path[2] == ':')
                 path = path.Substring(1);
+
+            // A control character (a decoded %0A, say) can't survive the launch: the launcher strips
+            // line breaks from the command, so uv would get a different folder than the one checked.
+            if (path.Any(char.IsControl))
+                return null;
 
             try
             {
