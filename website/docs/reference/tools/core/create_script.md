@@ -18,7 +18,7 @@ Create a new C# script at the given project path.
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
-| `path` | `str` | yes | Path under Assets/ to create the script at, e.g., 'Assets/Scripts/My.cs' |
+| `path` | `str` | yes | Folder under Assets/ to create the script in, e.g., 'Assets/Scripts'; the file is named after name |
 | `contents` | `str` | yes | Contents of the script to create (plain text C# code). The server handles Base64 encoding. |
 | `script_type` | `str \| None` | — | Script type (e.g., 'C#') |
 | `namespace` | `str \| None` | — | Namespace for the script |
