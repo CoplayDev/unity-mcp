@@ -46,12 +46,28 @@ namespace MCPForUnity.Editor.Services.Server
                 return false;
             }
 
-            string devFlags = AssetPathUtility.GetUvxDevFlags();
             bool projectScopedTools = EditorPrefs.GetBool(
                 EditorPrefKeys.ProjectScopedToolsLocalHttp,
                 true
             );
             string scopedFlag = projectScopedTools ? " --project-scoped-tools" : string.Empty;
+
+            // A local server checkout runs from its own project environment (`uv run`): the
+            // project is installed editable in its .venv, so code edits apply on the next start
+            // and dependencies come from the lock file, with nothing downloaded or rebuilt.
+            // `uvx --no-cache --refresh --from <dir>` reinstalled every dependency into a
+            // throwaway cache on each start (about 7 s instead of 1.3 s, online only, and a
+            // fresh set of launcher exes for antivirus to trip over).
+            string localProject = LocalServerProjectDir(fromUrl);
+            if (localProject != null)
+            {
+                fileName = BuildUvPathFromUvx(uvxPath);
+                arguments = $"run --directory {QuoteIfNeeded(localProject)} {packageName} --transport http --http-url {httpUrl}{scopedFlag}";
+                displayCommand = $"{QuoteIfNeeded(fileName)} {arguments}";
+                return true;
+            }
+
+            string devFlags = AssetPathUtility.GetUvxDevFlags();
 
             // Use centralized helper for beta server / prerelease args
             string fromArgs = AssetPathUtility.GetBetaServerFromArgs(quoteFromPath: true);
@@ -64,6 +80,34 @@ namespace MCPForUnity.Editor.Services.Server
             arguments = args;
             displayCommand = $"{QuoteIfNeeded(uvxPath)} {args}";
             return true;
+        }
+
+        /// <summary>
+        /// The folder of a local server source that is a Python project (has a pyproject.toml),
+        /// or null for anything else (a package name, a git URL, a folder that isn't a project).
+        /// Accepts a plain path or a file:// URL, including file:///C:/... on Windows.
+        /// </summary>
+        public static string LocalServerProjectDir(string source)
+        {
+            if (string.IsNullOrEmpty(source))
+                return null;
+
+            string path = source;
+            if (path.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+                path = path.Substring(7);
+            if (path.Length >= 3 && path[0] == '/' && char.IsLetter(path[1]) && path[2] == ':')
+                path = path.Substring(1);
+
+            try
+            {
+                if (!Path.IsPathRooted(path))
+                    return null;
+                return File.Exists(Path.Combine(path, "pyproject.toml")) ? path : null;
+            }
+            catch (ArgumentException)
+            {
+                return null; // characters a path can't hold, e.g. a URL
+            }
         }
 
         /// <inheritdoc/>

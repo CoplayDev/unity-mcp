@@ -42,6 +42,41 @@ namespace MCPForUnityTests.Editor.Services.Server
             EditorConfigurationCache.Instance.Refresh();
         }
 
+        #region LocalServerProjectDir Tests
+
+        [Test]
+        public void LocalServerProjectDir_FolderWithPyproject_ReturnsFolder()
+        {
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mcp-local-server-" + System.Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(dir);
+            try
+            {
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "pyproject.toml"), "[project]\nname = \"x\"\n");
+                string forward = dir.Replace('\\', '/');
+                Assert.AreEqual(dir, ServerCommandBuilder.LocalServerProjectDir(dir));
+                Assert.AreEqual(forward, ServerCommandBuilder.LocalServerProjectDir("file://" + forward));
+                if (UnityEngine.Application.platform == UnityEngine.RuntimePlatform.WindowsEditor)
+                {
+                    Assert.AreEqual(forward, ServerCommandBuilder.LocalServerProjectDir("file:///" + forward));
+                }
+            }
+            finally
+            {
+                System.IO.Directory.Delete(dir, true);
+            }
+        }
+
+        [Test]
+        public void LocalServerProjectDir_NotALocalProject_ReturnsNull()
+        {
+            Assert.IsNull(ServerCommandBuilder.LocalServerProjectDir(null));
+            Assert.IsNull(ServerCommandBuilder.LocalServerProjectDir("mcpforunityserver==10.3.0"));
+            Assert.IsNull(ServerCommandBuilder.LocalServerProjectDir("git+https://github.com/CoplayDev/unity-mcp@main#subdirectory=Server"));
+            Assert.IsNull(ServerCommandBuilder.LocalServerProjectDir(System.IO.Path.GetTempPath())); // a folder, but no pyproject.toml
+        }
+
+        #endregion
+
         #region QuoteIfNeeded Tests
 
         [Test]
