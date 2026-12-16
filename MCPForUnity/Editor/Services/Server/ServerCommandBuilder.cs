@@ -63,7 +63,8 @@ namespace MCPForUnity.Editor.Services.Server
             if (uvPath != null)
             {
                 fileName = uvPath;
-                arguments = BuildLocalProjectArguments(localProject, packageName, httpUrl, scopedFlag);
+                arguments = BuildLocalProjectArguments(localProject, packageName, httpUrl, scopedFlag,
+                    Application.platform == RuntimePlatform.WindowsEditor);
                 displayCommand = $"{QuoteIfNeeded(fileName)} {arguments}";
                 return true;
             }
@@ -84,13 +85,25 @@ namespace MCPForUnity.Editor.Services.Server
         }
 
         /// <summary>
-        /// Arguments for running a local server project with uv. The directory is always quoted,
-        /// as the --from path of the uvx launch is, so a path holding shell characters such as
-        /// &amp; reaches uv as one argument when the launcher hands the command to a shell.
+        /// Arguments for running a local server project with uv. The launcher hands the command to
+        /// a shell (cmd.exe on Windows, bash elsewhere), so the directory is quoted for that shell:
+        /// a path holding &amp; or $ reaches uv as one literal argument.
         /// </summary>
-        public static string BuildLocalProjectArguments(string projectDir, string packageName, string httpUrl, string scopedFlag)
+        public static string BuildLocalProjectArguments(string projectDir, string packageName, string httpUrl, string scopedFlag, bool windowsShell)
         {
-            return $"run --directory \"{projectDir}\" {packageName} --transport http --http-url {httpUrl}{scopedFlag}";
+            return $"run --directory {QuoteForShell(projectDir, windowsShell)} {packageName} --transport http --http-url {httpUrl}{scopedFlag}";
+        }
+
+        /// <summary>
+        /// One literal argument for the launch shell. bash: single quotes, where nothing expands
+        /// ($, backticks, &amp;), with an embedded ' written as '\''. cmd.exe: double quotes, which
+        /// keep &amp;, | and spaces literal (a Windows path can't hold a double quote).
+        /// </summary>
+        public static string QuoteForShell(string value, bool windowsShell)
+        {
+            return windowsShell
+                ? "\"" + value + "\""
+                : "'" + value.Replace("'", "'\\''") + "'";
         }
 
         /// <summary>
@@ -122,7 +135,7 @@ namespace MCPForUnity.Editor.Services.Server
 
             string path = source;
             if (path.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
-                path = path.Substring(7);
+                path = Uri.UnescapeDataString(path.Substring(7)); // file:///tmp/my%20checkout -> /tmp/my checkout
             if (path.Length >= 3 && path[0] == '/' && char.IsLetter(path[1]) && path[2] == ':')
                 path = path.Substring(1);
 

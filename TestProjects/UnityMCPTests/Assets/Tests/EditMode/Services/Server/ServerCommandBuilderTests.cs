@@ -76,13 +76,36 @@ namespace MCPForUnityTests.Editor.Services.Server
         }
 
         [Test]
-        public void BuildLocalProjectArguments_QuotesTheDirectoryEvenWithoutSpaces()
+        public void BuildLocalProjectArguments_QuotesTheDirectoryForTheLaunchShell()
         {
-            string args = ServerCommandBuilder.BuildLocalProjectArguments(
-                "/tmp/mcp&checkout/Server", "mcp-for-unity", "http://127.0.0.1:8080", " --project-scoped-tools");
+            // bash: single quotes keep &, $ and backticks literal; an embedded ' is closed, escaped and reopened.
+            string bash = ServerCommandBuilder.BuildLocalProjectArguments(
+                "/tmp/mcp&$HOME/it's/Server", "mcp-for-unity", "http://127.0.0.1:8080", " --project-scoped-tools", windowsShell: false);
+            StringAssert.StartsWith("run --directory '/tmp/mcp&$HOME/it'\\''s/Server' mcp-for-unity ", bash);
+            StringAssert.EndsWith(" --project-scoped-tools", bash);
 
-            StringAssert.StartsWith("run --directory \"/tmp/mcp&checkout/Server\" mcp-for-unity ", args);
-            StringAssert.EndsWith(" --project-scoped-tools", args);
+            // cmd.exe: double quotes keep & literal, with no space needed to trigger them.
+            string cmd = ServerCommandBuilder.BuildLocalProjectArguments(
+                @"C:\mcp&checkout\Server", "mcp-for-unity", "http://127.0.0.1:8080", string.Empty, windowsShell: true);
+            StringAssert.StartsWith("run --directory \"C:\\mcp&checkout\\Server\" mcp-for-unity ", cmd);
+        }
+
+        [Test]
+        public void LocalServerProjectDir_DecodesAPercentEncodedFileUrl()
+        {
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mcp local " + System.Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(dir);
+            try
+            {
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "pyproject.toml"), "[project]\nname = \"x\"\n");
+                string forward = dir.Replace('\\', '/');
+                string url = "file://" + (forward.StartsWith("/") ? "" : "/") + forward.Replace(" ", "%20");
+                Assert.AreEqual(forward, ServerCommandBuilder.LocalServerProjectDir(url));
+            }
+            finally
+            {
+                System.IO.Directory.Delete(dir, true);
+            }
         }
 
         [Test]
