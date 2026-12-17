@@ -406,6 +406,13 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 {
                     break;
                 }
+                catch (Exception) when (token.IsCancellationRequested)
+                {
+                    // ForceStop (before an assembly reload) cancels the token and aborts the socket. Mono then throws
+                    // InvalidOperationException ("WebSocket is not initialised") or ObjectDisposedException rather
+                    // than OperationCanceledException. That is a normal shutdown, not an error.
+                    break;
+                }
                 catch (WebSocketException wse)
                 {
                     McpLog.Warn($"[WebSocket] Receive loop error: {wse.Message}");
@@ -692,6 +699,13 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 }
                 catch (OperationCanceledException)
                 {
+                    break;
+                }
+                catch (Exception) when (token.IsCancellationRequested)
+                {
+                    // ForceStop (before an assembly reload) cancels the token and aborts the socket. Mono then throws
+                    // InvalidOperationException ("WebSocket is not initialised") or ObjectDisposedException rather
+                    // than OperationCanceledException. That is a normal shutdown, not an error.
                     break;
                 }
                 catch (Exception ex)
