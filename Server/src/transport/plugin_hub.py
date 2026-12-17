@@ -701,9 +701,17 @@ class PluginHub(WebSocketEndpoint):
         This helps detect connections that die silently (e.g., Windows OSError 64).
         """
         logger.debug(f"[Ping] Starting ping loop for session {session_id}")
+        last_tick = time.monotonic()
         try:
             while True:
                 await asyncio.sleep(cls.PING_INTERVAL)
+                now = time.monotonic()
+                # Woken far later than PING_INTERVAL: this process was paused (the machine slept,
+                # or the process was suspended), and the monotonic clock counted that gap. Unity
+                # couldn't answer pings nobody sent, so its silence says nothing about the connection.
+                gap = now - last_tick
+                server_paused = gap > cls.PING_TIMEOUT
+                last_tick = now
 
                 # Check if we're still supposed to be running and get last pong time (under lock)
                 lock = cls._lock
@@ -713,6 +721,12 @@ class PluginHub(WebSocketEndpoint):
                     if session_id not in cls._connections:
                         logger.debug(f"[Ping] Session {session_id} no longer in connections, stopping ping loop")
                         break
+                    if server_paused:
+                        logger.info(
+                            f"[Ping] Resumed after {gap:.0f}s without running; "
+                            f"giving session {session_id} a fresh ping before judging it."
+                        )
+                        cls._last_pong[session_id] = now
                     # Read last pong time under lock for consistency
                     last_pong = cls._last_pong.get(session_id, 0)
 
