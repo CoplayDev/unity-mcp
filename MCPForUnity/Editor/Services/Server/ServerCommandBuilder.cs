@@ -60,7 +60,7 @@ namespace MCPForUnity.Editor.Services.Server
             // fresh set of launcher exes for antivirus to trip over).
             string localProject = LocalServerProjectDir(fromUrl);
             string uvPath = localProject != null
-                ? ChooseUvForLocalProject(uvxPath, EditorConfigurationCache.Instance.UvxPathOverride)
+                ? ChooseUvForLocalProject(uvxPath, MCPServiceLocator.Paths.HasUvxPathOverride)
                 : null;
             if (uvPath != null)
             {
@@ -112,27 +112,26 @@ namespace MCPForUnity.Editor.Services.Server
         /// The uv to run a local project with, or null to keep the uvx launch. An explicit uvx
         /// override in Advanced Settings is the operator's choice of launcher, so it is honoured
         /// as is rather than swapped for a uv next to it; an auto-discovered uvx uses the uv that
-        /// ships beside it.
+        /// ships beside it. The caller passes the live override state (EditorPrefs, as the path
+        /// resolver reads it), not a cached copy an override set since could be missing from.
         /// </summary>
-        public static string ChooseUvForLocalProject(string uvxPath, string uvxOverride)
+        public static string ChooseUvForLocalProject(string uvxPath, bool hasUvxOverride)
         {
-            return string.IsNullOrWhiteSpace(uvxOverride) ? ResolveUvBesideUvx(uvxPath) : null;
+            return hasUvxOverride ? null : ResolveUvBesideUvx(uvxPath);
         }
 
         /// <summary>
-        /// The uv that ships beside the configured uvx, or null when there isn't one: then the
-        /// launch keeps the configured uvx rather than running a program nobody selected. A bare
-        /// uvx (found on PATH) maps to a bare uv, since the two are installed together.
+        /// The uv that ships beside the resolved uvx, or null when there isn't one: then the launch
+        /// keeps the uvx rather than running a program nobody selected. A bare uvx is the path
+        /// resolver's last resort, returned when discovery found neither uvx nor uv on disk, so it
+        /// stays on the uvx launch too instead of betting that the shell finds a uv.
         /// </summary>
         public static string ResolveUvBesideUvx(string uvxPath)
         {
-            if (string.IsNullOrWhiteSpace(uvxPath))
+            if (string.IsNullOrWhiteSpace(uvxPath) || !Path.IsPathRooted(uvxPath))
                 return null;
 
-            string directory = Path.GetDirectoryName(uvxPath);
-            string uvPath = Path.Combine(directory ?? string.Empty, "uv" + Path.GetExtension(uvxPath));
-            if (string.IsNullOrEmpty(directory))
-                return uvPath;
+            string uvPath = Path.Combine(Path.GetDirectoryName(uvxPath) ?? string.Empty, "uv" + Path.GetExtension(uvxPath));
             return File.Exists(uvPath) ? uvPath : null;
         }
 

@@ -111,10 +111,23 @@ namespace MCPForUnityTests.Editor.Services.Server
         [Test]
         public void ChooseUvForLocalProject_HonoursAnExplicitUvxOverride()
         {
-            Assert.IsNull(ServerCommandBuilder.ChooseUvForLocalProject("uvx", "/opt/tools/uvx"),
-                "an explicit override keeps the uvx launch");
-            Assert.AreEqual("uv", ServerCommandBuilder.ChooseUvForLocalProject("uvx", string.Empty));
-            Assert.AreEqual("uv", ServerCommandBuilder.ChooseUvForLocalProject("uvx", null));
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mcp-uv-" + System.Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(dir);
+            try
+            {
+                string uvx = System.IO.Path.Combine(dir, "uvx.exe");
+                string uv = System.IO.Path.Combine(dir, "uv.exe");
+                System.IO.File.WriteAllText(uvx, string.Empty);
+                System.IO.File.WriteAllText(uv, string.Empty);
+
+                Assert.IsNull(ServerCommandBuilder.ChooseUvForLocalProject(uvx, hasUvxOverride: true),
+                    "an explicit override keeps the uvx launch even with a uv beside it");
+                Assert.AreEqual(uv, ServerCommandBuilder.ChooseUvForLocalProject(uvx, hasUvxOverride: false));
+            }
+            finally
+            {
+                System.IO.Directory.Delete(dir, true);
+            }
         }
 
         [Test]
@@ -139,7 +152,7 @@ namespace MCPForUnityTests.Editor.Services.Server
                 System.IO.File.WriteAllText(uv, string.Empty);
                 Assert.AreEqual(uv, ServerCommandBuilder.ResolveUvBesideUvx(uvx));
 
-                Assert.AreEqual("uv", ServerCommandBuilder.ResolveUvBesideUvx("uvx"), "a uvx found on PATH maps to uv on PATH");
+                Assert.IsNull(ServerCommandBuilder.ResolveUvBesideUvx("uvx"), "a bare uvx (discovery found nothing) keeps the uvx launch");
                 Assert.IsNull(ServerCommandBuilder.ResolveUvBesideUvx(null));
             }
             finally
