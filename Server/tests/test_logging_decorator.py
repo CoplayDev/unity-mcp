@@ -124,6 +124,30 @@ class _ToolResult(BaseModel):
     meta: dict[str, Any] | None = None
 
 
+class _BrokenGetDict(dict):
+    """dict subclass whose get() raises to verify status extraction never breaks return."""
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        raise RuntimeError("get() failed")
+
+
+class _BrokenSuccessModel(BaseModel):
+    """Pydantic model whose success property raises during status inspection."""
+
+    name: str = "broken"
+
+    @property
+    def success(self) -> bool:
+        raise RuntimeError("success property failed")
+
+
+class _UnprintableError(ValueError):
+    """Exception whose __str__ raises to verify original exception is preserved."""
+
+    def __str__(self) -> str:
+        raise RuntimeError("__str__ failed")
+
+
 class _CircularModel(BaseModel):
     name: str
     other: Any = None
@@ -277,6 +301,32 @@ class TestInfoLevelCallStatusOnly:
 
         with caplog.at_level(logging.INFO, logger=LOGGER_NAME):
             assert fn(untouched) is untouched
+
+    def test_info_status_extraction_failure_preserves_return_value(self, caplog):
+        broken_dict = _BrokenGetDict(a=1)
+        broken_model = _BrokenSuccessModel()
+
+        @log_execution("broken_dict_tool", "Tool")
+        def return_dict() -> dict[str, Any]:
+            return broken_dict
+
+        @log_execution("broken_model_tool", "Tool")
+        async def return_model() -> BaseModel:
+            return broken_model
+
+        with caplog.at_level(logging.INFO, logger=LOGGER_NAME):
+            assert return_dict() is broken_dict
+            assert asyncio.run(return_model()) is broken_model
+
+        messages = [r.getMessage() for r in caplog.records if r.name == LOGGER_NAME]
+        assert any(
+            m.startswith("Tool 'broken_dict_tool' returned (duration_ms=")
+            for m in messages
+        )
+        assert any(
+            m.startswith("Tool 'broken_model_tool' returned (duration_ms=")
+            for m in messages
+        )
 
 
 class TestDisabledLoggerZeroEvaluation:
@@ -696,6 +746,35 @@ class TestFailureAndMetadata:
         empty_fail = [m for m in messages if "empty_err" in m and "failed" in m][0]
         assert empty_fail.startswith("Tool 'empty_err' failed (RuntimeError, duration_ms=")
         assert empty_fail.endswith(")")
+
+    def test_failing_exception_str_preserves_original_exception(self, caplog):
+        sync_exc = _UnprintableError("sync failure")
+        async_exc = _UnprintableError("async failure")
+
+        @log_execution("unprintable_sync", "Tool")
+        def fail_sync() -> None:
+            raise sync_exc
+
+        @log_execution("unprintable_async", "Tool")
+        async def fail_async() -> None:
+            raise async_exc
+
+        with caplog.at_level(logging.INFO, logger=LOGGER_NAME):
+            with pytest.raises(_UnprintableError) as sync_info:
+                fail_sync()
+            with pytest.raises(_UnprintableError) as async_info:
+                asyncio.run(fail_async())
+
+        assert sync_info.value is sync_exc
+        assert async_info.value is async_exc
+
+        messages = [r.getMessage() for r in caplog.records if r.name == LOGGER_NAME]
+        sync_fail = [m for m in messages if "unprintable_sync" in m and "failed" in m][0]
+        async_fail = [m for m in messages if "unprintable_async" in m and "failed" in m][0]
+        assert sync_fail.startswith("Tool 'unprintable_sync' failed (_UnprintableError, duration_ms=")
+        assert sync_fail.endswith(")")
+        assert async_fail.startswith("Tool 'unprintable_async' failed (_UnprintableError, duration_ms=")
+        assert async_fail.endswith(")")
 
     def test_preserves_signature_and_coroutine_type(self):
         @log_execution("sync_sig", "Tool")

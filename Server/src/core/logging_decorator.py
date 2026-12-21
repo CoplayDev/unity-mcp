@@ -256,14 +256,17 @@ def _format_result_summary(result: Any) -> str:
 
 def _extract_result_status(result: Any) -> str | None:
     """Extract 'success' or 'error' in O(1) when result carries a bool success flag."""
-    if isinstance(result, dict):
-        success = result.get("success")
-        if isinstance(success, bool):
-            return "success" if success else "error"
-    elif isinstance(result, BaseModel):
-        success = getattr(result, "success", None)
-        if isinstance(success, bool):
-            return "success" if success else "error"
+    try:
+        if isinstance(result, dict):
+            success = result.get("success")
+        elif isinstance(result, BaseModel):
+            success = getattr(result, "success", None)
+        else:
+            return None
+    except Exception:
+        return None
+    if isinstance(success, bool):
+        return "success" if success else "error"
     return None
 
 
@@ -327,7 +330,10 @@ def _log_call_failure(
         return
     elapsed_ms = (time.perf_counter() - start) * 1000.0
     exc_type = type(exc).__name__
-    exc_msg = _truncate_text(str(exc))
+    try:
+        exc_msg = _truncate_text(str(exc))
+    except Exception:
+        exc_msg = ""
     if exc_msg:
         logger.info(
             "%s '%s' failed (%s, duration_ms=%.1f): %s",
