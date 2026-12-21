@@ -27,7 +27,7 @@ from transport.legacy.unity_connection import async_send_command_with_retry
         "replay (re-run a history entry), clear_history. "
         "NOTE: safety_checks blocks known dangerous patterns but is not a full sandbox. "
         "Compiler options: 'auto' (Roslyn if available, else CodeDom), 'roslyn' (C# 12+, requires Microsoft.CodeAnalysis), 'codedom' (C# 6 only). "
-        "CodeDom only exists on Mono Editors; on .NET Editors (Unity 7000+) execute needs Roslyn."
+        "CodeDom only exists on Mono Editors: on .NET Editors (Unity 7000+) 'codedom' always fails, so install Roslyn and use 'auto' or 'roslyn'."
     ),
     group="scripting_ext",
     annotations=ToolAnnotations(
@@ -64,7 +64,7 @@ async def execute_code(
         "Compiler backend for 'execute' action. "
         "'auto' uses Roslyn if Microsoft.CodeAnalysis is installed, else falls back to CodeDom. "
         "'roslyn' forces Roslyn (C# 12+). 'codedom' forces legacy CSharpCodeProvider (C# 6). "
-        "CodeDom is Mono-only: on .NET Editors (Unity 7000+) 'auto' and 'codedom' need Roslyn installed. Default: auto.",
+        "CodeDom is Mono-only: on .NET Editors (Unity 7000+) 'codedom' always fails, so install Roslyn and use 'auto' or 'roslyn'. Default: auto.",
     ] = "auto",
 ) -> dict[str, Any]:
     unity_instance = await get_unity_instance_from_context(ctx)
