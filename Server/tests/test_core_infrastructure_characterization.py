@@ -100,7 +100,7 @@ class TestLoggingDecoratorBasics:
     """Tests for log_execution decorator basic behavior."""
 
     def test_decorator_logs_function_call_sync(self, caplog_fixture):
-        """Verify decorator logs function entry with arguments (sync)."""
+        """Verify decorator logs call status at INFO and structured summary at DEBUG (sync)."""
         caplog_fixture.clear()
 
         @log_execution("test_func", "TestType")
@@ -110,13 +110,15 @@ class TestLoggingDecoratorBasics:
         result = sync_function(1, 2)
 
         assert result == 3
-        # Should log entry with arguments
-        assert "TestType 'test_func' called with args=(1, 2) kwargs={}" in caplog_fixture.text
-        # Should log return value
-        assert "TestType 'test_func' returned: 3" in caplog_fixture.text
+        # Should log call status at INFO
+        assert "TestType 'test_func' called" in caplog_fixture.text
+        assert "TestType 'test_func' returned (duration_ms=" in caplog_fixture.text
+        # Should log structured summaries at DEBUG
+        assert 'TestType \'test_func\' call summary: {"args":[1,2],"kwargs":{}}' in caplog_fixture.text
+        assert "TestType 'test_func' return summary: 3" in caplog_fixture.text
 
     def test_decorator_logs_function_call_async(self, caplog_fixture):
-        """Verify decorator logs function entry with arguments (async)."""
+        """Verify decorator logs call status at INFO and structured summary at DEBUG (async)."""
         caplog_fixture.clear()
 
         @log_execution("async_func", "AsyncType")
@@ -126,13 +128,15 @@ class TestLoggingDecoratorBasics:
         result = asyncio.run(async_function(10, 20))
 
         assert result == 30
-        # Should log entry with arguments
-        assert "AsyncType 'async_func' called with args=(10, 20) kwargs={}" in caplog_fixture.text
-        # Should log return value
-        assert "AsyncType 'async_func' returned: 30" in caplog_fixture.text
+        # Should log call status at INFO
+        assert "AsyncType 'async_func' called" in caplog_fixture.text
+        assert "AsyncType 'async_func' returned (duration_ms=" in caplog_fixture.text
+        # Should log structured summaries at DEBUG
+        assert 'AsyncType \'async_func\' call summary: {"args":[10,20],"kwargs":{}}' in caplog_fixture.text
+        assert "AsyncType 'async_func' return summary: 30" in caplog_fixture.text
 
     def test_decorator_logs_kwargs(self, caplog_fixture):
-        """Verify decorator logs keyword arguments."""
+        """Verify decorator logs keyword arguments in DEBUG structured summary."""
         caplog_fixture.clear()
 
         @log_execution("kwarg_func", "KwargType")
@@ -142,9 +146,9 @@ class TestLoggingDecoratorBasics:
         result = func_with_kwargs(1, b=2, c=3)
 
         assert result == (1, 2, 3)
-        # kwargs are logged in dict format {'b': 2, 'c': 3}
-        assert "'b': 2" in caplog_fixture.text
-        assert "'c': 3" in caplog_fixture.text
+        # kwargs are logged in JSON structured summary at DEBUG
+        assert '"b":2' in caplog_fixture.text
+        assert '"c":3' in caplog_fixture.text
 
     def test_decorator_logs_exception(self, caplog_fixture):
         """Verify decorator logs exceptions and re-raises them."""
@@ -157,8 +161,9 @@ class TestLoggingDecoratorBasics:
         with pytest.raises(ValueError, match="Test error"):
             func_that_raises()
 
-        # Should log the failure
-        assert "ErrorType 'error_func' failed: Test error" in caplog_fixture.text
+        # Should log the failure status with exception type and message
+        assert "ErrorType 'error_func' failed (ValueError, duration_ms=" in caplog_fixture.text
+        assert "): Test error" in caplog_fixture.text
 
     def test_decorator_preserves_function_metadata(self):
         """Verify @functools.wraps preserves original function metadata."""
