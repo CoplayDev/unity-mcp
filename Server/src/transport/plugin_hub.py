@@ -150,7 +150,7 @@ class PluginHub(WebSocketEndpoint):
     _last_pong: ClassVar[dict[str, float]] = {}
     # session_id -> ping task
     _ping_tasks: ClassVar[dict[str, asyncio.Task]] = {}
-    # Name@hash -> time of disconnect, only for local multi-editor sessions.
+    # Name@hash -> monotonic disconnect time, only for local multi-editor sessions.
     _recent_disconnects: ClassVar[dict[str, float]] = {}
 
     @classmethod
@@ -262,9 +262,11 @@ class PluginHub(WebSocketEndpoint):
             return {}
         if not isinstance(data, dict):
             return {}
-        now = time.time()
-        return {key: at for key, at in data.items()
-                if "@" in key and isinstance(at, (int, float)) and 0 < at <= now}
+        # Persist wall time across restarts, but measure elapsed time with a
+        # monotonic clock. A clock rollback must not disable the guard.
+        wall, now = time.time(), time.monotonic()
+        return {key: now - (wall - min(at, wall)) for key, at in data.items()
+                if "@" in key and isinstance(at, (int, float)) and at > 0}
 
     @classmethod
     def recently_disconnected_instances(cls, except_hash: str | None = None) -> list[str]:
@@ -272,7 +274,7 @@ class PluginHub(WebSocketEndpoint):
         if config.http_remote_hosted or not cls._recent_disconnects:
             return []
         grace = _read_bounded_wait_env("UNITY_MCP_DISCONNECT_GRACE_S", 600, 3600)
-        now = time.time()
+        now = time.monotonic()
         return sorted(key for key, at in cls._recent_disconnects.items()
                       if 0 <= now - at < grace and key.rpartition("@")[2] != except_hash)
 
@@ -285,7 +287,9 @@ class PluginHub(WebSocketEndpoint):
             path = cls._recent_disconnects_file()
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(cls._recent_disconnects), encoding="utf-8")
+            offset = time.time() - time.monotonic()
+            timestamps = {key: at + offset for key, at in cls._recent_disconnects.items()}
+            tmp.write_text(json.dumps(timestamps), encoding="utf-8")
             tmp.replace(path)
         except (OSError, ValueError, RuntimeError):
             logger.debug("Could not persist Unity disconnects", exc_info=True)
@@ -303,7 +307,7 @@ class PluginHub(WebSocketEndpoint):
         # Closing the only editor and then opening a different project is normal.
         # Keep tracking the last socket during a multi-editor server restart.
         if session and (len(sessions) > 1 or cls.recently_disconnected_instances()):
-            cls._recent_disconnects[f"{session.project_name}@{session.project_hash}"] = time.time()
+            cls._recent_disconnects[f"{session.project_name}@{session.project_hash}"] = time.monotonic()
             cls._save_recent_disconnects()
 
     async def on_disconnect(self, websocket: WebSocket, close_code: int) -> None:

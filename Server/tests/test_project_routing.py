@@ -174,7 +174,7 @@ def test_restart_state_is_validated_and_isolated_by_port(local_hub, monkeypatch)
     for corrupt in (b"bad", b"\\xff", b"[]", b'{"A@a":"not a timestamp"}'):
         path.write_bytes(corrupt)
         assert PluginHub._load_recent_disconnects() == {}
-    PluginHub._recent_disconnects = {"A@a": time.time(), "B@b": time.time() - 601}
+    PluginHub._recent_disconnects = {"A@a": time.monotonic(), "B@b": time.monotonic() - 601}
     PluginHub._save_recent_disconnects()
     assert list(PluginHub._load_recent_disconnects()) == ["A@a"]
     monkeypatch.setenv("UNITY_MCP_HTTP_PORT", "8081")
@@ -182,3 +182,25 @@ def test_restart_state_is_validated_and_isolated_by_port(local_hub, monkeypatch)
     monkeypatch.setenv("UNITY_MCP_STATE_DIR", str(path / "not-a-directory"))
     PluginHub._save_recent_disconnects()
     assert PluginHub.recently_disconnected_instances() == ["A@a"]
+
+
+@pytest.mark.asyncio
+async def test_clock_adjustment_cannot_select_the_surviving_editor(local_hub, monkeypatch):
+    clock = Mock(wraps=time)
+    clock.time.return_value = 1000
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr("transport.plugin_hub.time", clock)
+    await local_hub.register("sa", "A", "aaaa", "6000")
+    await local_hub.register("sb", "B", "bbbb", "6000")
+    await PluginHub._evict_connection("sa", "closed")
+
+    clock.time.return_value = 999
+    with pytest.raises(InstanceSelectionRequiredError):
+        await PluginHub._resolve_session_id(None, retry_on_reload=False)
+    PluginHub._recent_disconnects = PluginHub._load_recent_disconnects()
+    clock.time.return_value = 2000
+    with pytest.raises(InstanceSelectionRequiredError):
+        await PluginHub._resolve_session_id(None, retry_on_reload=False)
+
+    clock.monotonic.return_value += 600
+    assert await PluginHub._resolve_session_id(None) == "sb"
