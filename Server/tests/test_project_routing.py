@@ -1,0 +1,184 @@
+"""End-to-end routing boundaries with real FastMCP requests and an in-memory registry."""
+
+import asyncio
+import time
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+import pytest
+from fastmcp import Client, Context, FastMCP
+
+from core.config import config
+from transport.plugin_hub import InstanceSelectionRequiredError, PluginHub
+from transport.plugin_registry import PluginRegistry
+from transport.models import RegisterMessage
+from transport.unity_instance_middleware import UnityInstanceMiddleware
+
+
+@pytest.fixture
+def local_hub(monkeypatch):
+    registry = PluginRegistry()
+    monkeypatch.setattr(config, "transport_mode", "http")
+    monkeypatch.setattr(config, "http_remote_hosted", False)
+    monkeypatch.setattr(PluginHub, "_registry", registry)
+    monkeypatch.setattr(PluginHub, "_connections", {})
+    monkeypatch.setattr(PluginHub, "_lock", asyncio.Lock())
+    monkeypatch.setattr(PluginHub, "_ping_tasks", {})
+    monkeypatch.setattr(PluginHub, "_last_pong", {})
+    monkeypatch.setenv("UNITY_MCP_DISCONNECT_GRACE_S", "600")
+    return registry
+
+
+@pytest.mark.asyncio
+async def test_concurrent_per_call_targets_do_not_touch_session_pin(local_hub):
+    await local_hub.register("sa", "Game", "aaaa", "6000")
+    await local_hub.register("sb", "Game", "bbbb", "6000")
+    server = FastMCP("routing-test")
+    middleware = UnityInstanceMiddleware()
+    server.add_middleware(middleware)
+    arrived = asyncio.Event()
+    requests = []
+
+    @server.tool
+    async def target(ctx: Context, wait: bool = False) -> str:
+        if wait:
+            requests.append(ctx.session_id)
+            if len(requests) == 2:
+                arrived.set()
+            await asyncio.wait_for(arrived.wait(), 5)
+        return f"{await ctx.get_state('unity_instance')}:{await ctx.get_state('unity_session_id')}"
+
+    @server.tool
+    async def pin(ctx: Context) -> None:
+        await middleware.set_active_instance(ctx, "Game@aaaa")
+
+    async with Client(server) as client:
+        answers = await asyncio.gather(*(
+            client.call_tool("target", {"unity_instance": f"Game@{h}", "wait": True})
+            for h in ("aaaa", "bbbb")
+        ))
+        assert len(set(requests)) == 1
+        assert [a.data for a in answers] == ["Game@aaaa:sa", "Game@bbbb:sb"]
+        assert (await client.call_tool("target", {})).data == "None:None"
+        await client.call_tool("pin", {})
+        assert (await client.call_tool("target", {"unity_instance": "bbbb"})).data == "Game@bbbb:sb"
+        assert (await client.call_tool("target", {})).data == "Game@aaaa:sa"
+
+
+@pytest.mark.asyncio
+async def test_new_session_during_restart_never_pins_the_surviving_editor(local_hub):
+    await local_hub.register("sa", "A", "aaaa", "6000")
+    await local_hub.register("sb", "B", "bbbb", "6000")
+    ws = object()
+    PluginHub._connections["sa"] = ws
+    hub = PluginHub({"type": "websocket"}, receive=AsyncMock(), send=AsyncMock())
+    await hub.on_disconnect(ws, 1006)
+    PluginHub._recent_disconnects = PluginHub._load_recent_disconnects()
+    assert PluginHub.recently_disconnected_instances() == ["A@aaaa"]
+
+    server = FastMCP("restart-test")
+    server.add_middleware(UnityInstanceMiddleware())
+
+    @server.tool
+    async def route(ctx: Context) -> str:
+        try:
+            return await PluginHub._resolve_session_id(
+                await ctx.get_state("unity_instance"), retry_on_reload=False
+            )
+        except InstanceSelectionRequiredError:
+            return "choose"
+
+    async with Client(server) as client:
+        assert (await client.call_tool("route", {})).data == "choose"
+        assert (await client.call_tool("route", {"unity_instance": "B@bbbb"})).data == "sb"
+        new_ws = AsyncMock()
+        new_ws.state = Mock(user_id=None)
+        await hub._handle_register(new_ws, RegisterMessage(project_name="A", project_hash="aaaa"))
+        sid = await local_hub.get_session_id_by_hash("aaaa")
+        try:
+            assert PluginHub._load_recent_disconnects() == {}
+            assert (await client.call_tool("route", {})).data == "choose"
+            assert (await client.call_tool("route", {"unity_instance": "A@aaaa"})).data == sid
+        finally:
+            await hub.on_disconnect(new_ws, 1000)
+
+
+@pytest.mark.asyncio
+async def test_cli_rejects_ambiguous_targets_and_guards_disconnects(local_hub, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main, "register_all_tools", lambda *a, **kw: None)
+    monkeypatch.setattr(main, "register_all_resources", lambda *a, **kw: None)
+    monkeypatch.setattr(main, "custom_tool_service", None)
+    monkeypatch.setattr(main, "CustomToolService", lambda *a, **kw: None)
+    send = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(PluginHub, "send_command", send)
+    server = main.create_mcp_server(project_scoped_tools=False)
+    transport = httpx.ASGITransport(app=server.http_app())
+    await local_hub.register("sa", "Game", "aaaa", "6000")
+    await local_hub.register("sb", "Game", "bbbb", "6000")
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async def call(**kwargs):
+            return await client.post("/api/command", json={"type": "manage_scene", **kwargs})
+
+        for target in (None, "Game"):
+            response = await call(unity_instance=target)
+            assert response.status_code == 409
+            assert response.json()["available_instances"] == ["Game@aaaa", "Game@bbbb"]
+        assert (await client.get("/api/custom-tools")).status_code == 409
+        assert (await call(unity_instance="Game@missing")).status_code == 404
+        assert (await call(unity_instance=" ")).status_code == 400
+        send.assert_not_awaited()
+        assert (await call(unity_instance="Game@bbbb")).status_code == 200
+        send.assert_awaited_once_with("sb", "manage_scene", {})
+        send.reset_mock()
+
+        await PluginHub._evict_connection("sa", "stale_websocket_state")
+        assert (await call()).status_code == 409
+        assert (await call(unity_instance="Game")).status_code == 409
+        assert (await client.get("/api/custom-tools")).status_code == 409
+        assert (await call(unity_instance="Game@aaaa")).status_code == 404
+        send.assert_not_awaited()
+        assert (await call(unity_instance="bbbb")).status_code == 200
+        send.assert_awaited_once_with("sb", "manage_scene", {})
+        monkeypatch.setenv("UNITY_MCP_DISCONNECT_GRACE_S", "0")
+        assert (await call()).status_code == 200
+        assert (await call(unity_instance="Game")).status_code == 200
+        await local_hub.unregister("sb")
+        assert (await call()).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_remote_hub_never_persists_or_loads_local_project_names(local_hub, monkeypatch):
+    monkeypatch.setattr(config, "http_remote_hosted", True)
+    await local_hub.register("sa", "Private", "aaaa", "6000", user_id="tenant")
+    await PluginHub._record_disconnect("sa")
+    assert not PluginHub._recent_disconnects_file().exists()
+    assert PluginHub.recently_disconnected_instances() == []
+    assert PluginHub._load_recent_disconnects() == {}
+
+
+@pytest.mark.asyncio
+async def test_single_editor_handoff_does_not_require_a_pin(local_hub):
+    await local_hub.register("sa", "Old", "aaaa", "6000")
+    await PluginHub._evict_connection("sa", "closed")
+    await local_hub.register("sb", "New", "bbbb", "6000")
+    assert await PluginHub._resolve_session_id(None) == "sb"
+    assert not PluginHub._recent_disconnects_file().exists()
+
+
+def test_restart_state_is_validated_and_isolated_by_port(local_hub, monkeypatch):
+    monkeypatch.setenv("UNITY_MCP_HTTP_PORT", "8080")
+    path = PluginHub._recent_disconnects_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for corrupt in (b"bad", b"\\xff", b"[]", b'{"A@a":"not a timestamp"}'):
+        path.write_bytes(corrupt)
+        assert PluginHub._load_recent_disconnects() == {}
+    PluginHub._recent_disconnects = {"A@a": time.time(), "B@b": time.time() - 601}
+    PluginHub._save_recent_disconnects()
+    assert list(PluginHub._load_recent_disconnects()) == ["A@a"]
+    monkeypatch.setenv("UNITY_MCP_HTTP_PORT", "8081")
+    assert PluginHub._load_recent_disconnects() == {}
+    monkeypatch.setenv("UNITY_MCP_STATE_DIR", str(path / "not-a-directory"))
+    PluginHub._save_recent_disconnects()
+    assert PluginHub.recently_disconnected_instances() == ["A@a"]

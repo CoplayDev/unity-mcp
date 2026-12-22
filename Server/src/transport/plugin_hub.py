@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
 import uuid
 import weakref
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from starlette.endpoints import WebSocketEndpoint
@@ -148,6 +150,8 @@ class PluginHub(WebSocketEndpoint):
     _last_pong: ClassVar[dict[str, float]] = {}
     # session_id -> ping task
     _ping_tasks: ClassVar[dict[str, asyncio.Task]] = {}
+    # Name@hash -> time of disconnect, only for local multi-editor sessions.
+    _recent_disconnects: ClassVar[dict[str, float]] = {}
 
     @classmethod
     def configure(
@@ -157,6 +161,7 @@ class PluginHub(WebSocketEndpoint):
         mcp: FastMCP | None = None,
     ) -> None:
         cls._registry = registry
+        cls._recent_disconnects = cls._load_recent_disconnects()
         cls._mcp = mcp
         cls._loop = loop or asyncio.get_running_loop()
         # Ensure coordination primitives are bound to the configured loop
@@ -241,6 +246,66 @@ class PluginHub(WebSocketEndpoint):
         except Exception as e:
             logger.error(f"Error handling message type {message_type}: {e}")
 
+    @staticmethod
+    def _recent_disconnects_file() -> Path:
+        directory = Path(os.environ.get("UNITY_MCP_STATE_DIR") or "~/.unity-mcp").expanduser()
+        port = int(os.environ.get("UNITY_MCP_HTTP_PORT", "8080"))
+        return directory / f"recent-disconnects-{port}.json"
+
+    @classmethod
+    def _load_recent_disconnects(cls) -> dict[str, float]:
+        if config.http_remote_hosted or config.transport_mode != "http":
+            return {}
+        try:
+            data = json.loads(cls._recent_disconnects_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError, RuntimeError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        now = time.time()
+        return {key: at for key, at in data.items()
+                if "@" in key and isinstance(at, (int, float)) and 0 < at <= now}
+
+    @classmethod
+    def recently_disconnected_instances(cls, except_hash: str | None = None) -> list[str]:
+        """Avoid a transient default while a different editor reloads."""
+        if config.http_remote_hosted or not cls._recent_disconnects:
+            return []
+        grace = _read_bounded_wait_env("UNITY_MCP_DISCONNECT_GRACE_S", 600, 3600)
+        now = time.time()
+        return sorted(key for key, at in cls._recent_disconnects.items()
+                      if 0 <= now - at < grace and key.rpartition("@")[2] != except_hash)
+
+    @classmethod
+    def _save_recent_disconnects(cls) -> None:
+        # Only lifecycle events write the snapshot. Selection is an in-memory read.
+        cls._recent_disconnects = {key: cls._recent_disconnects[key]
+                                   for key in cls.recently_disconnected_instances()}
+        try:
+            path = cls._recent_disconnects_file()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(cls._recent_disconnects), encoding="utf-8")
+            tmp.replace(path)
+        except (OSError, ValueError, RuntimeError):
+            logger.debug("Could not persist Unity disconnects", exc_info=True)
+
+    @classmethod
+    async def _record_disconnect(cls, session_id: str) -> None:
+        if config.http_remote_hosted or config.transport_mode != "http" or cls._registry is None:
+            return
+        try:
+            sessions = await cls._registry.list_sessions()
+        except Exception:
+            logger.debug("Could not read departing Unity session", exc_info=True)
+            return
+        session = sessions.get(session_id)
+        # Closing the only editor and then opening a different project is normal.
+        # Keep tracking the last socket during a multi-editor server restart.
+        if session and (len(sessions) > 1 or cls.recently_disconnected_instances()):
+            cls._recent_disconnects[f"{session.project_name}@{session.project_hash}"] = time.time()
+            cls._save_recent_disconnects()
+
     async def on_disconnect(self, websocket: WebSocket, close_code: int) -> None:
         cls = type(self)
         lock = cls._lock
@@ -275,10 +340,10 @@ class PluginHub(WebSocketEndpoint):
                                 f"Unity plugin session {session_id} disconnected while awaiting command_result"
                             )
                         )
-                if cls._registry:
-                    await cls._registry.unregister(session_id)
-                logger.info(
-                    f"Plugin session {session_id} disconnected ({close_code})")
+        if session_id and cls._registry:
+            await cls._record_disconnect(session_id)
+            await cls._registry.unregister(session_id)
+            logger.info("Plugin session %s disconnected (%s)", session_id, close_code)
 
     # ------------------------------------------------------------------
     # Public API
@@ -459,6 +524,12 @@ class PluginHub(WebSocketEndpoint):
         await websocket.send_json(response.model_dump())
 
         session, evicted_session_id = await registry.register(session_id, project_name, project_hash, unity_version, project_path, user_id=user_id)
+        # Hashes identify worktrees even if a project was renamed while offline.
+        for key in list(cls._recent_disconnects):
+            if key.rpartition("@")[2] == project_hash:
+                del cls._recent_disconnects[key]
+                cls._save_recent_disconnects()
+                break
         evicted_ws = None
         async with lock:
             # Clean up the evicted session's connection, ping loop, and pending commands
@@ -807,6 +878,7 @@ class PluginHub(WebSocketEndpoint):
 
         if cls._registry is not None:
             try:
+                await cls._record_disconnect(session_id)
                 await cls._registry.unregister(session_id)
             except Exception:
                 logger.debug(
@@ -927,7 +999,21 @@ class PluginHub(WebSocketEndpoint):
             if explicit_required:
                 return None, count, explicit_required
             if count == 1:
-                return next(iter(sessions.keys())), count, explicit_required
+                sole_id, sole = next(iter(sessions.items()))
+                disconnected = cls.recently_disconnected_instances(sole.project_hash)
+                if disconnected:
+                    # Another editor's bridge dropped moments ago (likely a domain
+                    # reload or editor restart). The sole survivor may be the wrong
+                    # target, so refuse to guess instead of silently rerouting.
+                    raise InstanceSelectionRequiredError(
+                        "A Unity bridge disconnected recently and may be restarting: "
+                        f"{', '.join(disconnected)}. Refusing to auto-route to the only "
+                        "connected instance. Pass unity_instance or call "
+                        "set_active_instance to choose one.",
+                        available_instances=sorted(
+                            f"{s.project_name}@{s.project_hash}" for s in sessions.values()),
+                    )
+                return sole_id, count, explicit_required
             # Multiple sessions but no explicit target is ambiguous
             return None, count, explicit_required
 
