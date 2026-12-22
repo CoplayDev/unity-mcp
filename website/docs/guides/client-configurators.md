@@ -142,6 +142,8 @@ Settings for unrelated servers in the project file still allow user-level regist
 Unity treats project registrations as read-only. A status check never creates a registration.
 It can refresh an existing generated user-level `uvx` launch when stdio is selected.
 Use **Configure** to create a user registration when the project has none.
+To switch an existing user registration between stdio and HTTP, select the new transport
+and click **Configure** for Codex. This replaces the previous launch settings.
 If the two files specify different transports or contain invalid configuration,
 resolve the conflict manually before configuring again.
 

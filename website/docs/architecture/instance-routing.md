@@ -74,7 +74,7 @@ immediately rather than left to time out. That eviction is the domain-reload rec
 
 ## The routing rules
 
-Three mechanisms, checked in this order.
+The server checks these rules in order.
 
 **A per-call `unity_instance` argument wins.** The middleware pops it out of the tool arguments before
 validation. FastMCP keeps the resolved
@@ -84,6 +84,10 @@ validation. FastMCP keeps the resolved
 `ctx.session_id`. The key must be the session and nothing else. #1023 was caused by keying on the
 client-supplied `client_id`, which let two clients presenting the same id share one pin. Any fallback
 chain ending in `client_id`, `user_id` or a literal `"global"` reintroduces that.
+
+**Stdio honors a configured default.** If you set `--default-instance` or
+`UNITY_MCP_DEFAULT_INSTANCE`, the selected Editor must be available. If it reloads, the server
+will refuse the call even when another Editor is the only one online.
 
 **A single local Editor can serve one call automatically.** This choice expires at the end of the
 request. Local HTTP pauses automatic selection when one of several connected Editors drops out.
