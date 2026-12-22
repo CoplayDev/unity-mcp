@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using MCPForUnity.Editor.Constants;
@@ -125,12 +124,11 @@ namespace MCPForUnity.Editor.Helpers
 
             var root = TryParseToml(toml);
             return root != null && TryGetRegistration(root, out var unity)
-                && ReadTransport(unity, out command, out args, out url);
+                && TryReadTransport(unity, null, out command, out args, out url);
         }
 
-        // Missing registrations allow fallback to another scope. Invalid ones must
-        // stop configuration, otherwise Codex can merge a URL with a stdio command.
-        internal static (string[] Args, string Url, TomlTable Server)? ReadRegistration(string path)
+        // A partial table can inherit its transport from the other scope.
+        internal static TomlTable ReadRegistration(string path)
         {
             if (!File.Exists(path)) return null;
             string toml = File.ReadAllText(path);
@@ -143,9 +141,7 @@ namespace MCPForUnity.Editor.Helpers
             if (!table.TryGetNode("unityMCP", out var registration)) return null;
             if (registration is not TomlTable unity)
                 throw new InvalidDataException($"Invalid unityMCP table in {path}.");
-            if (!ReadTransport(unity, out _, out var args, out var url))
-                throw new InvalidDataException($"Check the unityMCP transport in {path} before configuring Codex.");
-            return (args, url, unity);
+            return unity;
         }
 
         internal static bool IsGeneratedStdio(TomlTable unity, string[] args, string source)
@@ -182,15 +178,30 @@ namespace MCPForUnity.Editor.Helpers
                 && TryGetTable(servers, "unityMCP", out unity);
         }
 
-        private static bool ReadTransport(TomlTable unity, out string command, out string[] args, out string url)
+        internal static bool TryReadTransport(TomlTable project, TomlTable user,
+            out string command, out string[] args, out string url)
         {
-            url = GetTomlString(unity, "url");
-            command = GetTomlString(unity, "command");
-            args = GetTomlStringArray(unity, "args");
-            if (!string.IsNullOrWhiteSpace(url))
-                return !unity.TryGetNode("command", out _) && !unity.TryGetNode("args", out _);
-            return !unity.TryGetNode("url", out _) && !string.IsNullOrWhiteSpace(command)
-                && (!unity.TryGetNode("args", out var node) || node is TomlArray);
+            // Codex resolves individual fields, with project values taking precedence.
+            TomlNode Field(string key)
+            {
+                if (project != null && project.TryGetNode(key, out var node)) return node;
+                return user != null && user.TryGetNode(key, out node) ? node : null;
+            }
+
+            var urlNode = Field("url");
+            var commandNode = Field("command");
+            var argsNode = Field("args");
+            url = urlNode?.AsString?.Value;
+            command = commandNode?.AsString?.Value;
+            args = null;
+            if (urlNode != null)
+                return !string.IsNullOrWhiteSpace(url) && commandNode == null && argsNode == null;
+            if (string.IsNullOrWhiteSpace(command)) return false;
+            if (argsNode == null) return true;
+            if (argsNode is not TomlArray array || array.Children.Any(arg => arg is not TomlString))
+                return false;
+            args = array.Children.Select(arg => arg.AsString.Value).ToArray();
+            return true;
         }
 
         /// <summary>
@@ -314,45 +325,7 @@ namespace MCPForUnity.Editor.Helpers
             return false;
         }
 
-        private static string GetTomlString(TomlTable table, string key)
-        {
-            if (table != null && table.TryGetNode(key, out var node))
-            {
-                if (node is TomlString str) return str.Value;
-                if (node.HasValue) return node.ToString();
-            }
-            return null;
-        }
-
-        private static string[] GetTomlStringArray(TomlTable table, string key)
-        {
-            if (table == null) return null;
-            if (!table.TryGetNode(key, out var node)) return null;
-
-            if (node is TomlArray array)
-            {
-                List<string> values = new List<string>();
-                foreach (TomlNode element in array.Children)
-                {
-                    if (element is TomlString str)
-                    {
-                        values.Add(str.Value);
-                    }
-                    else if (element.HasValue)
-                    {
-                        values.Add(element.ToString());
-                    }
-                }
-
-                return values.Count > 0 ? values.ToArray() : Array.Empty<string>();
-            }
-
-            if (node is TomlString single)
-            {
-                return new[] { single.Value };
-            }
-
-            return null;
-        }
+        private static string GetTomlString(TomlTable table, string key) =>
+            table.TryGetNode(key, out var node) ? node.AsString?.Value : null;
     }
 }

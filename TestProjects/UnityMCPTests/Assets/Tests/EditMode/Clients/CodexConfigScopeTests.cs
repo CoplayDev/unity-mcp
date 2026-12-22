@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using MCPForUnity.Editor.Clients.Configurators;
 using MCPForUnity.Editor.Constants;
@@ -22,7 +23,8 @@ namespace MCPForUnityTests.Editor.Clients
 
         private const string Unrelated = "# Keep this comment\nmodel = \"test\"\n";
         private const string Stdio = "[mcp_servers.unityMCP]\ncommand = \"custom\"\nargs = [\"serve\"]\n";
-        private string _root, _user, _project, _previousGitUrl;
+        private string _root, _user, _project;
+        private readonly Dictionary<string, string> _previousSettings = new();
         private TestCodex _client;
         private bool? _previousLock;
         private string Http => $"[mcp_servers.unityMCP]\nurl = \"{HttpEndpointUtility.GetMcpRpcUrl()}\"\n";
@@ -35,9 +37,12 @@ namespace MCPForUnityTests.Editor.Clients
             _user = Path.Combine(_root, "user", ".codex", "config.toml");
             Directory.CreateDirectory(Path.GetDirectoryName(_project));
             Directory.CreateDirectory(Path.GetDirectoryName(_user));
-            _previousGitUrl = EditorPrefs.HasKey(EditorPrefKeys.GitUrlOverride)
-                ? EditorPrefs.GetString(EditorPrefKeys.GitUrlOverride) : null;
-            EditorPrefs.DeleteKey(EditorPrefKeys.GitUrlOverride);
+            foreach (string key in new[] { EditorPrefKeys.GitUrlOverride, EditorPrefKeys.HttpTransportScope,
+                         EditorPrefKeys.HttpBaseUrl, EditorPrefKeys.HttpRemoteBaseUrl })
+            {
+                _previousSettings[key] = EditorPrefs.HasKey(key) ? EditorPrefs.GetString(key) : null;
+                EditorPrefs.DeleteKey(key);
+            }
             _previousLock = EditorPrefs.HasKey(EditorPrefKeys.LockCursorConfig)
                 ? EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig) : (bool?)null;
             EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, false);
@@ -50,10 +55,11 @@ namespace MCPForUnityTests.Editor.Clients
         [TearDown]
         public void TearDown()
         {
-            if (_previousGitUrl != null)
-                EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, _previousGitUrl);
-            else
-                EditorPrefs.DeleteKey(EditorPrefKeys.GitUrlOverride);
+            foreach (var setting in _previousSettings)
+            {
+                if (setting.Value == null) EditorPrefs.DeleteKey(setting.Key);
+                else EditorPrefs.SetString(setting.Key, setting.Value);
+            }
             if (_previousLock.HasValue)
                 EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, _previousLock.Value);
             else
@@ -102,6 +108,32 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(_user, _client.GetConfigPath());
             Assert.AreEqual(Unrelated, File.ReadAllText(_project));
             Assert.AreEqual(Http, File.ReadAllText(_user));
+        }
+
+        [Test]
+        public void ProjectTimeoutInheritsUserUrlWithoutRewritingEitherFile()
+        {
+            const string project = "[mcp_servers.unityMCP]\nstartup_timeout_sec = 120\n";
+            File.WriteAllText(_project, project);
+            File.WriteAllText(_user, Http);
+            Assert.AreEqual(McpStatus.Configured, _client.CheckStatus());
+            Assert.AreEqual(ConfiguredTransport.Http, _client.ConfiguredTransport);
+            Assert.AreEqual(_project, _client.GetConfigPath());
+            _client.Configure();
+            Assert.AreEqual(project, File.ReadAllText(_project));
+            Assert.AreEqual(Http, File.ReadAllText(_user));
+        }
+
+        [Test]
+        public void ProjectArgsOverrideUserArgsAndInheritCommand()
+        {
+            const string project = "[mcp_servers.unityMCP]\nargs = [\"serve\"]\n";
+            File.WriteAllText(_project, project);
+            File.WriteAllText(_user, Generated);
+            Assert.AreEqual(McpStatus.Configured, _client.CheckStatus());
+            Assert.AreEqual(ConfiguredTransport.Stdio, _client.ConfiguredTransport);
+            Assert.AreEqual(Generated, File.ReadAllText(_user));
+            Assert.AreEqual(project, File.ReadAllText(_project));
         }
 
         [TestCase(true)]
@@ -230,6 +262,10 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(cmd, File.ReadAllText(_user));
         }
 
+        [TestCase("[mcp_servers.unityMCP]\ncommand = 42\n")]
+        [TestCase("[mcp_servers.unityMCP]\ncommand = true\n")]
+        [TestCase("[mcp_servers.unityMCP]\nurl = 42\n")]
+        [TestCase("[mcp_servers.unityMCP]\ncommand = \"custom\"\nargs = [\"serve\", 42]\n")]
         [TestCase("mcp_servers = 5\n")]
         [TestCase("[mcp_servers]\nunityMCP = false\n")]
         [TestCase("bad = [")]

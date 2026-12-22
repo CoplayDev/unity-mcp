@@ -454,29 +454,26 @@ namespace MCPForUnity.Editor.Clients
                 string userPath = CurrentOsPath();
                 _projectRegistrationPath = projectPath;
                 var project = CodexConfigHelper.ReadRegistration(projectPath);
-                if (!project.HasValue) _projectRegistrationPath = null;
+                if (project == null) _projectRegistrationPath = null;
                 var user = CodexConfigHelper.ReadRegistration(userPath);
 
-                // Codex merges the two tables by key. Picking the project table alone
-                // would hide an existing mixed HTTP/stdio configuration.
-                if (project.HasValue && user.HasValue &&
-                    string.IsNullOrEmpty(project.Value.Url) != string.IsNullOrEmpty(user.Value.Url))
-                {
-                    client.SetStatus(McpStatus.Error,
-                        "Conflicting unityMCP transports. Back up both .codex/config.toml files, " +
-                        "keep one unityMCP entry in the project or user file, and restart Codex.");
-                    return client.status;
-                }
-
-                var entry = project ?? user;
-                if (!entry.HasValue)
+                var server = project ?? user;
+                if (server == null)
                 {
                     client.SetStatus(File.Exists(projectPath) || File.Exists(userPath)
                         ? McpStatus.MissingConfig : McpStatus.NotConfigured);
                     return client.status;
                 }
 
-                var (args, url, server) = entry.Value;
+                if (!CodexConfigHelper.TryReadTransport(project, user, out var command, out var args, out var url))
+                {
+                    client.SetStatus(McpStatus.Error, project != null && user != null && url != null && command != null
+                        ? "Conflicting unityMCP transports. Back up both .codex/config.toml files, " +
+                          "keep one unityMCP entry in the project or user file, and restart Codex."
+                        : $"Check the unityMCP transport in {GetConfigPath()} before configuring Codex.");
+                    return client.status;
+                }
+
                 if (!string.IsNullOrEmpty(url))
                 {
                     client.configuredTransport = UrlsEqual(url, HttpEndpointUtility.GetRemoteMcpRpcUrl())
@@ -498,7 +495,7 @@ namespace MCPForUnity.Editor.Clients
 
                 // Only refresh a generated, user-scoped stdio launch. Project files
                 // may be checked into version control and belong to the project.
-                if (attemptAutoRewrite && !project.HasValue &&
+                if (attemptAutoRewrite && project == null &&
                     HttpEndpointUtility.GetCurrentServerTransport() == ConfiguredTransport.Stdio &&
                     CodexConfigHelper.IsGeneratedStdio(server, args, configured) &&
                     McpConfigurationHelper.ConfigureCodexClient(userPath, client) == "Configured successfully")
@@ -506,7 +503,7 @@ namespace MCPForUnity.Editor.Clients
                     client.SetStatus(McpStatus.Configured);
                     return client.status;
                 }
-                client.SetStatus(McpStatus.VersionMismatch, project.HasValue
+                client.SetStatus(McpStatus.VersionMismatch, project != null
                     ? $"Update the project-owned unityMCP version in {projectPath}."
                     : "Server version doesn't match the plugin. Re-configure to update.");
             }
