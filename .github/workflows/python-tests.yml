@@ -69,6 +69,21 @@ jobs:
           # instead of whatever `uv pip install` would fetch today.
           uv sync --locked --extra dev --python ${{ matrix.python-version }}
 
+      - name: Check stdio startup and shutdown from the installed wheel
+        if: matrix.python-version == '3.10'
+        working-directory: Server
+        env:
+          UNITY_MCP_DISABLE_TELEMETRY: "1"
+          UNITY_MCP_SKIP_STARTUP_CONNECT: "1"
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP"
+          uv venv --python 3.10 server
+          uv pip install --python server/bin/python dist/*.whl
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 \
+            --output unity.json --stdio -- server/bin/mcp-for-unity --transport stdio
+          jq -e '[.normalized_events[].payload.tools[]?.name] | index("manage_scene") != null' unity.json
+
       - name: Run tests with coverage
         run: |
           cd Server

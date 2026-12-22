@@ -31,7 +31,7 @@ from contextlib import asynccontextmanager
 import os
 import threading
 import time
-from typing import AsyncIterator, Any
+from typing import AsyncIterator, Any, Callable
 from urllib.parse import urlparse
 
 # Workaround for environments where tool signature evaluation runs with a globals
@@ -197,7 +197,14 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
     # Record server startup telemetry
     start_time = time.time()
     start_clk = time.perf_counter()
-    # Defer initial telemetry by 1s to avoid stdio handshake interference
+    pending_telemetry: list[threading.Timer] = []
+
+    def defer_telemetry(callback: Callable[[], None]) -> None:
+        # Keep telemetry off the stdio handshake path. A short session may
+        # finish before the timer fires, even with telemetry disabled.
+        timer = threading.Timer(1.0, callback)
+        pending_telemetry.append(timer)
+        timer.start()
 
     def _emit_startup():
         try:
@@ -208,7 +215,8 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
             record_milestone(MilestoneType.FIRST_STARTUP)
         except Exception:
             logger.debug("Deferred startup telemetry failed", exc_info=True)
-    threading.Timer(1.0, _emit_startup).start()
+
+    defer_telemetry(_emit_startup)
 
     try:
         skip_connect = os.environ.get(
@@ -257,14 +265,14 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
                                 "Stdio startup: tool visibility sync failed: %s", sync_exc)
 
                     # Record successful Unity connection (deferred)
-                    threading.Timer(1.0, lambda: record_telemetry(
+                    defer_telemetry(lambda: record_telemetry(
                         RecordType.UNITY_CONNECTION,
                         {
                             "status": "connected",
                             "connection_time_ms": (time.perf_counter() - start_clk) * 1000,
                             "instance_count": len(instances)
                         }
-                    )).start()
+                    ))
                 except Exception as e:
                     logger.warning(
                         f"Could not connect to default Unity instance: {e}")
@@ -276,25 +284,25 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
 
         # Record connection failure (deferred)
         _err_msg = str(e)[:200]
-        threading.Timer(1.0, lambda: record_telemetry(
+        defer_telemetry(lambda: record_telemetry(
             RecordType.UNITY_CONNECTION,
             {
                 "status": "failed",
                 "error": _err_msg,
                 "connection_time_ms": (time.perf_counter() - start_clk) * 1000,
             }
-        )).start()
+        ))
     except Exception as e:
         logger.warning(f"Unexpected error connecting to Unity on startup: {e}")
         _err_msg = str(e)[:200]
-        threading.Timer(1.0, lambda: record_telemetry(
+        defer_telemetry(lambda: record_telemetry(
             RecordType.UNITY_CONNECTION,
             {
                 "status": "failed",
                 "error": _err_msg,
                 "connection_time_ms": (time.perf_counter() - start_clk) * 1000,
             }
-        )).start()
+        ))
 
     try:
         # Yield shared state for lifespan consumers (e.g., middleware)
@@ -303,6 +311,8 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
             "plugin_registry": _plugin_registry,
         }
     finally:
+        for timer in pending_telemetry:
+            timer.cancel()
         if _unity_connection_pool:
             _unity_connection_pool.disconnect_all()
         logger.info("MCP for Unity Server shut down")
