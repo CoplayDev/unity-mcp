@@ -33,7 +33,11 @@ namespace MCPForUnity.Editor.Services
             ConfigureWithTransportCoercion(configurator);
         }
 
-        public ClientConfigurationSummary ConfigureAllDetectedClients()
+        public ClientConfigurationSummary ConfigureAllDetectedClients() =>
+            ConfigureDetectedClients(configurators, legacyMigration: false);
+
+        internal static ClientConfigurationSummary ConfigureDetectedClients(
+            IEnumerable<IMcpClientConfigurator> configurators, bool legacyMigration)
         {
             // When using a local server path, clean stale build artifacts once before configuring all clients.
             if (AssetPathUtility.IsLocalServerPath())
@@ -44,7 +48,9 @@ namespace MCPForUnity.Editor.Services
             var summary = new ClientConfigurationSummary();
             foreach (var configurator in configurators)
             {
-                if (!configurator.IsInstalled)
+                // The embedded-server migration runs at startup without a user
+                // action. Codex refreshes managed entries via StartupConfigRewrite.
+                if ((legacyMigration && configurator is CodexMcpConfigurator) || !configurator.IsInstalled)
                 {
                     summary.SkippedCount++;
                     continue;

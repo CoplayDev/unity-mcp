@@ -137,16 +137,8 @@ namespace MCPForUnity.Editor.Helpers
                 }
                 catch (Exception e)
                 {
-                    McpLog.Warn($"UnityMCP: Failed to read Codex config '{configPath}': {e.Message}");
-                    existingToml = string.Empty;
+                    return $"Failed to read Codex config '{configPath}': {e.Message}";
                 }
-            }
-
-            string existingCommand = null;
-            string[] existingArgs = null;
-            if (!string.IsNullOrWhiteSpace(existingToml))
-            {
-                CodexConfigHelper.TryParseCodexServer(existingToml, out existingCommand, out existingArgs);
             }
 
             string uvxPath = MCPServiceLocator.Paths.GetUvxPath();

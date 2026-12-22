@@ -135,15 +135,15 @@ Some clients cannot be handled by the generic JSON configurator alone.
 
 ### Codex (TOML-based)
 
-- Uses **`CodexMcpConfigurator`**.
-- Reads and writes a **TOML** config (usually `~/.codex/config.toml`).
-- Uses `CodexConfigHelper` to:
-  - Parse the existing TOML.
-  - Check for a matching Unity MCP server configuration.
-  - Write/patch the Codex server block.
-- The `CodexConfigurator` class:
-  - Only needs to supply a `McpClient` with TOML config paths.
-  - Inherits the Codex-specific status and configure behavior from `CodexMcpConfigurator`.
+`CodexMcpConfigurator` checks `[mcp_servers.unityMCP]` in the project’s `.codex/config.toml`
+first, then in `~/.codex/config.toml`. The project path is relative to the Unity project root.
+Settings for unrelated servers in the project file still allow user-level registration.
+
+Unity treats project registrations as read-only. A status check never creates a registration.
+It can refresh an existing generated user-level `uvx` launch when stdio is selected.
+Use **Configure** to create a user registration when the project has none.
+If the two files specify different transports or contain invalid configuration,
+resolve the conflict manually before configuring again.
 
 ### Claude Code (CLI-based)
 

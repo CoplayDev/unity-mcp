@@ -86,7 +86,8 @@ namespace MCPForUnity.Editor.Helpers
         public static string UpsertCodexServerBlock(string existingToml, string uvPath)
         {
             // Parse existing TOML or create new root table
-            var root = TryParseToml(existingToml) ?? new TomlTable();
+            var root = string.IsNullOrWhiteSpace(existingToml) ? new TomlTable()
+                : TryParseToml(existingToml) ?? throw new InvalidDataException("Cannot safely update invalid Codex TOML.");
 
             bool useHttpTransport = EditorPrefs.GetBool(MCPForUnity.Editor.Constants.EditorPrefKeys.UseHttpTransport, true);
 
@@ -123,32 +124,73 @@ namespace MCPForUnity.Editor.Helpers
             url = null;
 
             var root = TryParseToml(toml);
-            if (root == null) return false;
+            return root != null && TryGetRegistration(root, out var unity)
+                && ReadTransport(unity, out command, out args, out url);
+        }
 
-            if (!TryGetTable(root, "mcp_servers", out var servers)
-                && !TryGetTable(root, "mcpServers", out servers))
-            {
+        // Missing registrations allow fallback to another scope. Invalid ones must
+        // stop configuration, otherwise Codex can merge a URL with a stdio command.
+        internal static (string[] Args, string Url, TomlTable Server)? ReadRegistration(string path)
+        {
+            if (!File.Exists(path)) return null;
+            string toml = File.ReadAllText(path);
+            if (string.IsNullOrWhiteSpace(toml)) return null;
+            var root = TryParseToml(toml) ?? throw new InvalidDataException($"Invalid Codex TOML in {path}.");
+            if (!root.TryGetNode("mcp_servers", out var servers) && !root.TryGetNode("mcpServers", out servers))
+                return null;
+            if (servers is not TomlTable table)
+                throw new InvalidDataException($"Invalid mcp_servers table in {path}.");
+            if (!table.TryGetNode("unityMCP", out var registration)) return null;
+            if (registration is not TomlTable unity)
+                throw new InvalidDataException($"Invalid unityMCP table in {path}.");
+            if (!ReadTransport(unity, out _, out var args, out var url))
+                throw new InvalidDataException($"Check the unityMCP transport in {path} before configuring Codex.");
+            return (args, url, unity);
+        }
+
+        internal static bool IsGeneratedStdio(TomlTable unity, string[] args, string source)
+        {
+            // Only refresh the form we generate. Replacing a custom block can lose
+            // environment variables, launch flags or user-specified timeouts.
+            string command = GetTomlString(unity, "command");
+            string file = Path.GetFileName(command);
+            if ((file != "uvx" && file != "uvx.exe") ||
+                (command != file && command != MCPServiceLocator.Paths.GetUvxPath()))
                 return false;
-            }
-
-            if (!TryGetTable(servers, "unityMCP", out var unity))
-            {
+            if (!unity.TryGetNode("startup_timeout_sec", out var timeout) || timeout is not TomlInteger seconds || seconds.Value != 60
+                || unity.Keys.Any(key => key != "command" && key != "args" && key != "startup_timeout_sec" && key != "env"))
                 return false;
-            }
+            if (unity.TryGetNode("env", out var env) &&
+                (env is not TomlTable vars || !vars.Keys.SequenceEqual(new[] { "SystemRoot" })
+                 || !MCPServiceLocator.Platform.IsWindows()
+                 || GetTomlString(vars, "SystemRoot") != MCPServiceLocator.Platform.GetSystemRoot()))
+                return false;
 
-            // Check for HTTP mode (url field)
+            if (source == null || !(source.StartsWith("mcpforunityserver==", StringComparison.Ordinal)
+                || source == "mcpforunityserver>=0.0.0a0" || source == "mcpforunityserver"))
+                return false;
+            var expected = AssetPathUtility.GetBetaServerFromArgsList(null, source)
+                .Concat(new[] { "mcp-for-unity", "--transport", "stdio" });
+            return args.SequenceEqual(expected) || args.SequenceEqual(new[] { "--offline" }.Concat(expected))
+                || args.SequenceEqual(new[] { "--no-cache", "--refresh" }.Concat(expected));
+        }
+
+        private static bool TryGetRegistration(TomlTable root, out TomlTable unity)
+        {
+            unity = null;
+            return (TryGetTable(root, "mcp_servers", out var servers) || TryGetTable(root, "mcpServers", out servers))
+                && TryGetTable(servers, "unityMCP", out unity);
+        }
+
+        private static bool ReadTransport(TomlTable unity, out string command, out string[] args, out string url)
+        {
             url = GetTomlString(unity, "url");
-            if (!string.IsNullOrEmpty(url))
-            {
-                // HTTP mode detected - return true with url
-                return true;
-            }
-
-            // Check for stdio mode (command + args)
             command = GetTomlString(unity, "command");
             args = GetTomlStringArray(unity, "args");
-
-            return !string.IsNullOrEmpty(command) && args != null;
+            if (!string.IsNullOrWhiteSpace(url))
+                return !unity.TryGetNode("command", out _) && !unity.TryGetNode("args", out _);
+            return !unity.TryGetNode("url", out _) && !string.IsNullOrWhiteSpace(command)
+                && (!unity.TryGetNode("args", out var node) || node is TomlArray);
         }
 
         /// <summary>
