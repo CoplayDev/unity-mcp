@@ -14,5 +14,6 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
         public Dictionary<string, string> Headers = new Dictionary<string, string>();
         public byte[] Body;
         public string ContentType;
+        public bool Binary;
     }
 }

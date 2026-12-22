@@ -19,18 +19,19 @@ from transport.legacy.unity_connection import async_send_command_with_retry
 @mcp_for_unity_tool(
     group="asset_gen",
     description=(
-        "Generate 3D models with AI providers (Tripo, Meshy, fal) and import them "
-        "into the Unity project. Bring-your-own-key: provider keys live in the editor's "
+        "Generate 3D models with AI providers (Tripo, Meshy, fal, Rodin) and import them "
+        "into the Unity project. Provider keys live in the editor's "
         "secure store and never cross the bridge.\n\n"
         "ACTIONS:\n"
         "- generate: Submit a generation job (text->3D or image->3D). Returns { job_id } "
-        "immediately; poll with the status action. Params: provider, mode (text|image), "
+        "immediately; poll with the status action. Params: provider, auth_mode, mode (text|image), "
         "prompt, image_path|image_url, format (glb|fbx|obj|usdz), target_size, texture, "
         "tier, model, name, output_folder.\n"
-        "- status: Poll an async job by job_id -> { state, progress, assetPath?, error? }.\n"
-        "- cancel: Cancel an in-flight job by job_id.\n"
-        "- list_providers: List configured 3D providers and capabilities (no key values).\n"
-        "- list_models: Search/paginate live fal 3D models and bundled Tripo/Meshy models.\n"
+        "- status: Poll an async job by job_id -> { state, progress, asset_path?, error? }.\n"
+        "- cancel: Stop local tracking. This does not reverse Rodin charges.\n"
+        "- resume: Retry tracking or importing an accepted Rodin job by job_id in this editor session. Never regenerates.\n"
+        "- list_providers: List providers and capabilities. For Rodin check enabled and auth_mode before generation, inform the user and get approval.\n"
+        "- list_models: Search/paginate live fal 3D models and bundled Tripo/Meshy/Rodin models.\n"
         "- refresh_models: Refresh fal discovery. Repeat list_models while catalogs[].refreshing is true."
     ),
     annotations=ToolAnnotations(
@@ -40,26 +41,32 @@ from transport.legacy.unity_connection import async_send_command_with_retry
 )
 async def generate_model(
     ctx: Context,
-    action: Annotated[Literal["generate", "status", "cancel", "list_providers", "list_models", "refresh_models"],
+    action: Annotated[Literal["generate", "status", "resume", "cancel", "list_providers", "list_models", "refresh_models"],
                       "Action to perform."],
 
-    provider: Annotated[str, "Provider id (tripo, meshy, fal). fal supports GLB output."] | None = None,
+    provider: Annotated[str, "Provider id (tripo, meshy, fal, rodin). fal supports GLB output. "
+                             "Only choose rodin with explicit user approval to send the prompt to Hyper3D "
+                             "using a configured personal key (charges may apply) or, if absent, the public "
+                             "trial with usage and rate limits (Gen-2.5-Low, text to GLB only). No automatic switching."] | None = None,
     mode: Annotated[str, "Generation mode: text or image."] | None = None,
     prompt: Annotated[str, "Text prompt for text->3D."] | None = None,
     image_path: Annotated[str, "Path to a source image for image->3D."] | None = None,
     image_url: Annotated[str, "URL of a source image for image->3D."] | None = None,
     format: Annotated[str, "Output model format: glb, fbx, obj, or usdz."] | None = None,
-    target_size: Annotated[float, "Normalize the largest dimension to this size (meters)."] | None = None,
+    target_size: Annotated[float, "Normalize the largest dimension to this size (meters). Omit for Rodin GLB."] | None = None,
     texture: Annotated[bool, "Whether to generate textures for the model."] | None = None,
     tier: Annotated[str, "Provider quality/cost tier."] | None = None,
     model: Annotated[str, "Provider model id/version (e.g. Tripo v3.1, Meshy latest, meshy-7.1, or meshy-t2.5). "
                      "Omit for the GUI-selected default."] | None = None,
     name: Annotated[str, "Base name for the imported asset."] | None = None,
     output_folder: Annotated[str, "Destination folder under Assets/ for the import."] | None = None,
-    job_id: Annotated[str, "Job id for status/cancel."] | None = None,
+    job_id: Annotated[str, "Local job ID for status, cancel or resume."] | None = None,
     search: Annotated[str, "Filter list_models by name, id or use case."] | None = None,
     limit: Annotated[int, "Model page size (1..200; default 50)."] | None = None,
     offset: Annotated[int, "Model page offset (default 0)."] | None = None,
+    auth_mode: Annotated[Literal["public_trial", "personal"],
+                         "For Rodin only, confirm the mode reported by list_providers. Personal usage may incur charges. "
+                         "The shared public trial has usage and rate limits."] | None = None,
 ) -> dict[str, Any]:
     unity_instance = await get_unity_instance_from_context(ctx)
 
@@ -67,6 +74,7 @@ async def generate_model(
         "action": action.lower(),
         "provider": provider,
         "mode": mode,
+        "authMode": auth_mode,
         "prompt": prompt,
         "imagePath": image_path,
         "imageUrl": image_url,
@@ -86,11 +94,21 @@ async def generate_model(
     # Remove None values
     params_dict = {k: v for k, v in params_dict.items() if v is not None}
 
-    result = await send_with_unity_instance(
-        async_send_command_with_retry,
-        unity_instance,
-        "generate_model",
-        params_dict,
-    )
-
+    # A lost acknowledgement may follow an accepted, billable submission.
+    submit = action.lower() == "generate" and (provider or "").lower() == "rodin"
+    unknown = {"success": False, "error": "Rodin submission outcome unknown. Do not resubmit automatically."}
+    try:
+        result = await send_with_unity_instance(
+            async_send_command_with_retry,
+            unity_instance,
+            "generate_model",
+            params_dict,
+            retry_on_reload=not submit,
+        )
+    except Exception:
+        if submit:
+            return unknown
+        raise
+    if submit and (not isinstance(result, dict) or result.get("hint") == "retry"):
+        return unknown
     return result if isinstance(result, dict) else {"success": False, "message": str(result)}
