@@ -212,6 +212,8 @@ namespace MCPForUnityTests.Editor.Clients
 
         [TestCase("mcp_servers = 5\n")]
         [TestCase("[mcp_servers]\nunityMCP = false\n")]
+        [TestCase("bad = [")]
+        [TestCase("bad = { key = 1")]
         [TestCase("[mcp_servers.unityMCP]\ncommand = \"custom\"\nurl = \"http://localhost\"\n")]
         public void InvalidUserConfigIsNeverOverwritten(string contents)
         {
