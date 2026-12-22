@@ -5,6 +5,7 @@ using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Windows.Components.ClientConfig;
 using NUnit.Framework;
 using UnityEditor;
 
@@ -198,6 +199,25 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.Throws<InvalidOperationException>(() => _client.Configure());
             Assert.AreEqual(Generated, File.ReadAllText(_project));
             Assert.AreEqual(Unrelated, File.ReadAllText(_user));
+        }
+
+        [Test]
+        public void ConfigureButtonSwitchesUserTransportOnlyOnExplicitRequest()
+        {
+            File.WriteAllText(_user, Stdio);
+            Assert.AreEqual(McpStatus.Configured, _client.CheckStatus());
+            McpClientConfigSection.ApplyManualConfiguration(_client);
+            Assert.AreEqual(Stdio, File.ReadAllText(_user));
+
+            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+            EditorConfigurationCache.Instance.Refresh();
+            Assert.AreEqual(McpStatus.Configured, _client.CheckStatus());
+            Assert.AreEqual(Stdio, File.ReadAllText(_user));
+
+            McpClientConfigSection.ApplyManualConfiguration(_client);
+            Assert.IsTrue(CodexConfigHelper.TryParseCodexServer(File.ReadAllText(_user), out _, out _, out var url));
+            Assert.AreEqual(HttpEndpointUtility.GetMcpRpcUrl(), url);
+            Assert.IsFalse(File.Exists(_project));
         }
 
         [Test]
