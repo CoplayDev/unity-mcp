@@ -96,14 +96,13 @@ async def test_auto_selects_single_instance_via_stdio(monkeypatch):
     ctx.client_id = "client-1"
     middleware_context = DummyMiddlewareContext(ctx)
 
-    class PoolStub:
-        def discover_all_instances(self, force_refresh=False):
-            assert force_refresh is True
-            return [SimpleNamespace(id="UnityMCPTests@cc8756d4")]
+    from transport.legacy import unity_connection
 
-    unity_connection = types.ModuleType("transport.legacy.unity_connection")
-    unity_connection.get_unity_connection_pool = lambda: PoolStub()
-    monkeypatch.setitem(sys.modules, "transport.legacy.unity_connection", unity_connection)
+    monkeypatch.delenv("UNITY_MCP_DEFAULT_INSTANCE", raising=False)
+    pool = unity_connection.UnityConnectionPool()
+    monkeypatch.setattr(unity_connection, "get_unity_connection_pool", lambda: pool)
+    monkeypatch.setattr(pool, "discover_all_instances",
+                        lambda **kwargs: [SimpleNamespace(id="UnityMCPTests@cc8756d4")])
 
     selected = await middleware._maybe_autoselect_instance(ctx)
 

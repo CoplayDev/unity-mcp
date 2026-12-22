@@ -281,21 +281,9 @@ class UnityInstanceMiddleware(Middleware):
 
                     pool = get_unity_connection_pool()
                     instances = pool.discover_all_instances(force_refresh=True)
-                    ids = [getattr(inst, "id", None) for inst in instances]
-                    ids = [inst_id for inst_id in ids if inst_id]
-                    if len(ids) == 1:
-                        chosen = ids[0]
-                        logger.info(
-                            "Auto-selected sole Unity instance via stdio discovery (this call only): %s",
-                            chosen,
-                        )
-                        return chosen
-                    if len(ids) > 1:
-                        logger.info(
-                            "Multiple Unity instances found (%d). Pass unity_instance on any tool call "
-                            "or call set_active_instance to choose one. Available: %s",
-                            len(ids), ", ".join(ids),
-                        )
+                    # The pool honors --default-instance even when the only
+                    # connected editor is a different project.
+                    return pool._resolve_instance_id(None, instances).id
                 except (ConnectionError, ValueError, KeyError, TimeoutError, AttributeError) as exc:
                     logger.debug(
                         "Stdio auto-select probe failed (%s)",
