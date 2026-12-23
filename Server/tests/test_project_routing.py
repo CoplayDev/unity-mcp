@@ -16,7 +16,7 @@ from transport.unity_instance_middleware import UnityInstanceMiddleware
 
 
 @pytest.fixture
-def local_hub(monkeypatch):
+def local_hub(monkeypatch: pytest.MonkeyPatch) -> PluginRegistry:
     registry = PluginRegistry()
     monkeypatch.setattr(config, "transport_mode", "http")
     monkeypatch.setattr(config, "http_remote_hosted", False)
@@ -30,7 +30,7 @@ def local_hub(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_concurrent_per_call_targets_do_not_touch_session_pin(local_hub):
+async def test_concurrent_per_call_targets_do_not_touch_session_pin(local_hub: PluginRegistry) -> None:
     await local_hub.register("sa", "Game", "aaaa", "6000")
     await local_hub.register("sb", "Game", "bbbb", "6000")
     server = FastMCP("routing-test")
@@ -66,7 +66,7 @@ async def test_concurrent_per_call_targets_do_not_touch_session_pin(local_hub):
 
 
 @pytest.mark.asyncio
-async def test_new_session_during_restart_never_pins_the_surviving_editor(local_hub):
+async def test_new_session_during_restart_never_pins_the_surviving_editor(local_hub: PluginRegistry) -> None:
     await local_hub.register("sa", "A", "aaaa", "6000")
     await local_hub.register("sb", "B", "bbbb", "6000")
     ws = object()
@@ -104,7 +104,9 @@ async def test_new_session_during_restart_never_pins_the_surviving_editor(local_
 
 
 @pytest.mark.asyncio
-async def test_cli_rejects_ambiguous_targets_and_guards_disconnects(local_hub, monkeypatch):
+async def test_cli_rejects_ambiguous_targets_and_guards_disconnects(
+    local_hub: PluginRegistry, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import main
 
     monkeypatch.setattr(main, "register_all_tools", lambda *a, **kw: None)
@@ -118,7 +120,7 @@ async def test_cli_rejects_ambiguous_targets_and_guards_disconnects(local_hub, m
     await local_hub.register("sa", "Game", "aaaa", "6000")
     await local_hub.register("sb", "Game", "bbbb", "6000")
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        async def call(**kwargs):
+        async def call(**kwargs: str | None) -> httpx.Response:
             return await client.post("/api/command", json={"type": "manage_scene", **kwargs})
 
         for target in (None, "Game"):
@@ -149,7 +151,9 @@ async def test_cli_rejects_ambiguous_targets_and_guards_disconnects(local_hub, m
 
 
 @pytest.mark.asyncio
-async def test_remote_hub_never_persists_or_loads_local_project_names(local_hub, monkeypatch):
+async def test_remote_hub_never_persists_or_loads_local_project_names(
+    local_hub: PluginRegistry, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(config, "http_remote_hosted", True)
     await local_hub.register("sa", "Private", "aaaa", "6000", user_id="tenant")
     await PluginHub._record_disconnect("sa")
@@ -159,7 +163,7 @@ async def test_remote_hub_never_persists_or_loads_local_project_names(local_hub,
 
 
 @pytest.mark.asyncio
-async def test_single_editor_handoff_does_not_require_a_pin(local_hub):
+async def test_single_editor_handoff_does_not_require_a_pin(local_hub: PluginRegistry) -> None:
     await local_hub.register("sa", "Old", "aaaa", "6000")
     await PluginHub._evict_connection("sa", "closed")
     await local_hub.register("sb", "New", "bbbb", "6000")
@@ -167,7 +171,9 @@ async def test_single_editor_handoff_does_not_require_a_pin(local_hub):
     assert not PluginHub._recent_disconnects_file().exists()
 
 
-def test_restart_state_is_validated_and_isolated_by_port(local_hub, monkeypatch):
+def test_restart_state_is_validated_and_isolated_by_port(
+    local_hub: PluginRegistry, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("UNITY_MCP_HTTP_PORT", "8080")
     path = PluginHub._recent_disconnects_file()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -186,7 +192,9 @@ def test_restart_state_is_validated_and_isolated_by_port(local_hub, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_clock_adjustment_cannot_select_the_surviving_editor(local_hub, monkeypatch):
+async def test_clock_adjustment_cannot_select_the_surviving_editor(
+    local_hub: PluginRegistry, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     clock = Mock(wraps=time)
     clock.time.return_value = 1000
     clock.monotonic.return_value = 100
@@ -211,7 +219,9 @@ async def test_clock_adjustment_cannot_select_the_surviving_editor(local_hub, mo
     assert await PluginHub._resolve_session_id(None) == "sb"
 
 
-def test_legacy_disconnects_and_monotonic_clock_reset(local_hub, monkeypatch):
+def test_legacy_disconnects_and_monotonic_clock_reset(
+    local_hub: PluginRegistry, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     clock = Mock(wraps=time)
     clock.time.return_value = 1000
     clock.monotonic.return_value = 100

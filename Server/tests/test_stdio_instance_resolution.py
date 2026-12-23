@@ -101,7 +101,7 @@ def test_resolve_no_instances_raises_distinct_error():
 
 
 @pytest.mark.asyncio
-async def test_stdio_default_is_not_overridden_by_a_surviving_editor(monkeypatch):
+async def test_stdio_default_is_not_overridden_by_a_surviving_editor(monkeypatch: pytest.MonkeyPatch) -> None:
     from fastmcp import Client, Context, FastMCP
     from core.config import config
     from transport.legacy import unity_connection
