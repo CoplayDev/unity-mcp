@@ -51,7 +51,12 @@ namespace MCPForUnity.Editor.Security
         {
             apiKey = null;
             if (string.IsNullOrEmpty(providerId)) return false;
-            if (!CredRead(Target(providerId), CRED_TYPE_GENERIC, 0, out IntPtr ptr)) return false;
+            if (!CredRead(Target(providerId), CRED_TYPE_GENERIC, 0, out IntPtr ptr))
+            {
+                if (providerId == "rodin" && Marshal.GetLastWin32Error() != 1168) // ERROR_NOT_FOUND
+                    throw new InvalidOperationException("Cannot read Rodin credentials from Credential Manager.");
+                return false;
+            }
             try
             {
                 var cred = Marshal.PtrToStructure<CREDENTIAL>(ptr);

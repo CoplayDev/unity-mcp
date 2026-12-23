@@ -62,7 +62,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                     {
                         Status = (int)request.responseCode,
                         Body = request.downloadHandler?.data,
-                        Text = request.downloadHandler?.text,
+                        Text = spec.Binary ? null : request.downloadHandler?.text,
                         IsSuccess = request.result == UnityWebRequest.Result.Success,
                         RetryAfterSeconds = int.TryParse(request.GetResponseHeader("Retry-After"), out int retryAfter) ? (int?)retryAfter : null
                     };
