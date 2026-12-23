@@ -1,8 +1,7 @@
 """AI asset generation CLI commands (3D model gen/import, 2D image gen, audio gen).
 
 Thin pass-through to Unity over HTTP: these commands carry NO API keys and NO
-file bytes. The C# side reads provider keys from the OS secure store, performs
-the provider call, and imports the result.
+file bytes. The editor resolves credentials, calls the provider, and imports the result.
 """
 
 import shlex
@@ -10,9 +9,10 @@ import shlex
 import click
 from typing import Optional, Any
 
-from cli.utils.config import get_config
+from cli.utils.config import CLIConfig, get_config
 from cli.utils.output import format_output, print_info
 from cli.utils.connection import UnityConnectionError, run_command, handle_unity_errors
+from models.unity_response import normalize_unity_response
 
 
 @click.group(name="asset-gen")
@@ -56,12 +56,16 @@ def list_models(kind: str, provider: Optional[str], refresh: bool, search: Optio
     click.echo(format_output(run_command(f"generate_{kind}", params, config), config.format))
 
 
-def _rodin_preflight(config, expected):
-    response = run_command("generate_model", {"action": "list_providers"}, config)
-    info = response.get("result") or response
-    providers = (info.get("data") or {}).get("providers", [])
-    rodin = next((p for p in providers if p.get("id") == "rodin"), {})
-    if not rodin.get("enabled"):
+def _rodin_preflight(config: CLIConfig, expected: str | None) -> str:
+    info = normalize_unity_response(run_command("generate_model", {"action": "list_providers"}, config))
+    data = info.get("data") if isinstance(info, dict) and info.get("success") else None
+    providers = data.get("providers") if isinstance(data, dict) else None
+    if not isinstance(providers, list):
+        providers = []
+    rodin = next((p for p in providers if isinstance(p, dict) and p.get("id") == "rodin"), {})
+    if not isinstance(rodin.get("enabled"), bool):
+        raise click.ClickException("Cannot check Rodin settings. Check the connection and Unity package version.")
+    if not rodin["enabled"]:
         raise click.ClickException("Enable Rodin in Asset Generation before sending prompts to Hyper3D.")
     mode = rodin.get("auth_mode")
     if mode == "personal":
@@ -77,9 +81,10 @@ def _rodin_preflight(config, expected):
     return mode
 
 
-def _rodin_result(result, config, *, submitting=False):
+def _rodin_result(result: dict[str, Any], config: CLIConfig, *, submitting: bool = False) -> None:
+    # Check the raw envelope before normalization can discard a retry hint.
     info = result.get("result") or result
-    if submitting and info.get("hint") == "retry":
+    if submitting and (result.get("hint") == "retry" or info.get("hint") == "retry"):
         raise click.ClickException("Rodin submission outcome unknown. Do not resubmit automatically.")
     click.echo(format_output(result, config.format))
     if not info.get("success"):
@@ -332,7 +337,7 @@ def status(job_id: str):
 @asset_gen.command("resume")
 @click.option("--job-id", required=True, help="Local Rodin job ID from this editor session.")
 @handle_unity_errors
-def resume(job_id: str):
+def resume(job_id: str) -> None:
     """Resume an interrupted Rodin job without submitting a new generation."""
     config = get_config()
     result = run_command("generate_model", {"action": "resume", "jobId": job_id}, config)

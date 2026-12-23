@@ -167,14 +167,13 @@ namespace MCPForUnityTests.Editor.AssetGen
                 var req = Req();
                 req.Provider = "rodin";
                 var job = AssetGenJobManager.StartModelGeneration(req, trial ? "public_trial" : "personal");
-                Assert.AreEqual(trial, job.UsesRodinTrial);
                 Environment.SetEnvironmentVariable(env, trial ? "env-personal" : null);
                 store.Value = null;
                 Pump(job.JobId);
 
                 Assert.AreEqual(AssetGenJobState.Failed, job.State);
                 Assert.AreEqual(1, _fake.RecordedRequests.Count);
-                string expected = trial ? "vibecoding" : string.IsNullOrWhiteSpace(envKey) ? stored.Trim() : envKey;
+                string expected = trial ? RodinAdapter.TrialKey : string.IsNullOrWhiteSpace(envKey) ? stored.Trim() : envKey;
                 var request = _fake.RecordedRequests[0];
                 Assert.IsTrue(request.Headers["Authorization"] == "Bearer " + expected);
                 Assert.AreEqual("https://api.hyper3d.com/api/v2/rodin", request.Url);
@@ -272,7 +271,7 @@ namespace MCPForUnityTests.Editor.AssetGen
         }
 
         [UnityEngine.TestTools.UnityTest]
-        public System.Collections.IEnumerator Rodin_ImportsNamedGlb_WithoutForwardingCredentials()
+        public System.Collections.IEnumerator Rodin_ResumesNamedGlbImport_WithoutForwardingCredentials()
         {
             const string env = "MCPFORUNITY_RODIN_API_KEY";
             string previous = Environment.GetEnvironmentVariable(env);
@@ -285,12 +284,27 @@ namespace MCPForUnityTests.Editor.AssetGen
                 _fake.ByUrlSubstring["/artifact"] = new HttpResult { Status = 200, IsSuccess = true, Body = GlbHeader() };
                 var req = Req();
                 req.Provider = "rodin";
+                var import = AssetGenJobManager.ImportOverrideForTests;
+                AssetGenJobManager.ImportOverrideForTests = (j, path) =>
+                {
+                    j.State = AssetGenJobState.Failed;
+                    j.Error = "No usable mesh.";
+                    return j;
+                };
                 var job = AssetGenJobManager.StartModelGeneration(req, "personal");
                 Environment.SetEnvironmentVariable(env, "changed-key");
                 var deadline = DateTime.UtcNow.AddSeconds(15);
                 while (!AssetGenJobManager.TryAdvanceForTests(job.JobId) && DateTime.UtcNow < deadline)
                     yield return null;
 
+                Assert.AreEqual(AssetGenJobState.Failed, job.State);
+                StringAssert.Contains(TestFolder + "/jobtest.glb", job.Error);
+                StringAssert.Contains("download", job.Error);
+                Environment.SetEnvironmentVariable(env, Secret);
+                AssetGenJobManager.ImportOverrideForTests = import;
+                AssetGenJobManager.ResumeRodin(job.JobId);
+                Pump(job.JobId);
+                Assert.AreEqual(4, _fake.RecordedRequests.Count);
                 Assert.AreEqual(AssetGenJobState.Done, job.State, job.Error);
                 Assert.AreEqual(TestFolder + "/jobtest.glb", job.AssetPath);
                 for (int i = 0; i < 3; i++)

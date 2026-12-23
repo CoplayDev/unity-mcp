@@ -18,13 +18,20 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
         // Public evaluation credential documented by DeemosTech/rodin3d-skills. Never persist it.
         internal const string TrialKey = "vibecoding";
 
-        internal static bool TryPersonalKey(out string key)
+        internal static string ResolveKey()
         {
-            bool found;
-            try { found = SecureKeyStore.Current.TryGet("rodin", out key); }
+            try
+            {
+                return SecureKeyStore.Current.TryGet("rodin", out var key) && !string.IsNullOrWhiteSpace(key)
+                    ? key.Trim() : TrialKey;
+            }
             catch { throw new InvalidOperationException("Unable to read Rodin credentials. Check the editor key store."); }
-            key = key?.Trim();
-            return found && !string.IsNullOrEmpty(key) && key != TrialKey;
+        }
+
+        internal static string GetAuthMode()
+        {
+            try { return ResolveKey() == TrialKey ? "public_trial" : "personal"; }
+            catch (InvalidOperationException) { return "unavailable"; }
         }
 
         private const string BaseUrl = "https://api.hyper3d.com/api/v2/";
@@ -89,7 +96,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
                 apiKey, http, ct);
             var jobs = status["jobs"] as JArray;
             var expected = Ticket.Expected;
-            var seen = new HashSet<string>();
+            var seen = expected?.Length > 0 ? new HashSet<string>() : null;
             bool incomplete = jobs == null || jobs.Count == 0;
             int done = 0;
             foreach (var item in jobs ?? new JArray())
@@ -104,26 +111,28 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
                 if (state == "Done") done++;
                 else if (state != "Waiting" && state != "Generating")
                     return Failed("Rodin returned an invalid job status.");
-                if (expected?.Length > 0)
+                if (seen != null)
                 {
                     string id = (job["uuid"] as JValue)?.Value as string;
                     if (string.IsNullOrWhiteSpace(id) || !seen.Add(id)) incomplete = true;
                 }
             }
             // A partial snapshot can omit the pack job even when everything shown is Done.
-            if (incomplete || (expected?.Length > 0 && !seen.SetEquals(expected)))
-            {
-                if (++_incomplete >= 3) return Failed("Incomplete Rodin job statuses.");
-                return new ProviderPollResult { State = ProviderPollState.Running };
-            }
-            _incomplete = 0;
+            if (incomplete || (seen != null && !seen.SetEquals(expected)))
+                return Incomplete("Incomplete Rodin job statuses.");
             if (done < jobs.Count)
+            {
+                _incomplete = 0;
                 return new ProviderPollResult { State = ProviderPollState.Running, Progress = (float)done / jobs.Count };
+            }
 
             var download = await Post("download", JsonConvert.SerializeObject(new { task_uuid = providerJobId }),
                 apiKey, http, ct);
             if (download["list"] is JArray files)
             {
+                // Without a job manifest a Done snapshot may precede the packed file.
+                if (files.Count == 0 && seen == null)
+                    return Incomplete("Rodin returned an empty download list.");
                 foreach (var file in files.OfType<JObject>())
                 {
                     string url = file.Value<string>("url");
@@ -136,6 +145,9 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
             }
             return Failed("Rodin returned no HTTPS GLB download.");
         }
+
+        private ProviderPollResult Incomplete(string error)
+            => ++_incomplete >= 3 ? Failed(error) : new ProviderPollResult { State = ProviderPollState.Running };
 
         private static ProviderPollResult Failed(string error)
             => new ProviderPollResult { State = ProviderPollState.Failed, Error = error };

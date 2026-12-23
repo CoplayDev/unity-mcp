@@ -148,6 +148,18 @@ namespace MCPForUnityTests.Editor.AssetGen
             StringAssert.Contains("prompt", ((string)resp["error"]).ToLowerInvariant());
         }
 
+        [TestCase(null)]
+        [TestCase("tripo")]
+        public void Rodin_TrialConfirmationCannotStartAnotherProvider(string provider)
+        {
+            _store.Set("tripo", "handlerkey123");
+            var request = new JObject { ["action"] = "generate", ["authMode"] = "public_trial", ["prompt"] = "a tree" };
+            if (provider != null) request["provider"] = provider;
+            var response = Call(request);
+            Assert.IsNull(response["data"]?["job_id"], response.ToString());
+            StringAssert.Contains("auth_mode", (string)response["error"]);
+        }
+
         [Test]
         public void Rodin_PreflightAndUnsupportedSize_AreLocalOnly()
         {

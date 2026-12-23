@@ -2,8 +2,8 @@
 Defines the generate_model tool for AI 3D model generation in Unity.
 
 Thin pass-through: this tool carries NO API keys and NO file bytes. The C# side
-reads the user's provider key from the OS secure store, performs the provider
-HTTPS call, downloads the result, and imports it into the Unity project.
+resolves credentials, calls the provider over HTTPS, downloads the result,
+and imports it into the Unity project.
 """
 from typing import Annotated, Any, Literal
 
@@ -20,8 +20,7 @@ from transport.legacy.unity_connection import async_send_command_with_retry
     group="asset_gen",
     description=(
         "Generate 3D models with AI providers (Tripo, Meshy, fal, Rodin) and import them "
-        "into the Unity project. Provider keys live in the editor's "
-        "secure store and never cross the bridge.\n\n"
+        "into the Unity project. The editor resolves credentials locally. Keys never cross the bridge.\n\n"
         "ACTIONS:\n"
         "- generate: Submit a generation job (text->3D or image->3D). Returns { job_id } "
         "immediately; poll with the status action. Params: provider, auth_mode, mode (text|image), "
@@ -45,9 +44,7 @@ async def generate_model(
                       "Action to perform."],
 
     provider: Annotated[str, "Provider id (tripo, meshy, fal, rodin). fal supports GLB output. "
-                             "Only choose rodin with explicit user approval to send the prompt to Hyper3D "
-                             "using a configured personal key (charges may apply) or, if absent, the public "
-                             "trial with usage and rate limits (Gen-2.5-Low, text to GLB only). No automatic switching."] | None = None,
+                             "Rodin sends text to Hyper3D with user approval (Gen-2.5-Low, GLB only)."] | None = None,
     mode: Annotated[str, "Generation mode: text or image."] | None = None,
     prompt: Annotated[str, "Text prompt for text->3D."] | None = None,
     image_path: Annotated[str, "Path to a source image for image->3D."] | None = None,
@@ -65,13 +62,20 @@ async def generate_model(
     limit: Annotated[int, "Model page size (1..200; default 50)."] | None = None,
     offset: Annotated[int, "Model page offset (default 0)."] | None = None,
     auth_mode: Annotated[Literal["public_trial", "personal"],
-                         "For Rodin only, confirm the mode reported by list_providers. Personal usage may incur charges. "
-                         "The shared public trial has usage and rate limits."] | None = None,
+                         "Required only for Rodin generation. Confirm the mode from list_providers. "
+                         "An environment or saved personal key may incur charges. Otherwise the shared trial "
+                         "has usage and rate limits. No automatic switching."] | None = None,
 ) -> dict[str, Any]:
+    # Older editors ignore authMode and default to Tripo when provider is omitted.
+    action = action.lower()
+    rodin = (provider or "").lower() == "rodin"
+    if action == "generate" and auth_mode is not None and not rodin:
+        return {"success": False, "error": "'auth_mode' requires provider 'rodin'."}
+
     unity_instance = await get_unity_instance_from_context(ctx)
 
     params_dict = {
-        "action": action.lower(),
+        "action": action,
         "provider": provider,
         "mode": mode,
         "authMode": auth_mode,
@@ -95,7 +99,7 @@ async def generate_model(
     params_dict = {k: v for k, v in params_dict.items() if v is not None}
 
     # A lost acknowledgement may follow an accepted, billable submission.
-    submit = action.lower() == "generate" and (provider or "").lower() == "rodin"
+    submit = action == "generate" and rodin
     unknown = {"success": False, "error": "Rodin submission outcome unknown. Do not resubmit automatically."}
     try:
         result = await send_with_unity_instance(

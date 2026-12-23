@@ -81,6 +81,25 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.AreEqual(2, _http.RecordedRequests.Count);
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void EmptyDownloadListWithoutJobIds_RechecksOnlyTheAcceptedTask(bool ready)
+        {
+            _http.ByUrlSubstring["/rodin"] = Json("{'uuid':'task','jobs':{'subscription_key':'sub'}}");
+            Submit();
+            _http.ByUrlSubstring["/status"] = Json("{'jobs':[{'uuid':'mesh','status':'Done'}]}");
+            _http.ByUrlSubstring["/download"] = Json("{'list':[]}");
+            Assert.AreEqual(ProviderPollState.Running, Poll().State);
+            Assert.AreEqual(ProviderPollState.Running, Poll().State);
+            if (ready)
+            {
+                _http.ByUrlSubstring["/status"] = Json(Complete);
+                _http.ByUrlSubstring["/download"] = Json("{'list':[{'name':'a.glb','url':'https://example.org/a'}]}");
+            }
+            Assert.AreEqual(ready ? ProviderPollState.Succeeded : ProviderPollState.Failed, Poll().State);
+            Assert.AreEqual(1, _http.RecordedRequests.FindAll(r => r.Url.EndsWith("/rodin")).Count);
+        }
+
         [TestCase("file:///tmp/a.glb", "a.glb")]
         [TestCase("https://example.org/a", "a.zip")]
         [TestCase("http://example.org/a", "a.glb")]

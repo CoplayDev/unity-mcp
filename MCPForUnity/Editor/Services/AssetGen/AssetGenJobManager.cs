@@ -34,7 +34,6 @@ namespace MCPForUnity.Editor.Services.AssetGen
         public string AnimationType;   // FBX/OBJ rig mode: null/none | generic | humanoid | legacy
         public string AssetPath;
         public string AssetGuid;
-        [JsonIgnore] internal bool UsesRodinTrial;
         public string Error;
     }
 
@@ -109,11 +108,11 @@ namespace MCPForUnity.Editor.Services.AssetGen
             var rodin = adapter as RodinAdapter;
             if (rodin != null)
             {
-                job.UsesRodinTrial = !RodinAdapter.TryPersonalKey(out apiKey);
-                if (job.UsesRodinTrial) apiKey = RodinAdapter.TrialKey;
-                if (expectedMode != (job.UsesRodinTrial ? "public_trial" : "personal"))
+                apiKey = RodinAdapter.ResolveKey();
+                bool trial = apiKey == RodinAdapter.TrialKey;
+                if (expectedMode != (trial ? "public_trial" : "personal"))
                     throw new InvalidOperationException("Check list_providers and confirm auth_mode before generating. " +
-                        (job.UsesRodinTrial ? "The public trial has usage and rate limits." : "A personal key may incur charges."));
+                        (trial ? "The public trial has usage and rate limits." : "A personal key may incur charges."));
             }
             else if (!TryResolveKey(provider, job, out apiKey)) return job;
 
@@ -157,7 +156,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 !IsTerminal(job.State) || Runners.ContainsKey(id))
                 throw new InvalidOperationException("No interrupted Rodin job with this ID in this editor session.");
 
-            string key = RodinAdapter.TryPersonalKey(out var personal) ? personal : RodinAdapter.TrialKey;
+            string key = RodinAdapter.ResolveKey();
             if (!RodinSession.Fingerprint(key).SequenceEqual(ticket.KeyFingerprint))
                 throw new InvalidOperationException("Restore the original Rodin credential to resume this job.");
             var adapter = new RodinAdapter { Ticket = ticket };
@@ -165,7 +164,6 @@ namespace MCPForUnity.Editor.Services.AssetGen
             bool haveFile = !string.IsNullOrEmpty(ticket.LocalPath) && File.Exists(AssetGenPaths.ToAbsolute(ticket.LocalPath));
             job.State = haveFile ? AssetGenJobState.Importing : AssetGenJobState.Running;
             job.Error = null;
-            job.UsesRodinTrial = key == RodinAdapter.TrialKey;
             Register(job, new Runner
             {
                 Job = job, Rodin = adapter, Transport = http, ProviderJobId = ticket.TaskId,
@@ -629,7 +627,11 @@ namespace MCPForUnity.Editor.Services.AssetGen
             if (r.Rodin != null && !r.Rodin.TerminalFailure)
             {
                 if (RodinSession.instance.Find(r.Job.JobId) != null)
+                {
+                    if (r.Phase == RunnerPhase.Import)
+                        r.Job.Error += $" Check '{r.LocalPath}' and glTFast. Move a damaged file aside before resuming to download it again.";
                     r.Job.Error += " " + RodinAdapter.ResumeHint;
+                }
                 else if (r.Phase == RunnerPhase.AwaitSubmit && !r.SubmitTask.IsCompleted)
                     r.Job.Error += " " + RodinAdapter.Unknown;
             }

@@ -63,9 +63,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                 if (info.Kind != kind) continue;
                 if (info.Id == "rodin")
                 {
-                    string mode;
-                    try { mode = RodinAdapter.TryPersonalKey(out _) ? "personal" : "public_trial"; }
-                    catch { mode = "unavailable"; }
+                    string mode = RodinAdapter.GetAuthMode();
                     list.Add(new
                     {
                         id = info.Id, kind = info.Kind, configured = info.Configured, capabilities = info.Capabilities,

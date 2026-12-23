@@ -360,38 +360,33 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
 
             if (id == "rodin")
             {
-                var hint = new Label("Optional personal key. Enabling Rodin allows prompts to be sent to Hyper3D. " +
-                    "An environment or saved key may incur charges. With neither, the public trial has usage and rate limits. " +
-                    "To use the trial, clear any saved key and unset the environment override. Pasting the trial value does not replace a personal key. No automatic switching on failure.");
+                var hint = new Label("Rodin sends prompts to Hyper3D. Personal keys may incur charges. " +
+                    "For the limited public trial, clear your saved key and unset MCPFORUNITY_RODIN_API_KEY. " +
+                    "Pasting the trial key leaves saved credentials unchanged.");
                 hint.style.whiteSpace = WhiteSpace.Normal;
                 hint.AddToClassList("help-text");
                 row.Add(hint);
             }
 
-            void ShowStatus(string text, bool ok)
+            void ShowStatus(bool? saved = null, bool test = false)
             {
                 if (id == "rodin")
                 {
-                    try
-                    {
-                        bool personal = RodinAdapter.TryPersonalKey(out _);
-                        SetStatus(statusLabel, personal ? "personal key (may charge)" : "limited public trial", personal);
-                    }
-                    catch { SetStatus(statusLabel, "key lookup failed", false); }
+                    string mode = RodinAdapter.GetAuthMode();
+                    string label = mode == "personal" ? "personal key (may charge)"
+                        : mode == "public_trial" ? "limited public trial" : "key lookup failed";
+                    SetStatus(statusLabel, label, mode == "personal");
+                    return;
                 }
-                else SetStatus(statusLabel, text, ok);
+                bool present = saved ?? HasKey(id);
+                SetStatus(statusLabel, test ? (present ? "key present ✓" : "no key set")
+                    : (present ? "saved ✓" : "not set"), present);
             }
 
             // Persist the typed key, then clear the field so the secret is never displayed.
             void SaveKeyFromField()
             {
                 string text = keyField.text?.Trim();
-                if (id == "rodin" && text == RodinAdapter.TrialKey)
-                {
-                    keyField.SetValueWithoutNotify(string.Empty);
-                    ShowStatus("", false);
-                    return;
-                }
                 if (string.IsNullOrEmpty(text))
                 {
                     return;
@@ -399,9 +394,10 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
 
                 try
                 {
-                    SecureKeyStore.Current.Set(id, text);
+                    if (id != "rodin" || text != RodinAdapter.TrialKey)
+                        SecureKeyStore.Current.Set(id, text);
                     keyField.SetValueWithoutNotify(string.Empty);
-                    ShowStatus("saved ✓", true);
+                    ShowStatus(saved: true);
                     RebuildIfSharedKey(id);
                 }
                 catch (Exception ex)
@@ -426,17 +422,13 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
                 }
 
                 keyField.SetValueWithoutNotify(string.Empty);
-                ShowStatus("not set", false);
+                ShowStatus(saved: false);
                 RebuildIfSharedKey(id);
             };
 
             // v1 surfaces presence only. Live endpoint validation (an actual auth ping to the
             // provider) is a future enhancement and intentionally not performed here.
-            testButton.clicked += () =>
-            {
-                bool present = id != "rodin" && HasKey(id);
-                ShowStatus(present ? "key present ✓" : "no key set", present);
-            };
+            testButton.clicked += () => ShowStatus(test: true);
 
             enableToggle.RegisterValueChangedCallback(evt =>
             {
@@ -444,9 +436,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
                 UpdateGltfastNotice();
             });
 
-            // Initial status reflects secure-store presence (existence only; never the value).
-            bool has = id != "rodin" && HasKey(id);
-            ShowStatus(has ? "saved ✓" : "not set", has);
+            ShowStatus();
 
             // "Which model" selector for this provider (skipped for providers with no catalog
             // models, e.g. the Sketchfab marketplace).

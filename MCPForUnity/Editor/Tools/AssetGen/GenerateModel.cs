@@ -56,6 +56,10 @@ namespace MCPForUnity.Editor.Tools.AssetGen
         private static object Generate(ToolParams p)
         {
             string provider = (p.Get("provider", "tripo") ?? "tripo").ToLowerInvariant();
+            string authMode = p.Get("auth_mode");
+            if (authMode != null && provider != "rodin")
+                return new ErrorResponse("'auth_mode' requires provider 'rodin'.");
+
             AssetGenProviders.Model(provider); // throws NotSupportedException for unimplemented providers
 
             if (provider != "rodin" && !SecureKeyStore.Current.Has(provider))
@@ -106,11 +110,11 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                 req.ImagePath = absImg;
             }
 
-            AssetGenJob job = AssetGenJobManager.StartModelGeneration(req, p.Get("auth_mode"));
+            AssetGenJob job = AssetGenJobManager.StartModelGeneration(req, authMode);
             if (job.State == AssetGenJobState.Failed)
                 return new ErrorResponse(job.Error ?? "Failed to start generation.");
 
-            string notice = provider != "rodin" ? "" : job.UsesRodinTrial
+            string notice = provider != "rodin" ? "" : authMode == "public_trial"
                 ? " Using the public trial with usage and rate limits."
                 : " Using your personal key. Charges may apply.";
             return new PendingResponse(
