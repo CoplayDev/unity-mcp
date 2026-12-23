@@ -55,19 +55,16 @@ namespace MCPForUnity.Editor.Helpers
             bool clientSupportsHttp = client?.SupportsHttpTransport != false;
             bool useHttpTransport = clientSupportsHttp && prefValue;
             string httpProperty = string.IsNullOrEmpty(client?.HttpUrlProperty) ? "url" : client.HttpUrlProperty;
-            var urlPropsToRemove = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "url", "serverUrl" };
-            urlPropsToRemove.Remove(httpProperty);
+            foreach (var key in new[] { "url", "serverUrl", "httpUrl" })
+            {
+                if (!useHttpTransport || key != httpProperty)
+                    unity.Remove(key);
+            }
 
             if (useHttpTransport)
             {
                 // HTTP mode: Use URL, no command
-                string httpUrl = HttpEndpointUtility.GetMcpRpcUrl();
-                unity[httpProperty] = httpUrl;
-
-                foreach (var prop in urlPropsToRemove)
-                {
-                    if (unity[prop] != null) unity.Remove(prop);
-                }
+                unity[httpProperty] = HttpEndpointUtility.GetMcpRpcUrl();
 
                 // Remove command/args if they exist from previous config
                 if (unity["command"] != null) unity.Remove("command");
@@ -108,10 +105,6 @@ namespace MCPForUnity.Editor.Helpers
 
                 unity["command"] = uvxPath;
                 unity["args"] = JArray.FromObject(toolArgs.ToArray());
-
-                // Remove url/serverUrl if they exist from previous config
-                if (unity["url"] != null) unity.Remove("url");
-                if (unity["serverUrl"] != null) unity.Remove("serverUrl");
 
                 // Include type for all clients — standard MCP protocol field. A few clients use a
                 // different token for local transport (e.g. Kilo uses "local").

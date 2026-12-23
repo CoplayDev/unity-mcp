@@ -78,6 +78,12 @@ namespace MCPForUnity.Editor.Services
                         continue;
                     }
 
+                    if (legacyMigration && configurator is JsonFileMcpConfigurator json && !json.HasManagedStdio())
+                    {
+                        summary.SkippedCount++;
+                        continue;
+                    }
+
                     // Always re-run configuration so core fields stay current
                     configurator.CheckStatus(attemptAutoRewrite: false);
                     ConfigureWithTransportCoercion(configurator);

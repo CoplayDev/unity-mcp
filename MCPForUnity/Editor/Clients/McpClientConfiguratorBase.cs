@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using MCPForUnity.Editor.Clients.Configurators;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
@@ -158,6 +159,81 @@ namespace MCPForUnity.Editor.Clients
 
         public override bool IsInstalled => ParentDirectoryExists(GetConfigPath());
 
+        private (JObject Entry, string[] Args, string Url) ReadRegistration(string path)
+        {
+            var root = JsonConvert.DeserializeObject<JObject>(File.ReadAllText(path));
+            if (root == null) return default;
+            string container = string.IsNullOrEmpty(client.ServerContainerKey) ? "mcpServers" : client.ServerContainerKey;
+            var entry = (client.IsVsCodeLayout
+                ? root["servers"]?["unityMCP"] ?? root["mcp"]?["servers"]?["unityMCP"]
+                : root[container]?["unityMCP"]) as JObject;
+            if (entry == null) return default;
+
+            // Don't coerce malformed arguments into strings or repair a partially edited launch.
+            var values = entry["args"] as JArray;
+            if (entry["args"] != null && (values == null || values.Any(v => v.Type != JTokenType.String)))
+                throw new InvalidDataException("unityMCP args must be an array of strings.");
+
+            string url = (string)(entry["url"] ?? entry["serverUrl"] ?? entry["httpUrl"]);
+            var command = entry["command"];
+            string type = (string)entry["type"];
+            bool isStdio = type == "stdio" || (type != null && type == client.StdioTypeValue);
+            if (command == null && (values?.Count > 0 || isStdio))
+                throw new InvalidDataException("Missing unityMCP command.");
+            if (command != null && (command.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)command)
+                || !string.IsNullOrEmpty(url) || (type != null && !isStdio)))
+                throw new InvalidDataException("Invalid unityMCP command or conflicting transports.");
+            return (entry, values?.ToObject<string[]>(), url);
+        }
+
+        internal bool HasManagedStdio()
+        {
+            string path = GetConfigPath();
+            if (!File.Exists(path)) return false;
+            try
+            {
+                var (entry, args, _) = ReadRegistration(path);
+                return IsManagedStdio(entry, args);
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException)
+            {
+                // A partially edited registration is not a migration candidate.
+                return false;
+            }
+        }
+
+        private bool IsManagedStdio(JObject entry, string[] args)
+        {
+            if (entry?["command"] == null || args == null || entry["cwd"] != null
+                || (entry["env"] != null && entry["env"] is not JObject { Count: 0 }))
+                return false;
+
+            string command = (string)entry["command"];
+            // Older Windows Claude Desktop configurations used cmd.exe /c uvx.
+            if (this is ClaudeDesktopConfigurator && Path.GetFileName(command.Replace('\\', '/')) == "cmd.exe"
+                && args.Length > 2 && args[0] == "/c")
+            {
+                command = args[1];
+                args = args.Skip(2).ToArray();
+            }
+
+            string file = Path.GetFileName(command.Replace('\\', '/'));
+            if (file is not ("uvx" or "uvx.exe" or "uv" or "uv.exe")) return false;
+
+            // v7 launched the embedded server directly. Other server.py scripts are user-owned.
+            if ((file is "uv" or "uv.exe") && args.Length == 4 && args[0] == "run"
+                && args[1] == "--directory" && args[3] == "server.py")
+            {
+                string directory = args[2].Replace('\\', '/');
+                return directory.EndsWith("/UnityMcpServer/src", StringComparison.OrdinalIgnoreCase)
+                    || directory.EndsWith("/UnityMcpServer~/src", StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (command != file && command != MCPServiceLocator.Paths.GetUvxPath()) return false;
+            string source = McpConfigurationHelper.ExtractUvxUrl(args);
+            return McpConfigurationHelper.IsGeneratedStdioArgs(args, source, allowLegacyGit: true);
+        }
+
         public override McpStatus CheckStatus(bool attemptAutoRewrite = true)
         {
             try
@@ -170,49 +246,19 @@ namespace MCPForUnity.Editor.Clients
                     return client.status;
                 }
 
-                string configJson = File.ReadAllText(path);
-                string[] args = null;
-                string configuredUrl = null;
-                bool configExists = false;
-
-                {
-                    var rootConfig = JsonConvert.DeserializeObject<JToken>(configJson) as JObject;
-                    JToken unityToken = null;
-                    if (rootConfig != null)
-                    {
-                        string containerKey = string.IsNullOrEmpty(client.ServerContainerKey)
-                            ? "mcpServers" : client.ServerContainerKey;
-                        unityToken = client.IsVsCodeLayout
-                            ? rootConfig["servers"]?["unityMCP"]
-                                ?? rootConfig["mcp"]?["servers"]?["unityMCP"]
-                            : rootConfig[containerKey]?["unityMCP"];
-                    }
-
-                    if (unityToken is JObject unityObj)
-                    {
-                        configExists = true;
-
-                        var argsToken = unityObj["args"];
-                        if (argsToken is JArray)
-                        {
-                            args = argsToken.ToObject<string[]>();
-                        }
-
-                        // Clients diverge on the HTTP URL property name: "url" (Cursor/VSCode/Claude),
-                        // "serverUrl" (Antigravity/Windsurf), "httpUrl" (Gemini CLI). Accept all three
-                        // so CheckStatus matches what Configure() actually wrote.
-                        var urlToken = unityObj["url"] ?? unityObj["serverUrl"] ?? unityObj["httpUrl"];
-                        if (urlToken != null && urlToken.Type != JTokenType.Null)
-                        {
-                            configuredUrl = urlToken.ToString();
-                        }
-                    }
-                }
-
-                if (!configExists)
+                var (entry, args, configuredUrl) = ReadRegistration(path);
+                if (entry == null)
                 {
                     client.SetStatus(McpStatus.MissingConfig);
                     client.configuredTransport = Models.ConfiguredTransport.Unknown;
+                    return client.status;
+                }
+
+                // A valid custom command owns its version and can run without arguments.
+                if (entry["command"] != null && !IsManagedStdio(entry, args))
+                {
+                    client.configuredTransport = Models.ConfiguredTransport.Stdio;
+                    client.SetStatus(McpStatus.Configured);
                     return client.status;
                 }
 

@@ -193,6 +193,23 @@ namespace MCPForUnity.Editor.Helpers
             Directory.CreateDirectory(Path.GetDirectoryName(configPath));
         }
 
+        // Match the full launch arguments, not just --from, which wrappers may also use.
+        internal static bool IsGeneratedStdioArgs(string[] args, string source, bool allowLegacyGit = false)
+        {
+            if (string.IsNullOrEmpty(source)) return false;
+            bool fromPyPi = source.StartsWith("mcpforunityserver==", StringComparison.Ordinal)
+                || source == "mcpforunityserver>=0.0.0a0" || source == "mcpforunityserver";
+            // The JSON writer used the official repo before switching to PyPI.
+            const string legacyGit = @"^git\+https://github\.com/CoplayDev/unity-mcp(@v\d+\.\d+\.\d+(-[\w.-]+)?)?#subdirectory=Server$";
+            if (!fromPyPi && !(allowLegacyGit && System.Text.RegularExpressions.Regex.IsMatch(source, legacyGit)))
+                return false;
+
+            var expected = AssetPathUtility.GetBetaServerFromArgsList(null, source)
+                .Concat(new[] { "mcp-for-unity", "--transport", "stdio" });
+            return args.SequenceEqual(expected) || args.SequenceEqual(new[] { "--offline" }.Concat(expected))
+                || args.SequenceEqual(new[] { "--no-cache", "--refresh" }.Concat(expected));
+        }
+
         public static string ExtractUvxUrl(string[] args)
         {
             if (args == null) return null;

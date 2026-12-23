@@ -1,12 +1,9 @@
 using System;
-using System.IO;
 using System.Linq;
 using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
-using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
-using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -70,8 +67,8 @@ namespace MCPForUnity.Editor.Migrations
                         continue;
                     }
 
-                    // Handle JSON file-based configurators
-                    if (!ConfigUsesStdIo(configurator.Client))
+                    // A manual launcher is versioned by its owner.
+                    if (configurator is not JsonFileMcpConfigurator json || !json.HasManagedStdio())
                         continue;
 
                     // Skip clients that don't support the current transport setting —
@@ -111,44 +108,5 @@ namespace MCPForUnity.Editor.Migrations
 
             McpLog.Info($"Updated stdio MCP configs to package version {currentVersion}.");
         }
-
-        private static bool ConfigUsesStdIo(McpClient client)
-        {
-            return JsonConfigUsesStdIo(client);
-        }
-
-        private static bool JsonConfigUsesStdIo(McpClient client)
-        {
-            string configPath = McpConfigurationHelper.GetClientConfigPath(client);
-            if (string.IsNullOrEmpty(configPath) || !File.Exists(configPath))
-            {
-                return false;
-            }
-
-            try
-            {
-                var root = JObject.Parse(File.ReadAllText(configPath));
-
-                JToken unityNode = null;
-                if (client.IsVsCodeLayout)
-                {
-                    unityNode = root.SelectToken("servers.unityMCP")
-                               ?? root.SelectToken("mcp.servers.unityMCP");
-                }
-                else
-                {
-                    unityNode = root.SelectToken("mcpServers.unityMCP");
-                }
-
-                if (unityNode == null) return false;
-
-                return unityNode["command"] != null;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
     }
 }
