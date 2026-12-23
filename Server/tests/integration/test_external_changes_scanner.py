@@ -242,14 +242,17 @@ def test_replacing_project_stops_old_worker(project: Path, monitor: ExternalChan
 
 @pytest.mark.asyncio
 async def test_watcher_survives_reconnect_but_stops_after_disconnect(
-    monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
+    project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from transport.plugin_registry import PluginRegistry
 
     monkeypatch.setattr(scanner, "external_changes_scanner", monitor)
     registry = PluginRegistry()
     await registry.register("first", "Example", "123", "2022")
+    monitor.set_project_root("Example@123", str(project))
     state = monitor._get_state("Example@123")
+    state.mark_dirty()
+    revision = monitor.revision("Example@123")
     await registry.unregister("first")
     first_timeout = registry._watcher_cleanup["123"]
     assert not state.stop.is_set()
@@ -261,3 +264,43 @@ async def test_watcher_survives_reconnect_but_stops_after_disconnect(
     registry._release_watcher("Example", "123")
     assert "123" not in registry._watcher_cleanup
     assert state.stop.is_set()
+    assert state.worker is not None
+    state.worker.join(timeout=5)
+    assert not state.worker.is_alive()
+    await registry.register("third", "Example", "123", "2022")
+    monitor.set_project_root("Example@123", str(project))
+    monitor.clear_dirty("Example@123", revision)
+    assert monitor.update_and_get("Example@123")["external_changes_dirty"] is True
+    assert monitor._states["Example@123"].revision is not revision
+
+
+@pytest.mark.asyncio
+async def test_tcp_retirement_reconciles_edits_made_while_disconnected(
+    project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from transport.legacy.port_discovery import PortDiscovery
+    from types import SimpleNamespace
+
+    _start_clean(monitor, project)
+    monitor.set_project_root("other", str(project.parent))
+    worker = monitor._states["test"].worker
+    other = monitor._states["other"]
+    caller = threading.current_thread()
+
+    def discover() -> list[SimpleNamespace]:
+        assert threading.current_thread() is not caller
+        return [SimpleNamespace(id="other")]
+
+    monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", discover)
+    await monitor.retire_missing_tcp()
+    assert worker is not None
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert not other.stop.is_set()
+    assert monitor.update_and_get("test")["external_changes_dirty"] is None
+
+    (project / "Assets" / "Offline.cs").touch()
+    monitor.set_project_root("test", str(project))
+    _wait_for_dirty(monitor, True)
+    monitor.clear_dirty("test", monitor.revision("test"))
+    _wait_for_dirty(monitor, False)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -8,7 +9,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -29,6 +30,7 @@ def _in_pytest() -> bool:
 @dataclass
 class ExternalChangesState:
     project_root: Path | None = None
+    baseline_ns: int | None = None
     registering: bool = False
     dirty: bool = False
     dirty_since_unix_ms: int | None = None
@@ -250,15 +252,45 @@ class ExternalChangesScanner:
         state = self._get_state(instance_id)
         if state.project_root == project and state.worker and state.worker.is_alive():
             return
-        if state.project_root is not None:
+        if state.project_root is not None and state.project_root != project:
             self.close(instance_id)
             state = self._get_state(instance_id)
         state.project_root = project
         state.registering = True
+        # Reconcile from the last baseline, including the disconnected interval.
+        state.baseline_ns = state.baseline_ns or time.time_ns()
         state.worker = threading.Thread(
-            target=_watch_project, args=(project, state, time.time_ns()), name="unity-file-watch", daemon=True,
+            target=_watch_project, args=(project, state, state.baseline_ns), name="unity-file-watch", daemon=True,
         )
         state.worker.start()
+
+    def retire(self, instance_id: str) -> None:
+        """Stop observing a disconnected editor without acknowledging its edits."""
+        state = self._states.get(instance_id)
+        if state is None:
+            return
+        state.stop.set()
+        with state.lock:
+            # The old worker can still deliver a final batch. Keep its state
+            # separate and invalidate refreshes dispatched before disconnect.
+            self._states[instance_id] = replace(
+                state, worker=None, registering=True, revision=object(),
+                stop=threading.Event(), lock=threading.Lock(),
+            )
+
+    async def retire_missing_tcp(self) -> None:
+        """Probe once for all active TCP watchers, outside the request path."""
+        from transport.legacy.port_discovery import PortDiscovery
+
+        watched = {key: state.worker for key, state in self._states.items() if state.worker}
+        if not watched:
+            return
+        instances = await asyncio.to_thread(PortDiscovery.discover_all_unity_instances)
+        active = {inst.id for inst in instances}
+        for key, worker in watched.items():
+            state = self._states.get(key)
+            if key not in active and state is not None and state.worker is worker:
+                self.retire(key)
 
     def close(self, instance_id: str) -> None:
         state = self._states.pop(instance_id, None)
@@ -283,7 +315,8 @@ class ExternalChangesScanner:
             if not state.registering and state.revision is revision:
                 state.dirty = False
                 state.dirty_since_unix_ms = None
-                state.last_cleared_unix_ms = time.time_ns() // 1_000_000
+                state.baseline_ns = time.time_ns()
+                state.last_cleared_unix_ms = state.baseline_ns // 1_000_000
 
     def update_and_get(self, instance_id: str) -> dict[str, int | bool | None]:
         state = self._get_state(instance_id)

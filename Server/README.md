@@ -262,6 +262,12 @@ State reads never wait for the scan. The worker periodically checks just the
 root directories so missing packages and recreated roots can be watched when
 they appear.
 
+The local HTTP server stops a disconnected editor's watcher after 60 seconds.
+In stdio mode the server checks for missing TCP editors once a minute while
+watchers are active. In both modes the running server keeps pending changes
+and checks for edits made while disconnected on the next state read for that
+project. A refresh and its readiness checks target the same editor.
+
 At startup, a directory timestamp may be the only evidence of a deleted asset.
 Creating or removing an ignored file during this window can therefore cause one
 extra refresh. Once registered, the watcher filters out Unity sync markers and MCP logs.

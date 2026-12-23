@@ -450,21 +450,19 @@ class UnityConnection:
                             logger.debug(
                                 f"Rediscovered instance {self.instance_id} on port {new_port}")
                         else:
-                            logger.warning(
-                                f"Instance {self.instance_id} not found during reconnection; falling back to port scan",
-                            )
+                            logger.warning("Instance %s unavailable during reconnection", self.instance_id)
 
-                    # Fallback to registry default if instance-specific discovery failed
-                    if new_port is None:
+                    # A pinned connection must never adopt another editor's port.
+                    if not self.instance_id:
                         new_port = stdio_port_registry.get_port(
                             self.instance_id)
                         logger.info(
                             f"Using Unity port from stdio_port_registry: {new_port}")
 
-                    if new_port != self.port:
+                    if new_port is not None and new_port != self.port:
                         logger.info(
                             f"Unity port changed {self.port} -> {new_port}")
-                    self.port = new_port
+                        self.port = new_port
                 except Exception as de:
                     logger.debug(f"Port discovery failed: {de}")
 

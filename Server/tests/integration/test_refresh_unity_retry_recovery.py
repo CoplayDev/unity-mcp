@@ -8,6 +8,57 @@ from .test_helpers import DummyContext
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change_at", ["dispatch", "readiness", "never"])
+async def test_unpinned_tcp_refresh_stays_with_original_editor(
+    monkeypatch: pytest.MonkeyPatch, change_at: str,
+) -> None:
+    from types import SimpleNamespace
+    import services.tools.refresh_unity as refresh_mod
+    from core.config import config
+
+    ctx = DummyContext()
+    first, second = "First@123", "Second@456"
+    state = ExternalChangesState()
+    state.mark_dirty()
+    monkeypatch.setitem(external_changes_scanner._states, first, state)
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    monkeypatch.setattr(refresh_mod, "_in_pytest", lambda: False)
+    pool = refresh_mod._legacy_conn.UnityConnectionPool()
+    pool._default_instance_id = None
+    instances = [SimpleNamespace(id=first, name="First", hash="123", port=6400, path="/first")]
+    monkeypatch.setattr(pool, "discover_all_instances", lambda **kwargs: instances)
+    monkeypatch.setattr(refresh_mod._legacy_conn, "get_unity_connection_pool", lambda: pool)
+    dispatched = []
+    polled = []
+
+    async def send(command, params, *, instance_id=None, **kwargs):
+        if change_at == "dispatch":
+            instances[:] = [SimpleNamespace(id=second, name="Second", hash="456", port=6401, path="/second")]
+        try:
+            target = pool._resolve_instance_id(instance_id, instances)
+        except ConnectionError as exc:
+            return MCPResponse(success=False, error=str(exc))
+        dispatched.append(target.id)
+        return {"success": True}
+
+    async def ready(context):
+        polled.append(await context.get_state("unity_instance"))
+        observed = second if change_at == "readiness" else first
+        return {"data": {"unity": {"instance_id": observed}, "advice": {"ready_for_tools": True}}}
+
+    monkeypatch.setattr(refresh_mod._legacy_conn, "async_send_command_with_retry", send)
+    monkeypatch.setattr(refresh_mod.editor_state, "get_editor_state", ready)
+    result = await refresh_mod.refresh_unity(ctx)
+    assert result.success is (change_at == "never")
+    if change_at == "readiness":
+        assert result.data["reason"] == "instance_mismatch"
+    assert dispatched == ([] if change_at == "dispatch" else [first])
+    assert polled == dispatched
+    assert state.dirty is (change_at != "never")
+    assert await ctx.get_state("unity_instance") is None
+
+
+@pytest.mark.asyncio
 async def test_refresh_preserves_edits_during_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     import services.tools.refresh_unity as refresh_mod
 

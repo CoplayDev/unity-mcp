@@ -112,6 +112,17 @@ def test_reload_signal_drops_socket_for_fresh_reconnect(silent_bridge, tmp_path)
     assert uc._extract_response_reason(response) == "reloading"
 
 
+def test_pinned_connection_does_not_retry_another_editors_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = UnityConnection(port=6400, instance_id="First@123")
+    monkeypatch.setattr(conn, "connect", lambda *args: False)
+    monkeypatch.setattr(uc.stdio_port_registry, "get_instances", lambda **kwargs: [])
+    monkeypatch.setattr(uc.stdio_port_registry, "get_instance", lambda instance_id: None)
+    monkeypatch.setattr(uc.stdio_port_registry, "get_port", lambda instance_id: 6401)
+    with pytest.raises(ConnectionError):
+        conn.send_command("get_editor_state", {}, max_attempts=0)
+    assert conn.port == 6400
+
+
 def test_connection_failure_refreshes_cached_port_before_backoff(monkeypatch) -> None:
     instance_id = "Repro@deadbeef"
     discovered_port = 6400

@@ -144,7 +144,7 @@ class PluginRegistry:
         self._watcher_cleanup.pop(project_hash, None)
         if project_hash not in self._hash_to_session:
             from services.state.external_changes_scanner import external_changes_scanner
-            external_changes_scanner.close(f"{project_name}@{project_hash}")
+            external_changes_scanner.retire(f"{project_name}@{project_hash}")
 
     async def register_tools_for_session(self, session_id: str, tools: list[ToolDefinitionModel]) -> None:
         """Register tools for a specific session."""
