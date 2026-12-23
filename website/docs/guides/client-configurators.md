@@ -114,11 +114,14 @@ Automatic checks, migrations and **Tools → Reconfigure Clients** leave custom 
 and files with JSON comments alone. Updates to generated stdio launchers keep the
 existing transport, even when the Editor is set to HTTP.
 
-If a local server source has changed or an entry contains both a command and an HTTP
-endpoint, check the selected transport and click **Configure** to replace the entry.
-To keep comments in a JSONC file, edit the entry manually. To replace a working custom
-command, unregister the client and configure it again. **Configure All Detected Clients**
-also replaces custom commands.
+When a local source changes or an entry has both a command and an HTTP endpoint,
+check the selected transport before using **Configure**. If the button says **Unregister**,
+Unity MCP still recognizes the registration. This includes local commands with a custom
+environment or working directory. Edit the file directly to keep custom settings, JSONC
+comments or HTTP headers. Automatic updates skip entries with custom headers.
+
+To replace a custom command, unregister the client and configure it again.
+**Configure All Detected Clients** also replaces custom commands.
 
 ### JSON behavior controlled by `McpClient`
 

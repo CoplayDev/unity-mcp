@@ -500,7 +500,7 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
                 // Validate uvx and write against the same snapshot, without changing transport.
                 if (client.ConfiguredTransport == ConfiguredTransport.Stdio)
                     return !useHttp && json.RefreshStdioIfNeeded(forceRefresh: true);
-                if (!useHttp || json.HasConfigComments()) return false;
+                return useHttp && json.RefreshHttpIfCurrent();
             }
 
             // Claude CLI toggles registration, so unregister before re-registering.

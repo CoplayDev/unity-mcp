@@ -295,23 +295,45 @@ namespace MCPForUnity.Editor.Clients
         }
 
         // A JObject round-trip discards JSONC comments, including comments outside our entry.
-        internal bool HasConfigComments(string json = null)
+        private static bool HasConfigComments(string json)
         {
-            using var stream = new StringReader(json ?? File.ReadAllText(GetConfigPath()));
+            using var stream = new StringReader(json);
             using var reader = new JsonTextReader(stream);
             while (reader.Read())
                 if (reader.TokenType == JsonToken.Comment) return true;
             return false;
         }
 
-        private bool SaveIfUnchanged(JObject root, string original)
+        private void SaveIfUnchanged(JObject root, string original)
         {
+            // Let both migration callers retry a failed write, just like an I/O error.
             if (!McpConfigurationHelper.TryWriteJsonConfig(GetConfigPath(), original, root))
-            {
-                client.SetStatus(McpStatus.Error, "The configuration changed during refresh. Check the latest settings and try again.");
-                return false;
-            }
+                throw new InvalidDataException("The configuration changed during refresh. Check the latest settings and try again.");
             client.SetStatus(McpStatus.Configured);
+        }
+
+        internal bool RefreshHttpIfCurrent()
+        {
+            // The status shown in Tools may predate an edit. Recheck the snapshot we will save.
+            string original = File.ReadAllText(GetConfigPath());
+            var (entry, _, url) = ReadRegistration(original);
+            return UrlsEqual(url, HttpEndpointUtility.GetMcpRpcUrl()) && TryRefreshHttp(entry, original);
+        }
+
+        private bool TryRefreshHttp(JObject entry, string original)
+        {
+            if (!client.SupportsHttpTransport || !EditorConfigurationCache.Instance.UseHttpTransport
+                || EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false) || HasConfigComments(original))
+                return false;
+
+            // Never discard custom headers or forward them to a different endpoint.
+            if (entry["headers"] != null && (entry["headers"] is not JObject headers
+                || headers.Properties().Any(p => p.Name != AuthConstants.ApiKeyHeader)))
+                return false;
+
+            var root = ConfigJsonBuilder.ApplyUnityServerToExistingConfig((JObject)entry.Root, null, client);
+            SaveIfUnchanged(root, original);
+            client.configuredTransport = HttpEndpointUtility.GetCurrentServerTransport();
             return true;
         }
 
@@ -321,13 +343,9 @@ namespace MCPForUnity.Editor.Clients
             client.configuredTransport = ConfiguredTransport.Stdio;
             string current = McpConfigurationHelper.ExtractUvxUrl(args);
             string expected = GetExpectedPackageSourceForValidation();
-            if (!forceRefresh && McpConfigurationHelper.PathsEqual(current, expected))
-            {
-                client.SetStatus(McpStatus.Configured);
-                return false;
-            }
-
-            if (attemptAutoRewrite && !EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false)
+            bool matches = McpConfigurationHelper.PathsEqual(current, expected);
+            if (attemptAutoRewrite && (forceRefresh || !matches)
+                && !EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false)
                 && !HasConfigComments(original))
             {
                 string uvx = MCPServiceLocator.Paths.GetUvxPath();
@@ -337,7 +355,14 @@ namespace MCPForUnity.Editor.Clients
                     return false;
                 }
                 ConfigJsonBuilder.SetStdioLaunch(entry, uvx);
-                return SaveIfUnchanged((JObject)entry.Root, original);
+                SaveIfUnchanged((JObject)entry.Root, original);
+                return true;
+            }
+
+            if (matches)
+            {
+                client.SetStatus(McpStatus.Configured);
+                return false;
             }
 
             string reason = "Server version doesn't match the plugin. Re-configure to update.";
@@ -385,15 +410,7 @@ namespace MCPForUnity.Editor.Clients
                     ? ConfiguredTransport.HttpRemote : ConfiguredTransport.Http;
                 if (UrlsEqual(url, HttpEndpointUtility.GetMcpRpcUrl()))
                     client.SetStatus(McpStatus.Configured);
-                else if (attemptAutoRewrite && EditorConfigurationCache.Instance.UseHttpTransport
-                    && client.SupportsHttpTransport && !EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false)
-                    && !HasConfigComments(original))
-                {
-                    var root = ConfigJsonBuilder.ApplyUnityServerToExistingConfig((JObject)entry.Root, null, client);
-                    if (SaveIfUnchanged(root, original))
-                        client.configuredTransport = HttpEndpointUtility.GetCurrentServerTransport();
-                }
-                else
+                else if (!attemptAutoRewrite || !TryRefreshHttp(entry, original))
                     client.SetStatus(McpStatus.IncorrectPath);
             }
             catch (Exception ex)

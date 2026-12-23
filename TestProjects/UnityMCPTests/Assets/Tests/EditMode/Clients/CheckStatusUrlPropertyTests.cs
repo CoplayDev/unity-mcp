@@ -79,6 +79,43 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(HttpEndpointUtility.GetMcpRpcUrl(), (string)root.SelectToken("mcpServers.unityMCP.httpUrl"));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void HttpRefreshDoesNotReplaceUserHeaders(bool current)
+        {
+            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+            EditorConfigurationCache.Instance.Refresh();
+            var url = current ? HttpEndpointUtility.GetMcpRpcUrl() : "http://old.invalid/mcp";
+            var json = "{'mcpServers':{'unityMCP':{'url':'" + url + "','headers':{'X-Tenant':'keep'}}}}";
+            var config = WithConfig(new CursorConfigurator(), json);
+            Assert.AreEqual(current ? McpStatus.Configured : McpStatus.IncorrectPath, config.CheckStatus(true));
+            Assert.IsFalse(McpToolsSection.TryReconfigureClient(config));
+            Assert.AreEqual(json, File.ReadAllText(config.GetConfigPath()));
+        }
+
+        [Test]
+        public void ToolsRechecksTheHttpEntryAfterStatusChanges()
+        {
+            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+            EditorConfigurationCache.Instance.Refresh();
+            var config = WithConfig(new EditingCursorConfigurator(),
+                "{'mcpServers':{'unityMCP':{'url':'" + HttpEndpointUtility.GetMcpRpcUrl() + "'}}}");
+            Assert.IsFalse(McpToolsSection.TryReconfigureClient(config));
+            Assert.AreEqual(EditingCursorConfigurator.Edit, File.ReadAllText(config.GetConfigPath()));
+        }
+
+        private sealed class EditingCursorConfigurator : CursorConfigurator
+        {
+            internal const string Edit = "{'mcpServers':{'unityMCP':{'command':'wrapper'}}}";
+
+            public override McpStatus CheckStatus(bool attemptAutoRewrite = true)
+            {
+                var status = base.CheckStatus(attemptAutoRewrite);
+                File.WriteAllText(GetConfigPath(), Edit);
+                return status;
+            }
+        }
+
         // Prerelease packages expect "mcpforunityserver>=0.0.0a0". On Windows, Mono's
         // Path.GetFullPath throws on '>', so a correct stdio config read as VersionMismatch
         // and the auto-rewrite path rewrote it every startup.
@@ -357,6 +394,21 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(McpStatus.Configured, config.CheckStatus(true));
             Assert.IsFalse(McpToolsSection.TryReconfigureClient(config));
             Assert.AreEqual(json, File.ReadAllText(path));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void BlockedToolsRefreshKeepsCurrentStatus(bool locked)
+        {
+            var config = DesktopWith("uvx");
+            config.Configure();
+            if (locked) EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, true);
+            else File.AppendAllText(config.GetConfigPath(), "\n// Keep this comment");
+            var before = File.ReadAllBytes(config.GetConfigPath());
+            Assert.IsFalse(McpToolsSection.TryReconfigureClient(config));
+            Assert.AreEqual(McpStatus.Configured, config.Status);
+            Assert.AreEqual("Unregister", config.GetConfigureActionLabel());
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
         }
 
         [Test]
