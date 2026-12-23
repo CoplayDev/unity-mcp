@@ -262,9 +262,18 @@ class PluginHub(WebSocketEndpoint):
             return {}
         if not isinstance(data, dict):
             return {}
-        # Persist wall time across restarts, but measure elapsed time with a
-        # monotonic clock. A clock rollback must not disable the guard.
-        wall, now = time.time(), time.monotonic()
+        # Python 3.10+ shares this clock across processes on the same host.
+        # A timestamp ahead of us suggests a reboot. Count from boot so
+        # repeated server restarts cannot keep extending the grace period.
+        now = time.monotonic()
+        if "monotonic" in data:
+            stamps = data["monotonic"]
+            if not isinstance(stamps, dict):
+                return {}
+            return {key: at if at <= now else 0.0 for key, at in stamps.items()
+                    if "@" in key and type(at) in (int, float) and at >= 0}
+        # Earlier snapshots only recorded wall time.
+        wall = time.time()
         return {key: now - (wall - min(at, wall)) for key, at in data.items()
                 if "@" in key and isinstance(at, (int, float)) and at > 0}
 
@@ -287,9 +296,7 @@ class PluginHub(WebSocketEndpoint):
             path = cls._recent_disconnects_file()
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
-            offset = time.time() - time.monotonic()
-            timestamps = {key: at + offset for key, at in cls._recent_disconnects.items()}
-            tmp.write_text(json.dumps(timestamps), encoding="utf-8")
+            tmp.write_text(json.dumps({"monotonic": cls._recent_disconnects}), encoding="utf-8")
             tmp.replace(path)
         except (OSError, ValueError, RuntimeError):
             logger.debug("Could not persist Unity disconnects", exc_info=True)

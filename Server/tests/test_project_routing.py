@@ -171,7 +171,8 @@ def test_restart_state_is_validated_and_isolated_by_port(local_hub, monkeypatch)
     monkeypatch.setenv("UNITY_MCP_HTTP_PORT", "8080")
     path = PluginHub._recent_disconnects_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    for corrupt in (b"bad", b"\\xff", b"[]", b'{"A@a":"not a timestamp"}'):
+    for corrupt in (b"bad", b"\xff", b"[]", b'{"A@a":"not a timestamp"}',
+                    b'{"monotonic":[]}', b'{"monotonic":{"A@a":true}}'):
         path.write_bytes(corrupt)
         assert PluginHub._load_recent_disconnects() == {}
     PluginHub._recent_disconnects = {"A@a": time.monotonic(), "B@b": time.monotonic() - 601}
@@ -195,12 +196,35 @@ async def test_clock_adjustment_cannot_select_the_surviving_editor(local_hub, mo
     await PluginHub._evict_connection("sa", "closed")
 
     clock.time.return_value = 999
+    PluginHub._recent_disconnects = PluginHub._load_recent_disconnects()
     with pytest.raises(InstanceSelectionRequiredError):
         await PluginHub._resolve_session_id(None, retry_on_reload=False)
-    PluginHub._recent_disconnects = PluginHub._load_recent_disconnects()
+    # The wall clock jumps before the server reads the persisted disconnect.
     clock.time.return_value = 2000
+    clock.monotonic.return_value += 1
+    PluginHub._recent_disconnects = PluginHub._load_recent_disconnects()
     with pytest.raises(InstanceSelectionRequiredError):
         await PluginHub._resolve_session_id(None, retry_on_reload=False)
 
-    clock.monotonic.return_value += 600
+    clock.monotonic.return_value += 599
+    PluginHub._recent_disconnects = PluginHub._load_recent_disconnects()
     assert await PluginHub._resolve_session_id(None) == "sb"
+
+
+def test_legacy_disconnects_and_monotonic_clock_reset(local_hub, monkeypatch):
+    clock = Mock(wraps=time)
+    clock.time.return_value = 1000
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr("transport.plugin_hub.time", clock)
+    path = PluginHub._recent_disconnects_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"A@a":999,"B@b":400}', encoding="utf-8")
+    PluginHub._recent_disconnects = PluginHub._load_recent_disconnects()
+    assert PluginHub.recently_disconnected_instances() == ["A@a"]
+    PluginHub._save_recent_disconnects()
+
+    clock.monotonic.return_value = 10
+    PluginHub._recent_disconnects = PluginHub._load_recent_disconnects()
+    assert PluginHub.recently_disconnected_instances() == ["A@a"]
+    clock.monotonic.return_value = 600
+    assert PluginHub.recently_disconnected_instances() == []
