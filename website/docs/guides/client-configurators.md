@@ -144,10 +144,10 @@ It can refresh a generated user-level `uvx` launch when the session and saved pr
 both select stdio. If you still use the v7 `uv run --directory … server.py` launcher,
 replace that user entry manually. The migration reports it without rewriting the file.
 
-Use **Configure** to create a user registration when the project has none. To switch a
-user registration between stdio and HTTP, select the new transport and click **Configure**.
-This replaces the previous launch settings. The switch also works when the project's
-`unityMCP` table overrides only `startup_timeout_sec`, `tool_timeout_sec` or `enabled`.
+Use **Configure** to create a user registration or switch it between stdio and HTTP.
+Both actions work when the project has no `unityMCP` table or overrides only
+`startup_timeout_sec`, `tool_timeout_sec` or `enabled`. Switching transports replaces
+the previous user launch settings and preserves the project overrides.
 
 Other project settings can depend on a specific transport. For example, `cwd` requires
 stdio and `http_headers` requires HTTP. If the project controls the transport or the two

@@ -455,10 +455,15 @@ namespace MCPForUnity.Editor.Clients
                 string userPath = CurrentOsPath();
                 _projectRegistrationPath = projectPath;
                 var project = CodexConfigHelper.ReadRegistration(projectPath);
-                if (project == null) _projectRegistrationPath = null;
+                // These project overrides work with either transport. Other keys
+                // (including cwd or HTTP headers) may restrict a user-level switch.
+                if (project == null || project.Keys.All(key =>
+                        key is "startup_timeout_sec" or "tool_timeout_sec" or "enabled"))
+                    _projectRegistrationPath = null;
+
                 var user = CodexConfigHelper.ReadRegistration(userPath);
 
-                if (project == null && user == null)
+                if (_projectRegistrationPath == null && user == null)
                 {
                     client.SetStatus(File.Exists(projectPath) || File.Exists(userPath)
                         ? McpStatus.MissingConfig : McpStatus.NotConfigured);
@@ -473,12 +478,6 @@ namespace MCPForUnity.Editor.Clients
                         : $"Check the unityMCP transport in {GetConfigPath()} before configuring Codex.");
                     return client.status;
                 }
-
-                // These project overrides work with either transport. Other keys
-                // (including cwd or HTTP headers) may restrict a user-level switch.
-                if (project != null && user != null && project.Keys.All(key =>
-                        key is "startup_timeout_sec" or "tool_timeout_sec" or "enabled"))
-                    _projectRegistrationPath = null;
 
                 if (!string.IsNullOrEmpty(url))
                 {

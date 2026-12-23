@@ -249,19 +249,23 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.IsFalse(File.Exists(_project));
         }
 
-        [Test]
-        public void ConfigureCreatesOnlyAUserEntryWhenNoRegistrationExists()
+        [TestCase(Unrelated)]
+        [TestCase("[mcp_servers.unityMCP]\nstartup_timeout_sec = 120\n")]
+        public void OnlyExplicitSetupCreatesAUserEntryWhenNoTransportExists(string project)
         {
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
             EditorConfigurationCache.Instance.Refresh();
-            File.WriteAllText(_project, Unrelated);
+            File.WriteAllText(_project, project);
             File.WriteAllText(_user, Unrelated);
+            Assert.AreEqual(McpStatus.MissingConfig, _client.CheckStatus());
+            Assert.AreEqual(Unrelated, File.ReadAllText(_user));
+
             _client.Configure();
             string result = File.ReadAllText(_user);
             StringAssert.Contains("model = \"test\"", result);
             Assert.IsTrue(CodexConfigHelper.TryParseCodexServer(result, out _, out _, out var url));
             Assert.AreEqual(HttpEndpointUtility.GetMcpRpcUrl(), url);
-            Assert.AreEqual(Unrelated, File.ReadAllText(_project));
+            Assert.AreEqual(project, File.ReadAllText(_project));
         }
 
         private const string Generated = "[mcp_servers.unityMCP]\ncommand = \"uvx\"\nstartup_timeout_sec = 60\n" +
