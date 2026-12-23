@@ -280,6 +280,15 @@ namespace MCPForUnityTests.Editor.Clients
         }
 
         [Test]
+        public void StatusDoesNotActivateAnUnrecognizedCodexTable()
+        {
+            string ignored = Generated.Replace("mcp_servers", "mcpServers");
+            File.WriteAllText(_user, ignored);
+            Assert.AreEqual(McpStatus.MissingConfig, _client.CheckStatus());
+            Assert.AreEqual(ignored, File.ReadAllText(_user));
+        }
+
+        [Test]
         public void GeneratedUserStdioCanRefreshOnlyWhenRequested()
         {
             File.WriteAllText(_user, Generated);

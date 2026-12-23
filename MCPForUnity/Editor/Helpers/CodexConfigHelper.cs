@@ -123,7 +123,7 @@ namespace MCPForUnity.Editor.Helpers
             url = null;
 
             var root = TryParseToml(toml);
-            return root != null && TryGetRegistration(root, out var unity)
+            return TryGetTable(root, "mcp_servers", out var servers) && TryGetTable(servers, "unityMCP", out var unity)
                 && TryReadTransport(unity, null, out command, out args, out url);
         }
 
@@ -134,7 +134,7 @@ namespace MCPForUnity.Editor.Helpers
             string toml = File.ReadAllText(path);
             if (string.IsNullOrWhiteSpace(toml)) return null;
             var root = TryParseToml(toml) ?? throw new InvalidDataException($"Invalid Codex TOML in {path}.");
-            if (!root.TryGetNode("mcp_servers", out var servers) && !root.TryGetNode("mcpServers", out servers))
+            if (!root.TryGetNode("mcp_servers", out var servers))
                 return null;
             if (servers is not TomlTable table)
                 throw new InvalidDataException($"Invalid mcp_servers table in {path}.");
@@ -169,13 +169,6 @@ namespace MCPForUnity.Editor.Helpers
                 .Concat(new[] { "mcp-for-unity", "--transport", "stdio" });
             return args.SequenceEqual(expected) || args.SequenceEqual(new[] { "--offline" }.Concat(expected))
                 || args.SequenceEqual(new[] { "--no-cache", "--refresh" }.Concat(expected));
-        }
-
-        private static bool TryGetRegistration(TomlTable root, out TomlTable unity)
-        {
-            unity = null;
-            return (TryGetTable(root, "mcp_servers", out var servers) || TryGetTable(root, "mcpServers", out servers))
-                && TryGetTable(servers, "unityMCP", out unity);
         }
 
         internal static bool TryReadTransport(TomlTable project, TomlTable user,
