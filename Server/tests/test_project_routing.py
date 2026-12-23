@@ -171,9 +171,10 @@ async def test_single_editor_handoff_does_not_require_a_pin(local_hub: PluginReg
     assert not PluginHub._recent_disconnects_file().exists()
 
 
-def test_restart_state_is_validated_and_isolated_by_port(
+def test_restart_state_is_validated_and_isolated_by_listener(
     local_hub: PluginRegistry, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("UNITY_MCP_HTTP_HOST", "127.0.0.1")
     monkeypatch.setenv("UNITY_MCP_HTTP_PORT", "8080")
     path = PluginHub._recent_disconnects_file()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -184,6 +185,13 @@ def test_restart_state_is_validated_and_isolated_by_port(
     PluginHub._recent_disconnects = {"A@a": time.monotonic(), "B@b": time.monotonic() - 601}
     PluginHub._save_recent_disconnects()
     assert list(PluginHub._load_recent_disconnects()) == ["A@a"]
+    monkeypatch.setenv("UNITY_MCP_HTTP_HOST", "::1")
+    assert PluginHub._load_recent_disconnects() == {}
+    PluginHub._recent_disconnects = {"B@b": time.monotonic()}
+    PluginHub._save_recent_disconnects()
+    monkeypatch.setenv("UNITY_MCP_HTTP_HOST", "127.0.0.1")
+    PluginHub._recent_disconnects = PluginHub._load_recent_disconnects()
+    assert list(PluginHub._recent_disconnects) == ["A@a"]
     monkeypatch.setenv("UNITY_MCP_HTTP_PORT", "8081")
     assert PluginHub._load_recent_disconnects() == {}
     monkeypatch.setenv("UNITY_MCP_STATE_DIR", str(path / "not-a-directory"))

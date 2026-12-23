@@ -11,6 +11,7 @@ import uuid
 import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
+from urllib.parse import quote
 
 from starlette.endpoints import WebSocketEndpoint
 from starlette.websockets import WebSocket, WebSocketState
@@ -250,7 +251,10 @@ class PluginHub(WebSocketEndpoint):
     def _recent_disconnects_file() -> Path:
         directory = Path(os.environ.get("UNITY_MCP_STATE_DIR") or "~/.unity-mcp").expanduser()
         port = int(os.environ.get("UNITY_MCP_HTTP_PORT", "8080"))
-        return directory / f"recent-disconnects-{port}.json"
+        # Keep the default loopback filename. Other listeners can share the port.
+        host = os.environ.get("UNITY_MCP_HTTP_HOST", "127.0.0.1").lower()
+        prefix = "" if host == "127.0.0.1" else f"{quote(host, safe='')}-"
+        return directory / f"recent-disconnects-{prefix}{port}.json"
 
     @classmethod
     def _load_recent_disconnects(cls) -> dict[str, float]:

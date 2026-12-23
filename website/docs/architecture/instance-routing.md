@@ -95,10 +95,14 @@ Reconnecting the same project clears its record. The default grace period is 600
 `UNITY_MCP_DISCONNECT_GRACE_S` to a value from 0 to 3600 to tune it. Zero disables this protection.
 
 To survive server restarts, the local HTTP server saves project names, hashes and disconnect times
-in `~/.unity-mcp/recent-disconnects-PORT.json`. Set `UNITY_MCP_STATE_DIR` to change the directory.
+in `~/.unity-mcp/recent-disconnects-PORT.json` for the default `127.0.0.1` listener.
+For other bind addresses the filename includes the host before the port, so listeners sharing
+a port keep separate records. Set `UNITY_MCP_STATE_DIR` to change the directory.
 The timestamps use the same monotonic clock across server processes on the same host.
 Changing the system date during a server restart cannot shorten the grace period.
 The clock can reset on a machine reboot. Use an explicit target after rebooting.
+Keep local HTTP on loopback or a trusted network. Any connected Editor can pause automatic
+selection when it disconnects. An explicit `Name@hash` still works during that pause.
 Hosted HTTP skips this file and requires explicit selection.
 
 The local CLI routes `/api/command` and `/api/custom-tools` through the same selection rules for
