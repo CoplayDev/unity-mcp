@@ -197,13 +197,14 @@ namespace MCPForUnity.Editor.Clients
 
         internal bool HasManagedStdio() => ReadManagedStdio().Entry != null;
 
-        internal bool RefreshStdioIfNeeded()
+        internal bool RefreshStdioIfNeeded(bool forceRefresh = false)
         {
             var (entry, args, original) = ReadManagedStdio();
             if (entry == null) return false;
             // A beta upgrade can keep the same package range after uv's cache was cleared.
-            bool offlineExpired = args.Contains("--offline") && !AssetPathUtility.ShouldUseUvxOffline();
-            return CheckManagedStdio(entry, args, original, attemptAutoRewrite: true, offlineExpired: offlineExpired);
+            if (!forceRefresh && args.Contains("--offline"))
+                forceRefresh = !AssetPathUtility.ShouldUseUvxOffline();
+            return CheckManagedStdio(entry, args, original, attemptAutoRewrite: true, forceRefresh: forceRefresh);
         }
 
         private (JObject Entry, string[] Args, string Original) ReadManagedStdio()
@@ -303,9 +304,9 @@ namespace MCPForUnity.Editor.Clients
             return false;
         }
 
-        private bool SaveIfUnchanged(JObject entry, string original)
+        private bool SaveIfUnchanged(JObject root, string original)
         {
-            if (!McpConfigurationHelper.TryWriteJsonConfig(GetConfigPath(), original, (JObject)entry.Root))
+            if (!McpConfigurationHelper.TryWriteJsonConfig(GetConfigPath(), original, root))
             {
                 client.SetStatus(McpStatus.Error, "The configuration changed during refresh. Check the latest settings and try again.");
                 return false;
@@ -315,12 +316,12 @@ namespace MCPForUnity.Editor.Clients
         }
 
         // Only replace the launch in its original container. An upgrade must not change transport.
-        private bool CheckManagedStdio(JObject entry, string[] args, string original, bool attemptAutoRewrite, bool offlineExpired = false)
+        private bool CheckManagedStdio(JObject entry, string[] args, string original, bool attemptAutoRewrite, bool forceRefresh = false)
         {
             client.configuredTransport = ConfiguredTransport.Stdio;
             string current = McpConfigurationHelper.ExtractUvxUrl(args);
             string expected = GetExpectedPackageSourceForValidation();
-            if (!offlineExpired && McpConfigurationHelper.PathsEqual(current, expected))
+            if (!forceRefresh && McpConfigurationHelper.PathsEqual(current, expected))
             {
                 client.SetStatus(McpStatus.Configured);
                 return false;
@@ -336,7 +337,7 @@ namespace MCPForUnity.Editor.Clients
                     return false;
                 }
                 ConfigJsonBuilder.SetStdioLaunch(entry, uvx);
-                return SaveIfUnchanged(entry, original);
+                return SaveIfUnchanged((JObject)entry.Root, original);
             }
 
             string reason = "Server version doesn't match the plugin. Re-configure to update.";
@@ -388,8 +389,8 @@ namespace MCPForUnity.Editor.Clients
                     && client.SupportsHttpTransport && !EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false)
                     && !HasConfigComments(original))
                 {
-                    ConfigJsonBuilder.ApplyUnityServerToExistingConfig((JObject)entry.Root, null, client);
-                    if (SaveIfUnchanged(entry, original))
+                    var root = ConfigJsonBuilder.ApplyUnityServerToExistingConfig((JObject)entry.Root, null, client);
+                    if (SaveIfUnchanged(root, original))
                         client.configuredTransport = HttpEndpointUtility.GetCurrentServerTransport();
                 }
                 else

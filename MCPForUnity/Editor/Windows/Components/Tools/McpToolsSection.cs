@@ -491,16 +491,23 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
             }
         }
 
-        internal static bool CanReconfigureClient(IMcpClientConfigurator client)
+        internal static bool TryReconfigureClient(IMcpClientConfigurator client)
         {
             if (client.CheckStatus(attemptAutoRewrite: false) != McpStatus.Configured) return false;
-            if (client is not JsonFileMcpConfigurator json) return true;
-            if (json.HasConfigComments()) return false;
-            bool useHttp = json.Client.SupportsHttpTransport && EditorConfigurationCache.Instance.UseHttpTransport;
-            if (client.ConfiguredTransport != ConfiguredTransport.Stdio) return useHttp;
-            if (useHttp || !json.HasManagedStdio()) return false;
-            var paths = MCPServiceLocator.Paths;
-            return !paths.HasUvxPathOverride || (!string.IsNullOrEmpty(paths.GetUvxPath()) && !paths.HasUvxPathFallback);
+            if (client is JsonFileMcpConfigurator json)
+            {
+                bool useHttp = json.Client.SupportsHttpTransport && EditorConfigurationCache.Instance.UseHttpTransport;
+                // Validate uvx and write against the same snapshot, without changing transport.
+                if (client.ConfiguredTransport == ConfiguredTransport.Stdio)
+                    return !useHttp && json.RefreshStdioIfNeeded(forceRefresh: true);
+                if (!useHttp || json.HasConfigComments()) return false;
+            }
+
+            // Claude CLI toggles registration, so unregister before re-registering.
+            if (client is ClaudeCliMcpConfigurator)
+                MCPServiceLocator.Client.ConfigureClient(client);
+            MCPServiceLocator.Client.ConfigureClient(client);
+            return true;
         }
 
         private void OnReconfigureClientsClicked()
@@ -511,9 +518,6 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
                 ReregisterToolsAsync();
 
                 // Reconfigure all already-configured clients.
-                // For CLI-based clients Configure() is a toggle (unregister if
-                // configured, register if not), so we call it twice: first to
-                // unregister, then to re-register with the updated tool set.
                 var clients = MCPServiceLocator.Client.GetAllClients();
                 int success = 0;
                 int skipped = 0;
@@ -523,21 +527,10 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
                 {
                     try
                     {
-                        if (!CanReconfigureClient(client))
+                        if (!TryReconfigureClient(client))
                         {
                             skipped++;
                             continue;
-                        }
-
-                        if (client is ClaudeCliMcpConfigurator)
-                        {
-                            // Toggle off (unregister), then toggle on (register)
-                            MCPServiceLocator.Client.ConfigureClient(client);
-                            MCPServiceLocator.Client.ConfigureClient(client);
-                        }
-                        else
-                        {
-                            MCPServiceLocator.Client.ConfigureClient(client);
                         }
 
                         success++;

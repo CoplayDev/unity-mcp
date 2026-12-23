@@ -63,6 +63,22 @@ namespace MCPForUnityTests.Editor.Clients
         public void CheckStatus_DetectsHttp_WhenHttpUrlProperty()
             => AssertHttpDetected("httpUrl");
 
+        [Test]
+        public void HttpRefreshPreservesTheWholeConfig()
+        {
+            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+            EditorConfigurationCache.Instance.Refresh();
+            var config = WithConfig(new GeminiCliConfigurator(),
+                "{'theme':'dark','mcpServers':{'other':{'command':'keep'},'unityMCP':{'httpUrl':'http://old.invalid/mcp'}}}");
+
+            Assert.AreEqual(McpStatus.Configured, config.CheckStatus(true));
+
+            var root = JObject.Parse(File.ReadAllText(config.GetConfigPath()));
+            Assert.AreEqual("dark", (string)root["theme"]);
+            Assert.AreEqual("keep", (string)root.SelectToken("mcpServers.other.command"));
+            Assert.AreEqual(HttpEndpointUtility.GetMcpRpcUrl(), (string)root.SelectToken("mcpServers.unityMCP.httpUrl"));
+        }
+
         // Prerelease packages expect "mcpforunityserver>=0.0.0a0". On Windows, Mono's
         // Path.GetFullPath throws on '>', so a correct stdio config read as VersionMismatch
         // and the auto-rewrite path rewrote it every startup.
@@ -107,14 +123,15 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(McpStatus.Configured, status);
             Assert.AreEqual(ConfiguredTransport.Stdio, config.ConfiguredTransport);
             Assert.IsFalse(config.HasManagedStdio());
-            Assert.IsFalse(McpToolsSection.CanReconfigureClient(config));
+            Assert.IsFalse(McpToolsSection.TryReconfigureClient(config));
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
         }
 
         [Test]
         public void LegacyMigration_SkipsCustomLauncher_ButExplicitConfigureAllCanReplaceIt()
         {
             var config = DesktopWith("wrapper", customEnv: true);
-            Assert.IsFalse(McpToolsSection.CanReconfigureClient(config));
+            Assert.IsFalse(McpToolsSection.TryReconfigureClient(config));
             var before = File.ReadAllBytes(config.GetConfigPath());
             var result = ClientConfigurationService.ConfigureDetectedClients(new[] { config }, legacyMigration: true);
             CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
@@ -169,9 +186,9 @@ namespace MCPForUnityTests.Editor.Clients
             CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
 
             Assert.AreEqual(McpStatus.Configured, config.CheckStatus(true));
-            Assert.IsTrue(McpToolsSection.CanReconfigureClient(config));
             var args = JObject.Parse(File.ReadAllText(config.GetConfigPath())).SelectToken("mcpServers.unityMCP.args");
             Assert.AreEqual(AssetPathUtility.GetMcpServerPackageSource(), McpConfigurationHelper.ExtractUvxUrl(args.ToObject<string[]>()));
+            Assert.IsTrue(McpToolsSection.TryReconfigureClient(config));
         }
 
         [Test]
@@ -286,7 +303,7 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(AssetPathUtility.GetMcpServerPackageSource(),
                 McpConfigurationHelper.ExtractUvxUrl(entry["args"].ToObject<string[]>()));
             Assert.IsTrue(EditorConfigurationCache.Instance.UseHttpTransport);
-            Assert.IsFalse(McpToolsSection.CanReconfigureClient(config));
+            Assert.IsFalse(McpToolsSection.TryReconfigureClient(config));
 
             config.Configure();
             root = JObject.Parse(File.ReadAllText(config.GetConfigPath()));
@@ -338,7 +355,7 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.IsFalse(config.RefreshStdioIfNeeded());
             Assert.AreEqual(1, ClientConfigurationService.ConfigureDetectedClients(new[] { config }, true).SkippedCount);
             Assert.AreEqual(McpStatus.Configured, config.CheckStatus(true));
-            Assert.IsFalse(McpToolsSection.CanReconfigureClient(config));
+            Assert.IsFalse(McpToolsSection.TryReconfigureClient(config));
             Assert.AreEqual(json, File.ReadAllText(path));
         }
 
@@ -368,7 +385,7 @@ namespace MCPForUnityTests.Editor.Clients
                 Assert.AreEqual(McpStatus.VersionMismatch, config.CheckStatus(true));
                 Assert.IsFalse(config.RefreshStdioIfNeeded());
                 EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, OldPin);
-                Assert.IsFalse(McpToolsSection.CanReconfigureClient(config));
+                Assert.IsFalse(McpToolsSection.TryReconfigureClient(config));
                 CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
             }
             finally
