@@ -82,7 +82,14 @@ namespace MCPForUnity.Editor.Services
                     {
                         if (!json.RefreshStdioIfNeeded())
                         {
-                            summary.SkippedCount++;
+                            // Legacy preferences are removed even on failure. Report blocked upgrades by name.
+                            if (json.Status == McpStatus.VersionMismatch && json.HasManagedStdio())
+                            {
+                                summary.FailureCount++;
+                                summary.Messages.Add($"⚠ {json.DisplayName}: {json.Client.configStatus}");
+                            }
+                            else
+                                summary.SkippedCount++;
                             continue;
                         }
                     }

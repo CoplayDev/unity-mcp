@@ -126,7 +126,7 @@ Open **Window > MCP for Unity** and switch to the **Tools** tab. Each tool group
 - **Group checkbox** — a checkbox embedded directly in each group's foldout header (next to the group title) enables or disables all tools in that group at once without expanding or collapsing the foldout.
 - **Enable All / Disable All** — global buttons to toggle all tools.
 - **Rescan** — re-discovers tools from assemblies (useful after adding new `[McpForUnityTool]` classes).
-- **Reconfigure Clients** — re-registers tools with the server and reconfigures all detected MCP clients in one click, applying your changes without navigating back to the Clients tab.
+- **Reconfigure Clients** — re-registers tools with the HTTP server and refreshes eligible client registrations. Custom launchers, including local source overrides, are left alone.
 
 ### How Changes Propagate
 
@@ -162,7 +162,7 @@ The server exposes a built-in `manage_tools` tool (always visible, not group-gat
 After toggling tools on/off, MCP clients need to learn about the changes:
 
 - **HTTP mode**: Changes propagate automatically via `tools/list_changed`. Most clients pick this up immediately. If a client doesn't, click **Reconfigure Clients** on the Tools tab, or go to Clients tab and click Configure.
-- **Stdio mode**: The server process needs to be told about changes. Either ask the AI to call `manage_tools(action='sync')`, or restart the MCP session. Click **Reconfigure Clients** to re-register all clients with updated config.
+- **Stdio mode**: Ask the AI to call `manage_tools(action='sync')` or restart the MCP session to pick up tool changes. To replace a custom registration, use the [Clients tab](../guides/client-configurators.md).
 
 ## Running Tests
 

@@ -306,7 +306,7 @@ namespace MCPForUnity.Editor.Clients
 
         private void SaveIfUnchanged(JObject root, string original)
         {
-            // Let both migration callers retry a failed write, just like an I/O error.
+            // Report a failed write to migration callers just like an I/O error.
             if (!McpConfigurationHelper.TryWriteJsonConfig(GetConfigPath(), original, root))
                 throw new InvalidDataException("The configuration changed during refresh. Check the latest settings and try again.");
             client.SetStatus(McpStatus.Configured);
@@ -350,10 +350,7 @@ namespace MCPForUnity.Editor.Clients
             {
                 string uvx = MCPServiceLocator.Paths.GetUvxPath();
                 if (string.IsNullOrEmpty(uvx) || MCPServiceLocator.Paths.HasUvxPathFallback)
-                {
-                    client.SetStatus(McpStatus.VersionMismatch, "Cannot verify the selected uvx. Check its path before updating this client.");
-                    return false;
-                }
+                    throw new InvalidDataException("Cannot verify the selected uvx. Check its path before updating this client.");
                 ConfigJsonBuilder.SetStdioLaunch(entry, uvx);
                 SaveIfUnchanged((JObject)entry.Root, original);
                 return true;

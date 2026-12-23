@@ -423,6 +423,18 @@ namespace MCPForUnityTests.Editor.Clients
         }
 
         [Test]
+        public void LegacyMigrationReportsBlockedEmbeddedLaunch()
+        {
+            var config = DesktopWith("uv", new JArray("run", "--directory", "/old/UnityMCP/UnityMcpServer/src", "server.py"));
+            EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, true);
+            var before = File.ReadAllBytes(config.GetConfigPath());
+            var result = ClientConfigurationService.ConfigureDetectedClients(new[] { config }, legacyMigration: true);
+            Assert.AreEqual(1, result.FailureCount);
+            StringAssert.Contains(config.DisplayName, result.Messages[0]);
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
+        }
+
+        [Test]
         public void InvalidOverrideIsNotReplacedWithSystemUvx()
         {
             const string key = EditorPrefKeys.UvxPathOverride;
@@ -434,10 +446,10 @@ namespace MCPForUnityTests.Editor.Clients
                 EditorPrefs.SetString(key, wrapper);
                 var config = DesktopWith(wrapper, new JArray("--from", OldPin, "mcp-for-unity", "--transport", "stdio"));
                 var before = File.ReadAllBytes(config.GetConfigPath());
-                Assert.AreEqual(McpStatus.VersionMismatch, config.CheckStatus(true));
-                Assert.IsFalse(config.RefreshStdioIfNeeded());
+                Assert.AreEqual(McpStatus.Error, config.CheckStatus(true));
+                Assert.Throws<InvalidDataException>(() => config.RefreshStdioIfNeeded());
                 EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, OldPin);
-                Assert.IsFalse(McpToolsSection.TryReconfigureClient(config));
+                Assert.Throws<InvalidDataException>(() => McpToolsSection.TryReconfigureClient(config));
                 CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
             }
             finally
