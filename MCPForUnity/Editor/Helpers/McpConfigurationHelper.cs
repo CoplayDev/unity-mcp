@@ -197,8 +197,8 @@ namespace MCPForUnity.Editor.Helpers
         internal static bool IsGeneratedStdioArgs(string[] args, string source, bool allowLegacyGit = false)
         {
             if (string.IsNullOrEmpty(source)) return false;
-            bool fromPyPi = source.StartsWith("mcpforunityserver==", StringComparison.Ordinal)
-                || source == "mcpforunityserver>=0.0.0a0" || source == "mcpforunityserver";
+            bool fromPyPi = source == "mcpforunityserver>=0.0.0a0" || source == "mcpforunityserver"
+                || System.Text.RegularExpressions.Regex.IsMatch(source, @"\Amcpforunityserver==[0-9]+\.[0-9]+\.[0-9]+(?:b[0-9]+)?\z");
             // The JSON writer used the official repo before switching to PyPI.
             const string legacyGit = @"^git\+https://github\.com/CoplayDev/unity-mcp(@v\d+\.\d+\.\d+(-[\w.-]+)?)?#subdirectory=Server$";
             if (!fromPyPi && !(allowLegacyGit && System.Text.RegularExpressions.Regex.IsMatch(source, legacyGit)))

@@ -127,9 +127,10 @@ namespace MCPForUnityTests.Editor.Clients
         private const string OldGit = "git+https://github.com/CoplayDev/unity-mcp@v8.4.0#subdirectory=Server";
         private const string OldPin = "mcpforunityserver==0.0.1";
 
+        [TestCase("uvx", "mcpforunityserver==", false)]
+        [TestCase("uvx", "mcpforunityserver==9.*", false)]
         [TestCase("uvx", OldPin, true)]
         [TestCase("wrapper", OldPin, false)]
-        [TestCase("/my/wrapper/uvx", OldPin, false)]
         [TestCase("uvx", "git+https://example.org/fork#subdirectory=Server", false)]
         public void CustomLaunchesArePreservedEvenWithPackageFlags(string command, string source, bool customEnv)
         {
@@ -140,7 +141,21 @@ namespace MCPForUnityTests.Editor.Clients
             CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
         }
 
+        [TestCase(true, McpStatus.Configured)]
+        [TestCase(false, McpStatus.Error)]
+        public void AlternateUvxPathIsNeverRewritten(bool exists, McpStatus expected)
+        {
+            string path = Path.Combine(_tempDir, "uvx");
+            if (exists) File.WriteAllText(path, "wrapper");
+            var config = DesktopWith(path, new JArray("--from", OldPin, "mcp-for-unity", "--transport", "stdio"));
+            var before = File.ReadAllBytes(config.GetConfigPath());
+            Assert.IsFalse(config.HasManagedStdio());
+            Assert.AreEqual(expected, config.CheckStatus(true));
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
+        }
+
         [TestCase(OldPin)]
+        [TestCase("mcpforunityserver==9.4.0b20250203")]
         [TestCase(OldGit)]
         public void GeneratedStdio_UpdatesOnlyWhenRequested(string source)
         {
@@ -158,9 +173,9 @@ namespace MCPForUnityTests.Editor.Clients
         [Test]
         public void LegacyLaunchersAreStillRecognized()
         {
-            Assert.IsTrue(DesktopWith("uv", new JArray("run", "--directory", "/old/UnityMcpServer/src", "server.py")).HasManagedStdio());
+            Assert.IsTrue(DesktopWith("uv", new JArray("run", "--directory", "/old/UnityMCP/UnityMcpServer/src", "server.py")).HasManagedStdio());
             var shim = new JArray("/c", "uvx.exe", "--from", OldGit, "mcp-for-unity", "--transport", "stdio");
-            Assert.IsTrue(DesktopWith(@"C:\Windows\System32\cmd.exe", shim).HasManagedStdio());
+            Assert.IsTrue(DesktopWith("cmd.exe", shim).HasManagedStdio());
         }
 
         [Test]
@@ -173,6 +188,23 @@ namespace MCPForUnityTests.Editor.Clients
             CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
         }
 
+        [TestCase(@"C:\tools\wrapper\cmd.exe", "['/c','uvx.exe','--from','mcpforunityserver==1.0.0','mcp-for-unity','--transport','stdio']")]
+        [TestCase("/opt/wrappers/uv", "['run','--directory','/checkout/UnityMCP/UnityMcpServer/src','server.py']")]
+        [TestCase("uv", "['run','--directory','/checkout/UnityMcpServer/src','server.py']")]
+        [TestCase("wrapper", "['2026-01-01T00:00:00Z']")]
+        public void CustomLegacyCommandsAndDateArgumentsArePreserved(string command, string args)
+        {
+            string json = "{'mcpServers':{'unityMCP':{'command':" + Newtonsoft.Json.JsonConvert.ToString(command)
+                + ",'args':" + args + "}}}";
+            var config = WithConfig(new ClaudeDesktopConfigurator(), json);
+            Assert.IsFalse(config.HasManagedStdio());
+            Assert.AreEqual(McpStatus.Configured, config.CheckStatus(true));
+            Assert.AreEqual(json, File.ReadAllText(config.GetConfigPath()));
+        }
+
+        [TestCase("{}")]
+        [TestCase("{'command':'uvx','url':null,'serverUrl':'http://localhost:8080/mcp'}")]
+        [TestCase("{'command':'uvx','url':'','httpUrl':'http://localhost:8080/mcp'}")]
         [TestCase("{'args':['serve']}")]
         [TestCase("{'command':'wrapper','args':[123]}")]
         [TestCase("{'command':'wrapper','args':'serve'}")]
@@ -193,6 +225,16 @@ namespace MCPForUnityTests.Editor.Clients
         public void CheckStatus_PreservesManualCommandInAlternateLayouts(bool vsCode, string json)
         {
             var config = WithConfig(vsCode ? new VSCodeConfigurator() : new KiloCodeConfigurator(), json);
+            Assert.AreEqual(McpStatus.Configured, config.CheckStatus(true));
+            Assert.AreEqual(ConfiguredTransport.Stdio, config.ConfiguredTransport);
+            Assert.AreEqual(json, File.ReadAllText(config.GetConfigPath()));
+        }
+
+        [Test]
+        public void CopilotCli_AcceptsLocalStdio()
+        {
+            const string json = "{'mcpServers':{'unityMCP':{'type':'local','command':'mcp-for-unity'}}}";
+            var config = WithConfig(new CopilotCliConfigurator(), json);
             Assert.AreEqual(McpStatus.Configured, config.CheckStatus(true));
             Assert.AreEqual(ConfiguredTransport.Stdio, config.ConfiguredTransport);
             Assert.AreEqual(json, File.ReadAllText(config.GetConfigPath()));

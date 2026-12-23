@@ -161,7 +161,8 @@ namespace MCPForUnity.Editor.Clients
 
         private (JObject Entry, string[] Args, string Url) ReadRegistration(string path)
         {
-            var root = JsonConvert.DeserializeObject<JObject>(File.ReadAllText(path));
+            var root = JsonConvert.DeserializeObject<JObject>(File.ReadAllText(path),
+                new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
             if (root == null) return default;
             string container = string.IsNullOrEmpty(client.ServerContainerKey) ? "mcpServers" : client.ServerContainerKey;
             var entry = (client.IsVsCodeLayout
@@ -174,12 +175,20 @@ namespace MCPForUnity.Editor.Clients
             if (entry["args"] != null && (values == null || values.Any(v => v.Type != JTokenType.String)))
                 throw new InvalidDataException("unityMCP args must be an array of strings.");
 
-            string url = (string)(entry["url"] ?? entry["serverUrl"] ?? entry["httpUrl"]);
+            string url = null;
+            foreach (var value in new[] { entry["url"], entry["serverUrl"], entry["httpUrl"] })
+            {
+                if (value == null || value.Type == JTokenType.Null) continue;
+                if (url != null || value.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)value))
+                    throw new InvalidDataException("Invalid or conflicting unityMCP endpoints.");
+                url = (string)value;
+            }
             var command = entry["command"];
             string type = (string)entry["type"];
-            bool isStdio = type == "stdio" || (type != null && type == client.StdioTypeValue);
-            if (command == null && (values?.Count > 0 || isStdio))
-                throw new InvalidDataException("Missing unityMCP command.");
+            bool isStdio = type == "stdio" || (type != null && type == client.StdioTypeValue)
+                || (type == "local" && this is CopilotCliConfigurator);
+            if (command == null && (url == null || values?.Count > 0 || isStdio))
+                throw new InvalidDataException("Missing unityMCP command or endpoint.");
             if (command != null && (command.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)command)
                 || !string.IsNullOrEmpty(url) || (type != null && !isStdio)))
                 throw new InvalidDataException("Invalid unityMCP command or conflicting transports.");
@@ -202,6 +211,14 @@ namespace MCPForUnity.Editor.Clients
             }
         }
 
+        private static bool IsWindowsCommandProcessor(string command)
+        {
+            if (command.Equals("cmd.exe", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return false;
+            return command.Equals(Environment.GetEnvironmentVariable("ComSpec"), StringComparison.OrdinalIgnoreCase)
+                || command.Equals(Path.Combine(Environment.SystemDirectory, "cmd.exe"), StringComparison.OrdinalIgnoreCase);
+        }
+
         private bool IsManagedStdio(JObject entry, string[] args)
         {
             if (entry?["command"] == null || args == null || entry["cwd"] != null
@@ -210,8 +227,8 @@ namespace MCPForUnity.Editor.Clients
 
             string command = (string)entry["command"];
             // Older Windows Claude Desktop configurations used cmd.exe /c uvx.
-            if (this is ClaudeDesktopConfigurator && Path.GetFileName(command.Replace('\\', '/')) == "cmd.exe"
-                && args.Length > 2 && args[0] == "/c")
+            if (this is ClaudeDesktopConfigurator && args.Length > 2 && args[0] == "/c"
+                && IsWindowsCommandProcessor(command))
             {
                 command = args[1];
                 args = args.Skip(2).ToArray();
@@ -220,18 +237,32 @@ namespace MCPForUnity.Editor.Clients
             string file = Path.GetFileName(command.Replace('\\', '/'));
             if (file is not ("uvx" or "uvx.exe" or "uv" or "uv.exe")) return false;
 
-            // v7 launched the embedded server directly. Other server.py scripts are user-owned.
-            if ((file is "uv" or "uv.exe") && args.Length == 4 && args[0] == "run"
-                && args[1] == "--directory" && args[3] == "server.py")
+            // v7 installed the embedded server under the user's UnityMCP data directory.
+            bool embedded = (file is "uv" or "uv.exe") && args.Length == 4 && args[0] == "run"
+                && args[1] == "--directory" && args[3] == "server.py";
+            if (embedded)
             {
                 string directory = args[2].Replace('\\', '/');
-                return directory.EndsWith("/UnityMcpServer/src", StringComparison.OrdinalIgnoreCase)
-                    || directory.EndsWith("/UnityMcpServer~/src", StringComparison.OrdinalIgnoreCase);
+                if (!directory.EndsWith("/UnityMCP/UnityMcpServer/src", StringComparison.OrdinalIgnoreCase))
+                    return false;
             }
+            else if (!McpConfigurationHelper.IsGeneratedStdioArgs(args,
+                McpConfigurationHelper.ExtractUvxUrl(args), allowLegacyGit: true))
+                return false;
 
-            if (command != file && command != MCPServiceLocator.Paths.GetUvxPath()) return false;
-            string source = McpConfigurationHelper.ExtractUvxUrl(args);
-            return McpConfigurationHelper.IsGeneratedStdioArgs(args, source, allowLegacyGit: true);
+            if (command == file) return true;
+            // Validating an override executes it. Status checks only need the configured path.
+            string uvx = EditorPrefs.GetString(EditorPrefKeys.UvxPathOverride, "");
+            if (string.IsNullOrEmpty(uvx)) uvx = MCPServiceLocator.Paths.GetUvxPath();
+            string expected = embedded && !string.IsNullOrEmpty(Path.GetDirectoryName(uvx))
+                ? Path.Combine(Path.GetDirectoryName(uvx), file) : uvx;
+            if (command == expected) return true;
+            if (embedded) return false;
+
+            // Preserve alternate launchers, but flag an obsolete absolute path for manual repair.
+            if (Path.IsPathRooted(command) && !File.Exists(command))
+                throw new InvalidDataException("The configured uv/uvx executable is missing. Check its path or reconfigure this client.");
+            return false;
         }
 
         public override McpStatus CheckStatus(bool attemptAutoRewrite = true)
