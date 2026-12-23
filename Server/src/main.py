@@ -304,6 +304,8 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
             "plugin_registry": _plugin_registry,
         }
     finally:
+        from services.state.external_changes_scanner import external_changes_scanner
+        external_changes_scanner.close_all()
         if _unity_connection_pool:
             _unity_connection_pool.disconnect_all()
         logger.info("MCP for Unity Server shut down")

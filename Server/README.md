@@ -251,6 +251,14 @@ Resources are accessed by their URI (not their name). Always use `ListMcpResourc
 - `mcpforunity://scene/gameobject/{instance_id}` - GameObject details by ID
 - `mcpforunity://prefab/{encoded_path}` - Prefab info by asset path
 
+On a local server, the first editor state request starts a background file watcher
+for `Assets`, `ProjectSettings`, `Packages` and local `file:` package dependencies.
+Later reads return the latest observed changes without walking the project.
+File notifications are asynchronous. If you need an immediate import after writing
+files, call `refresh_unity` explicitly. On filesystems without native notifications,
+set `WATCHFILES_FORCE_POLLING=true` in the server environment. Polling can
+miss edits to a file whose modification time stays within the same second.
+
 **Important:** Resource names use underscores (e.g., `editor_state`) but URIs use slashes/hyphens (e.g., `mcpforunity://editor/state`). Always use the URI from `ListMcpResources()` when reading resources.
 
 **All resource descriptions now include their URI** for easy reference. List available resources to see the complete catalog with URIs.

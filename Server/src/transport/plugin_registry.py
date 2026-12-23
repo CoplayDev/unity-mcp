@@ -123,6 +123,9 @@ class PluginRegistry:
                     mapped = self._hash_to_session.get(session.project_hash)
                     if mapped == session_id:
                         del self._hash_to_session[session.project_hash]
+                        # Keep observing edits across a brief domain reload.
+                        asyncio.get_running_loop().call_later(
+                            60, self._release_watcher, session.project_name, session.project_hash)
 
                 # Clean up user-scoped mappings
                 if session.user_id:
@@ -131,6 +134,11 @@ class PluginRegistry:
                         mapped = self._user_hash_to_session.get(composite_key)
                         if mapped == session_id:
                             del self._user_hash_to_session[composite_key]
+
+    def _release_watcher(self, project_name: str, project_hash: str) -> None:
+        if project_hash not in self._hash_to_session:
+            from services.state.external_changes_scanner import external_changes_scanner
+            external_changes_scanner.close(f"{project_name}@{project_hash}")
 
     async def register_tools_for_session(self, session_id: str, tools: list[ToolDefinitionModel]) -> None:
         """Register tools for a specific session."""

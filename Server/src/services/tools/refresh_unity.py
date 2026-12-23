@@ -191,6 +191,14 @@ async def refresh_unity(
         "wait_for_ready": bool(wait_for_ready),
     }
 
+    # Readiness polling can take seconds. Only acknowledge edits seen before dispatch.
+    inst = unity_instance
+    if not inst:
+        try:
+            inst = await editor_state.infer_single_instance_id(ctx)
+        except Exception:
+            logger.debug("Cannot infer instance for external change tracking", exc_info=True)
+    revision = external_changes_scanner.revision(inst) if inst else None
     recovered_from_disconnect = False
     # Don't retry on reload - refresh_unity triggers compilation/reload,
     # so retrying would cause multiple reloads (issue #577)
@@ -255,13 +263,8 @@ async def refresh_unity(
                 data={"timeout": True, "wait_seconds": 60.0},
             )
 
-    # After readiness is restored, clear any external-dirty flag for this instance so future tools can proceed cleanly.
-    try:
-        inst = unity_instance or await editor_state.infer_single_instance_id(ctx)
-        if inst:
-            external_changes_scanner.clear_dirty(inst)
-    except Exception:
-        pass
+    if inst and revision is not None:
+        external_changes_scanner.clear_dirty(inst, revision)
 
     if recovered_from_disconnect:
         return MCPResponse(

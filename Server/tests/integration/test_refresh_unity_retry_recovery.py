@@ -8,6 +8,27 @@ from .test_helpers import DummyContext
 
 
 @pytest.mark.asyncio
+async def test_refresh_preserves_edits_during_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    import services.tools.refresh_unity as refresh_mod
+
+    ctx = DummyContext()
+    inst = "Example@1234"
+    await ctx.set_state("unity_instance", inst)
+    state = ExternalChangesState()
+    state.mark_dirty()
+    monkeypatch.setitem(external_changes_scanner._states, inst, state)
+
+    async def send(*args, **kwargs) -> dict[str, bool]:
+        state.mark_dirty()
+        return {"success": True}
+
+    monkeypatch.setattr(refresh_mod.unity_transport, "send_with_unity_instance", send)
+    await refresh_mod.refresh_unity(ctx, wait_for_ready=False)
+    assert state.dirty
+    assert state.last_cleared_unix_ms is None
+
+
+@pytest.mark.asyncio
 async def test_refresh_unity_recovers_from_retry_disconnect(monkeypatch):
     """
     Option A: if Unity disconnects and the transport returns hint=retry, refresh_unity(wait_for_ready=true)
