@@ -202,7 +202,7 @@ namespace MCPForUnity.Editor.Clients
             var (entry, args, original) = ReadManagedStdio();
             if (entry == null) return false;
             // A beta upgrade can keep the same package range after uv's cache was cleared.
-            if (!forceRefresh && args.Contains("--offline"))
+            if (!forceRefresh && args.Contains("--offline") && CanRefresh(original))
                 forceRefresh = !AssetPathUtility.ShouldUseUvxOffline();
             return CheckManagedStdio(entry, args, original, attemptAutoRewrite: true, forceRefresh: forceRefresh);
         }
@@ -294,14 +294,16 @@ namespace MCPForUnity.Editor.Clients
             return false;
         }
 
-        // A JObject round-trip discards JSONC comments, including comments outside our entry.
-        private static bool HasConfigComments(string json)
+        private static bool CanRefresh(string json)
         {
+            if (EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false)) return false;
+
+            // A JObject round-trip discards JSONC comments, including comments outside our entry.
             using var stream = new StringReader(json);
             using var reader = new JsonTextReader(stream);
             while (reader.Read())
-                if (reader.TokenType == JsonToken.Comment) return true;
-            return false;
+                if (reader.TokenType == JsonToken.Comment) return false;
+            return true;
         }
 
         private void SaveIfUnchanged(JObject root, string original)
@@ -323,7 +325,7 @@ namespace MCPForUnity.Editor.Clients
         private bool TryRefreshHttp(JObject entry, string original)
         {
             if (!client.SupportsHttpTransport || !EditorConfigurationCache.Instance.UseHttpTransport
-                || EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false) || HasConfigComments(original))
+                || !CanRefresh(original))
                 return false;
 
             // Never discard custom headers or forward them to a different endpoint.
@@ -344,9 +346,7 @@ namespace MCPForUnity.Editor.Clients
             string current = McpConfigurationHelper.ExtractUvxUrl(args);
             string expected = GetExpectedPackageSourceForValidation();
             bool matches = McpConfigurationHelper.PathsEqual(current, expected);
-            if (attemptAutoRewrite && (forceRefresh || !matches)
-                && !EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false)
-                && !HasConfigComments(original))
+            if (attemptAutoRewrite && (forceRefresh || !matches) && CanRefresh(original))
             {
                 string uvx = MCPServiceLocator.Paths.GetUvxPath();
                 if (string.IsNullOrEmpty(uvx) || MCPServiceLocator.Paths.HasUvxPathFallback)
