@@ -254,10 +254,18 @@ Resources are accessed by their URI (not their name). Always use `ListMcpResourc
 On a local server, the first editor state request starts a background file watcher
 for `Assets`, `ProjectSettings`, `Packages` and local `file:` package dependencies.
 Once the watcher starts, a one-time background scan checks for edits made
-during registration. While setting up or replacing watches, the server reports
-`assets.external_changes_dirty` as `null` (unknown). State reads never wait for
-the scan. The worker periodically checks just the root directories so that
-missing packages and recreated roots can be watched when they appear.
+during registration, including overwrites that restore the modification time.
+During setup, `assets.external_changes_dirty` is `null` (unknown) until the
+worker has a result. Pending edits stay visible as `true` during recovery.
+A refresh can clear them only after the watcher is ready again.
+State reads never wait for the scan. The worker periodically checks just the
+root directories so missing packages and recreated roots can be watched when
+they appear.
+
+At startup, a directory timestamp may be the only evidence of a deleted asset.
+Creating or removing an ignored file during this window can therefore cause one
+extra refresh. Once registered, the watcher filters out Unity sync markers and MCP logs.
+
 File notifications are asynchronous. If you need an immediate import after writing
 files, call `refresh_unity` explicitly. On filesystems without native notifications,
 set `WATCHFILES_FORCE_POLLING=true` in the server environment. Polling can

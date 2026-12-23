@@ -6,7 +6,10 @@ import os
 import stat
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from watchfiles import Change, watch
@@ -108,6 +111,47 @@ def _relevant(change: Change, path: Path, roots: list[Path], log_dir: Path) -> b
     return False
 
 
+def _startup_entries(directory: Path, since_ns: int) -> Iterator[tuple[str, bool, bool]]:
+    """Yield name, directory flag and whether a file changed during registration."""
+    if os.name != "nt":
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                changed = max(info.st_mtime_ns, info.st_ctime_ns) >= since_ns
+                yield entry.name, stat.S_ISDIR(info.st_mode), changed
+        return
+
+    # Windows st_ctime records creation. Read ChangeTime in directory batches
+    # so restoring LastWriteTime cannot hide a write, without opening each file.
+    import ntsecuritycon
+    import pywintypes
+    import win32file
+    import win32timezone
+
+    # Match pywin32's millisecond precision and UTC object to avoid a time
+    # zone conversion for every comparison.
+    since = datetime.fromtimestamp((since_ns // 1_000_000) / 1000, win32timezone.TimeZoneInfo.utc())
+    share = win32file.FILE_SHARE_READ | win32file.FILE_SHARE_WRITE | win32file.FILE_SHARE_DELETE
+    try:
+        handle = win32file.CreateFile(
+            str(directory), ntsecuritycon.FILE_LIST_DIRECTORY, share, None,
+            win32file.OPEN_EXISTING, win32file.FILE_FLAG_BACKUP_SEMANTICS, None,
+        )
+        try:
+            while batch := win32file.GetFileInformationByHandleEx(handle, win32file.FileIdBothDirectoryInfo):
+                for item in batch:
+                    attrs = item["FileAttributes"]
+                    is_dir = bool(attrs & stat.FILE_ATTRIBUTE_DIRECTORY)
+                    if is_dir and attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        continue  # Do not follow junctions into cyclic trees.
+                    changed = item["LastWriteTime"] >= since or item["ChangeTime"] >= since
+                    yield item["FileName"], is_dir, changed
+        finally:
+            handle.Close()
+    except pywintypes.error as exc:
+        raise OSError(str(exc)) from exc
+
+
 def _changed_during_startup(
     roots: list[Path], log_dir: Path, since_ns: int, stop: threading.Event,
 ) -> bool:
@@ -116,25 +160,22 @@ def _changed_during_startup(
     while pending and not stop.is_set():
         directory = pending.pop()
         try:
+            # A changed directory can be the only evidence of a deletion.
+            # This can also count a temporary marker removed during setup.
             if directory.stat().st_mtime_ns >= since_ns:
                 return True
-            with os.scandir(directory) as entries:
-                for entry in entries:
+            with closing(_startup_entries(directory, since_ns)) as entries:
+                for name, is_dir, changed in entries:
                     if stop.is_set():
                         return False
-                    if entry.name.startswith(".") or entry.name.lower() in _IGNORED_DIRS:
+                    if name.startswith(".") or name.lower() in _IGNORED_DIRS:
                         continue
-                    info = entry.stat(follow_symlinks=False)
-                    if stat.S_ISDIR(info.st_mode):
-                        # Avoid following junctions into unrelated or cyclic trees.
-                        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                            continue
-                        child = Path(entry.path)
+                    if is_dir:
+                        child = directory / name
                         if child != log_dir:
                             pending.append(child)
-                    elif info.st_mtime_ns >= since_ns:
-                        if _relevant(Change.added, Path(entry.path), roots, log_dir):
-                            return True
+                    elif changed and _relevant(Change.added, directory / name, roots, log_dir):
+                        return True
         except OSError:
             return True  # Cannot rule out an edit while the watch was starting.
     return False
@@ -248,7 +289,7 @@ class ExternalChangesScanner:
         state = self._get_state(instance_id)
         with state.lock:
             return {
-                "external_changes_dirty": None if state.registering else state.dirty,
+                "external_changes_dirty": None if state.registering and not state.dirty else state.dirty,
                 "external_changes_last_seen_unix_ms": state.external_changes_last_seen_unix_ms,
                 "dirty_since_unix_ms": state.dirty_since_unix_ms,
                 "last_cleared_unix_ms": state.last_cleared_unix_ms,

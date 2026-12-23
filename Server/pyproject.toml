@@ -38,6 +38,7 @@ dependencies = [
  "uvicorn>=0.35.0",
  "click>=8.1.0",
  "watchfiles>=1.1.1",
+ "pywin32>=310; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

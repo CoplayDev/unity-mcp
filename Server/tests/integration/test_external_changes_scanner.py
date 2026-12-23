@@ -36,7 +36,7 @@ def _wait_for_dirty(monitor: ExternalChangesScanner, expected: bool) -> None:
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         snapshot = monitor.update_and_get("test")
-        if snapshot["external_changes_dirty"] is expected:
+        if snapshot["external_changes_dirty"] is expected and monitor.revision("test") is not None:
             if expected:
                 assert isinstance(snapshot["dirty_since_unix_ms"], int)
                 assert isinstance(snapshot["external_changes_last_seen_unix_ms"], int)
@@ -51,6 +51,8 @@ def _start_clean(monitor: ExternalChangesScanner, project: Path) -> None:
     earlier = time.time() - 10
     for path in project.parent.rglob("*"):
         os.utime(path, (earlier, earlier))
+    # utime itself updates the change timestamp, which cannot be backdated.
+    time.sleep(0.03)
     monitor.set_project_root("test", str(project))
     _wait_for_dirty(monitor, False)
 
@@ -161,6 +163,40 @@ def test_watch_failures_invalidate_each_refresh(
     assert state.revision is not revisions[1]
     assert state.dirty
     assert monitor.revision("test") is None
+
+
+def test_recovering_watcher_exposes_pending_edit_without_acknowledging_it(
+    monitor: ExternalChangesScanner,
+) -> None:
+    state = monitor._get_state("test")
+    state.mark_dirty()
+    before_failure = monitor.revision("test")
+    state.mark_dirty(restarting=True)
+    monitor.clear_dirty("test", before_failure)
+    assert monitor.update_and_get("test")["external_changes_dirty"] is True
+    assert monitor.revision("test") is None
+    assert state.last_cleared_unix_ms is None
+
+
+def test_startup_detects_overwrite_with_preserved_mtime(project: Path) -> None:
+    assets = project / "Assets"
+    log = assets / "UnityMCP" / "Log"
+    # Exercise multiple batches of Windows directory entries.
+    for i in range(64):
+        (assets / f"Example{i}.cs").touch()
+    target = assets / "Z.cs"
+    target.write_text("// v1")
+    old = target.stat()
+    stop = threading.Event()
+    # Separate the initial files and the overwrite by filesystem clock ticks.
+    time.sleep(0.03)
+    started = time.time_ns()
+    assert not scanner._changed_during_startup([assets], log, started, stop)
+    time.sleep(0.03)
+    target.write_text("// v2")
+    os.utime(target, ns=(old.st_atime_ns, old.st_mtime_ns))
+    assert target.stat().st_mtime_ns == old.st_mtime_ns
+    assert scanner._changed_during_startup([assets], log, started, stop)
 
 
 def test_filters_editor_writes_and_hidden_paths(project: Path) -> None:
