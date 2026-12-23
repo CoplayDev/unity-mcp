@@ -128,6 +128,11 @@ namespace MCPForUnity.Editor.Helpers
             }
             catch { }
 
+            // The TOML writer reads the saved preference. A CI session can force
+            // stdio without changing that preference, so do not write in that case.
+            if (EditorConfigurationCache.Instance.UseHttpTransport != EditorPrefs.GetBool(EditorPrefKeys.UseHttpTransport, true))
+                return "The session transport differs from the saved Unity transport preference.";
+
             string existingToml = string.Empty;
             if (File.Exists(configPath))
             {
@@ -137,16 +142,8 @@ namespace MCPForUnity.Editor.Helpers
                 }
                 catch (Exception e)
                 {
-                    McpLog.Warn($"UnityMCP: Failed to read Codex config '{configPath}': {e.Message}");
-                    existingToml = string.Empty;
+                    return $"Failed to read Codex config '{configPath}': {e.Message}";
                 }
-            }
-
-            string existingCommand = null;
-            string[] existingArgs = null;
-            if (!string.IsNullOrWhiteSpace(existingToml))
-            {
-                CodexConfigHelper.TryParseCodexServer(existingToml, out existingCommand, out existingArgs);
             }
 
             string uvxPath = MCPServiceLocator.Paths.GetUvxPath();

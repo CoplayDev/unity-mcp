@@ -347,18 +347,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
             try
             {
-                // Per-client toggle: Configure→register, Unregister→remove. The Configure path
-                // on JsonFile / Codex configurators is always idempotent-write so the bulk
-                // "Configure All" can call it unconditionally; the toggle lives here in the UI
-                // handler so the manual button still does what its label says.
-                if (client.Status == McpStatus.Configured)
-                {
-                    client.Unregister();
-                }
-                else
-                {
-                    MCPServiceLocator.Client.ConfigureClient(client);
-                }
+                ApplyManualConfiguration(client);
                 lastStatusChecks.Remove(client);
                 RefreshClientStatus(client, forceImmediate: true);
                 UpdateManualConfiguration();
@@ -370,6 +359,17 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 McpLog.Error($"Configuration failed: {ex.Message}");
                 EditorUtility.DisplayDialog("Configuration Failed", ex.Message, "OK");
             }
+        }
+
+        internal static void ApplyManualConfiguration(IMcpClientConfigurator client)
+        {
+            // Codex has a Configure button but no Unregister action. Keep a custom
+            // launch intact unless the user explicitly switches transports.
+            if (client.Status == McpStatus.Configured && client is not CodexMcpConfigurator)
+                client.Unregister();
+            else if (client.Status != McpStatus.Configured ||
+                     client.ConfiguredTransport != HttpEndpointUtility.GetCurrentServerTransport())
+                MCPServiceLocator.Client.ConfigureClient(client);
         }
 
         private void ConfigureClaudeCliAsync(IMcpClientConfigurator client)
@@ -778,10 +778,10 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             // Notify listeners about the client's configured transport
             OnClientTransportDetected?.Invoke(client.DisplayName, client.ConfiguredTransport);
 
-            // Notify listeners about version mismatch if applicable
-            if (client.Status == McpStatus.VersionMismatch && client is McpClientConfiguratorBase baseConfigurator)
+            // A Codex transport conflict needs manual repair before configuration.
+            if ((client.Status == McpStatus.VersionMismatch || (client is CodexMcpConfigurator && client.Status == McpStatus.Error))
+                && client is McpClientConfiguratorBase baseConfigurator)
             {
-                // Get the mismatch reason from the configStatus field
                 string mismatchReason = baseConfigurator.Client.configStatus;
                 OnClientConfigMismatch?.Invoke(client.DisplayName, mismatchReason);
             }

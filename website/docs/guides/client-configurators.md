@@ -135,15 +135,23 @@ Some clients cannot be handled by the generic JSON configurator alone.
 
 ### Codex (TOML-based)
 
-- Uses **`CodexMcpConfigurator`**.
-- Reads and writes a **TOML** config (usually `~/.codex/config.toml`).
-- Uses `CodexConfigHelper` to:
-  - Parse the existing TOML.
-  - Check for a matching Unity MCP server configuration.
-  - Write/patch the Codex server block.
-- The `CodexConfigurator` class:
-  - Only needs to supply a `McpClient` with TOML config paths.
-  - Inherits the Codex-specific status and configure behavior from `CodexMcpConfigurator`.
+`CodexMcpConfigurator` checks `[mcp_servers.unityMCP]` in the project’s `.codex/config.toml`
+first, then in `~/.codex/config.toml`. The project path is relative to the Unity project root.
+Settings for unrelated servers in the project file still allow user-level registration.
+
+Unity leaves the project file untouched. A status check never creates a registration.
+It can refresh a generated user-level `uvx` launch when the session and saved preferences
+both select stdio. If you still use the v7 `uv run --directory … server.py` launcher,
+replace that user entry manually. The migration reports it without rewriting the file.
+
+Use **Configure** to create a user registration or switch it between stdio and HTTP.
+Both actions work when the project has no `unityMCP` table or overrides only
+`startup_timeout_sec`, `tool_timeout_sec` or `enabled`. Switching transports replaces
+the previous user launch settings and preserves the project overrides.
+
+Other project settings can depend on a specific transport. For example, `cwd` requires
+stdio and `http_headers` requires HTTP. If the project controls the transport or the two
+files conflict, Unity reports the problem. Edit the indicated file before trying again.
 
 ### Claude Code (CLI-based)
 

@@ -1278,6 +1278,12 @@ namespace MCPForUnity.External.Tommy
                 ConsumeChar();
             }
 
+            if (cur < 0)
+            {
+                AddError("Unclosed array.");
+                return null;
+            }
+
             if (currentValue != null) result.Add(currentValue);
             return result;
         }
@@ -1345,6 +1351,12 @@ namespace MCPForUnity.External.Tommy
 
             consume_character:
                 ConsumeChar();
+            }
+
+            if (cur < 0)
+            {
+                AddError("Unclosed inline table.");
+                return null;
             }
 
             if (separator)

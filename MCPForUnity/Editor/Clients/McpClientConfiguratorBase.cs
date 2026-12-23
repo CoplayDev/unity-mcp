@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
@@ -436,143 +437,85 @@ namespace MCPForUnity.Editor.Clients
     {
         public CodexMcpConfigurator(McpClient client) : base(client) { }
 
-        public override string GetConfigPath() => CurrentOsPath();
+        protected virtual string ProjectPath =>
+            Path.Combine(Path.GetDirectoryName(Application.dataPath), ".codex", "config.toml");
 
-        public override bool IsInstalled => ParentDirectoryExists(GetConfigPath());
+        private string _projectRegistrationPath;
+        public override string GetConfigPath() => _projectRegistrationPath ?? CurrentOsPath();
+
+        public override bool IsInstalled => ParentDirectoryExists(CurrentOsPath()) || File.Exists(ProjectPath);
 
         public override McpStatus CheckStatus(bool attemptAutoRewrite = true)
         {
+            _projectRegistrationPath = null;
+            client.configuredTransport = ConfiguredTransport.Unknown;
             try
             {
-                string path = GetConfigPath();
-                if (!File.Exists(path))
+                string projectPath = ProjectPath;
+                string userPath = CurrentOsPath();
+                _projectRegistrationPath = projectPath;
+                var project = CodexConfigHelper.ReadRegistration(projectPath);
+                // These project overrides work with either transport. Other keys
+                // (including cwd or HTTP headers) may restrict a user-level switch.
+                if (project == null || project.Keys.All(key =>
+                        key is "startup_timeout_sec" or "tool_timeout_sec" or "enabled"))
+                    _projectRegistrationPath = null;
+
+                var user = CodexConfigHelper.ReadRegistration(userPath);
+
+                if (_projectRegistrationPath == null && user == null)
                 {
-                    client.SetStatus(McpStatus.NotConfigured);
-                    client.configuredTransport = Models.ConfiguredTransport.Unknown;
+                    client.SetStatus(File.Exists(projectPath) || File.Exists(userPath)
+                        ? McpStatus.MissingConfig : McpStatus.NotConfigured);
                     return client.status;
                 }
 
-                string toml = File.ReadAllText(path);
-                if (CodexConfigHelper.TryParseCodexServer(toml, out _, out var args, out var url))
+                if (!CodexConfigHelper.TryReadTransport(project, user, out var command, out var args, out var url))
                 {
-                    // Determine and set the configured transport type
-                    if (!string.IsNullOrEmpty(url))
-                    {
-                        // Distinguish HTTP Local from HTTP Remote
-                        string remoteRpcUrl = HttpEndpointUtility.GetRemoteMcpRpcUrl();
-                        if (!string.IsNullOrEmpty(remoteRpcUrl) && UrlsEqual(url, remoteRpcUrl))
-                        {
-                            client.configuredTransport = Models.ConfiguredTransport.HttpRemote;
-                        }
-                        else
-                        {
-                            client.configuredTransport = Models.ConfiguredTransport.Http;
-                        }
-                    }
-                    else if (args != null && args.Length > 0)
-                    {
-                        client.configuredTransport = Models.ConfiguredTransport.Stdio;
-                    }
-                    else
-                    {
-                        client.configuredTransport = Models.ConfiguredTransport.Unknown;
-                    }
-
-                    bool matches = false;
-                    bool hasVersionMismatch = false;
-                    string mismatchReason = null;
-
-                    if (!string.IsNullOrEmpty(url))
-                    {
-                        // Match against the active scope's URL
-                        matches = UrlsEqual(url, HttpEndpointUtility.GetMcpRpcUrl());
-                    }
-                    else if (args != null && args.Length > 0)
-                    {
-                        // Use beta-aware expected package source for comparison
-                        string expected = GetExpectedPackageSourceForValidation();
-                        string configured = McpConfigurationHelper.ExtractUvxUrl(args);
-
-                        if (!string.IsNullOrEmpty(configured) && !string.IsNullOrEmpty(expected))
-                        {
-                            if (McpConfigurationHelper.PathsEqual(configured, expected))
-                            {
-                                matches = true;
-                            }
-                            else
-                            {
-                                // Check for beta/stable mismatch
-                                bool configuredIsBeta = IsBetaPackageSource(configured);
-                                bool expectedIsBeta = IsBetaPackageSource(expected);
-
-                                if (configuredIsBeta && !expectedIsBeta)
-                                {
-                                    hasVersionMismatch = true;
-                                    mismatchReason = "Configured for prerelease server, but this package is stable. Re-configure to switch to stable.";
-                                }
-                                else if (!configuredIsBeta && expectedIsBeta)
-                                {
-                                    hasVersionMismatch = true;
-                                    mismatchReason = "Configured for stable server, but this package is prerelease. Re-configure to switch to prerelease.";
-                                }
-                                else
-                                {
-                                    hasVersionMismatch = true;
-                                    mismatchReason = "Server version doesn't match the plugin. Re-configure to update.";
-                                }
-                            }
-                        }
-                    }
-
-                    if (matches)
-                    {
-                        client.SetStatus(McpStatus.Configured);
-                        return client.status;
-                    }
-
-                    if (hasVersionMismatch)
-                    {
-                        if (attemptAutoRewrite)
-                        {
-                            string result = McpConfigurationHelper.ConfigureCodexClient(path, client);
-                            if (result == "Configured successfully")
-                            {
-                                client.SetStatus(McpStatus.Configured);
-                                client.configuredTransport = HttpEndpointUtility.GetCurrentServerTransport();
-                                return client.status;
-                            }
-                        }
-                        client.SetStatus(McpStatus.VersionMismatch, mismatchReason);
-                        return client.status;
-                    }
-                }
-                else
-                {
-                    client.configuredTransport = Models.ConfiguredTransport.Unknown;
+                    client.SetStatus(McpStatus.Error, project != null && user != null && url != null && command != null
+                        ? "Conflicting unityMCP transports. Back up both .codex/config.toml files, " +
+                          "keep one unityMCP entry in the project or user file, and restart Codex."
+                        : $"Check the unityMCP transport in {GetConfigPath()} before configuring Codex.");
+                    return client.status;
                 }
 
-                if (attemptAutoRewrite)
+                if (!string.IsNullOrEmpty(url))
                 {
-                    string result = McpConfigurationHelper.ConfigureCodexClient(path, client);
-                    if (result == "Configured successfully")
-                    {
-                        client.SetStatus(McpStatus.Configured);
-                        client.configuredTransport = HttpEndpointUtility.GetCurrentServerTransport();
-                    }
-                    else
-                    {
-                        client.SetStatus(McpStatus.IncorrectPath);
-                    }
+                    client.configuredTransport = UrlsEqual(url, HttpEndpointUtility.GetRemoteMcpRpcUrl())
+                        ? ConfiguredTransport.HttpRemote : ConfiguredTransport.Http;
+                    client.SetStatus(UrlsEqual(url, HttpEndpointUtility.GetMcpRpcUrl())
+                        ? McpStatus.Configured : McpStatus.IncorrectPath);
+                    return client.status;
                 }
-                else
+
+                client.configuredTransport = ConfiguredTransport.Stdio;
+                string configured = McpConfigurationHelper.ExtractUvxUrl(args);
+                string expected = GetExpectedPackageSourceForValidation();
+                // A custom stdio command may have no args or package pin.
+                if (string.IsNullOrEmpty(configured) || McpConfigurationHelper.PathsEqual(configured, expected))
                 {
-                    client.SetStatus(McpStatus.IncorrectPath);
+                    client.SetStatus(McpStatus.Configured);
+                    return client.status;
                 }
+
+                // Only refresh a generated, user-scoped stdio launch. Project files
+                // may be checked into version control and belong to the project.
+                if (attemptAutoRewrite && user != null && _projectRegistrationPath == null &&
+                    HttpEndpointUtility.GetCurrentServerTransport() == ConfiguredTransport.Stdio &&
+                    CodexConfigHelper.IsGeneratedStdio(user, args, configured) &&
+                    McpConfigurationHelper.ConfigureCodexClient(userPath, client) == "Configured successfully")
+                {
+                    client.SetStatus(McpStatus.Configured);
+                    return client.status;
+                }
+                client.SetStatus(McpStatus.VersionMismatch, _projectRegistrationPath != null
+                    ? $"Update the project-owned unityMCP version in {projectPath}."
+                    : "Server version doesn't match the plugin. Re-configure to update.");
             }
             catch (Exception ex)
             {
                 client.SetStatus(McpStatus.Error, ex.Message);
-                client.configuredTransport = Models.ConfiguredTransport.Unknown;
+                client.configuredTransport = ConfiguredTransport.Unknown;
             }
 
             return client.status;
@@ -580,18 +523,20 @@ namespace MCPForUnity.Editor.Clients
 
         public override void Configure()
         {
-            string path = GetConfigPath();
-            McpConfigurationHelper.EnsureConfigDirectoryExists(path);
-            string result = McpConfigurationHelper.ConfigureCodexClient(path, client);
-            if (result == "Configured successfully")
-            {
-                client.SetStatus(McpStatus.Configured);
-                client.configuredTransport = HttpEndpointUtility.GetCurrentServerTransport();
-            }
-            else
-            {
+            // Configure All invokes this unconditionally, even for configured clients.
+            var status = CheckStatus(attemptAutoRewrite: false);
+            if (status == McpStatus.Error)
+                throw new InvalidOperationException(client.configStatus);
+            var requested = HttpEndpointUtility.GetCurrentServerTransport();
+            if (status == McpStatus.Configured && client.configuredTransport == requested) return;
+            if (_projectRegistrationPath != null)
+                throw new InvalidOperationException($"Update the project-owned unityMCP entry in {_projectRegistrationPath}.");
+
+            string result = McpConfigurationHelper.ConfigureCodexClient(CurrentOsPath(), client);
+            if (result != "Configured successfully")
                 throw new InvalidOperationException(result);
-            }
+            client.SetStatus(McpStatus.Configured);
+            client.configuredTransport = requested;
         }
 
         public override string GetManualSnippet()

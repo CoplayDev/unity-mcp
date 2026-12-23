@@ -10,6 +10,7 @@ from core.telemetry import record_milestone, record_telemetry, MilestoneType, Re
 from services.resources import register_all_resources
 from transport.plugin_registry import PluginRegistry
 from transport.plugin_hub import PluginHub
+from transport.models import SessionDetails
 from services.custom_tool_service import (
     CustomToolService,
     resolve_project_id_for_unity_instance,
@@ -386,13 +387,45 @@ Payload sizing & paging (important):
 """
 
 
-def _normalize_instance_token(instance_token: str | None) -> tuple[str | None, str | None]:
-    if not instance_token:
-        return None, None
-    if "@" in instance_token:
-        name_part, _, hash_part = instance_token.partition("@")
-        return (name_part or None), (hash_part or None)
-    return None, instance_token
+def _select_cli_session(
+    sessions: dict[str, SessionDetails], target: str | None,
+) -> tuple[str, SessionDetails] | JSONResponse:
+    """Resolve the CLI's snapshot once, without guessing between projects."""
+    if not sessions:
+        return JSONResponse({
+            "success": False, "error": "No Unity instances connected. Make sure Unity is running with MCP plugin."
+        }, status_code=503)
+
+    if target is not None:
+        if not isinstance(target, str) or not target.strip():
+            return JSONResponse({"success": False, "error": "Invalid Unity instance"}, status_code=400)
+        target = target.strip()
+        # A full id must never fall back to a different worktree of the same name.
+        exact = [
+            (sid, s) for sid, s in sessions.items()
+            if target in (f"{s.project}@{s.hash}", s.hash)
+        ]
+        if len(exact) == 1:
+            return exact[0]
+        by_name = [(sid, s) for sid, s in sessions.items() if target == s.project]
+        if not exact and not by_name:
+            return JSONResponse({"success": False, "error": f"Unity instance '{target}' not found"}, status_code=404)
+        if not exact and len(by_name) == 1 and "@" not in target:
+            # A worktree with the same name may be in the middle of a reload.
+            recent = PluginHub.recently_disconnected_instances(by_name[0][1].hash)
+            if not any(item.rpartition("@")[0] == target for item in recent):
+                return by_name[0]
+    elif len(sessions) == 1:
+        sid, sole = next(iter(sessions.items()))
+        if not PluginHub.recently_disconnected_instances(sole.hash):
+            return sid, sole
+
+    return JSONResponse({
+        "success": False,
+        "error": "Unity instance selection required. Use --instance Name@hash to select a connected editor.",
+        "hint": "select_instance",
+        "available_instances": sorted(f"{s.project}@{s.hash}" for s in sessions.values()),
+    }, status_code=409)
 
 
 def create_mcp_server(project_scoped_tools: bool) -> FastMCP:
@@ -446,51 +479,10 @@ def create_mcp_server(project_scoped_tools: bool) -> FastMCP:
                 if not command_type:
                     return JSONResponse({"success": False, "error": "Missing 'type' field"}, status_code=400)
 
-                # Get available sessions
-                sessions = await PluginHub.get_sessions()
-                if not sessions.sessions:
-                    return JSONResponse({
-                        "success": False,
-                        "error": "No Unity instances connected. Make sure Unity is running with MCP plugin."
-                    }, status_code=503)
-
-                # Find target session
-                session_id = None
-                session_details = None
-                instance_name, instance_hash = _normalize_instance_token(
-                    unity_instance)
-                if unity_instance:
-                    # Try to match by hash or project name
-                    for sid, details in sessions.sessions.items():
-                        if details.hash == instance_hash or details.project in (instance_name, unity_instance):
-                            session_id = sid
-                            session_details = details
-                            break
-
-                # If a specific unity_instance was requested but not found, return an error
-                # (Check done here so execute_custom_tool can also validate the instance)
-                if unity_instance and not session_id:
-                    return JSONResponse(
-                        {
-                            "success": False,
-                            "error": f"Unity instance '{unity_instance}' not found",
-                        },
-                        status_code=404,
-                    )
-
-                # If no specific unity_instance requested, use first available session
-                # (Must be done before execute_custom_tool check so all command types benefit)
-                if not session_id:
-                    try:
-                        session_id = next(iter(sessions.sessions.keys()))
-                        session_details = sessions.sessions.get(session_id)
-                    except StopIteration:
-                        # No sessions available - sessions.sessions is empty
-                        # This should not happen since we checked at line 378, but handle gracefully
-                        return JSONResponse({
-                            "success": False,
-                            "error": "No Unity instances connected. Make sure Unity is running with MCP plugin."
-                        }, status_code=503)
+                selected = _select_cli_session((await PluginHub.get_sessions()).sessions, unity_instance)
+                if isinstance(selected, JSONResponse):
+                    return selected
+                session_id, session_details = selected
 
                 # Custom tool execution - must be checked BEFORE the final PluginHub.send_command call
                 # This applies to both cases: with or without explicit unity_instance
@@ -576,34 +568,10 @@ def create_mcp_server(project_scoped_tools: bool) -> FastMCP:
             """REST endpoint to list custom tools for the active Unity project."""
             try:
                 unity_instance = request.query_params.get("instance")
-                instance_name, instance_hash = _normalize_instance_token(
-                    unity_instance)
-
-                sessions = await PluginHub.get_sessions()
-                if not sessions.sessions:
-                    return JSONResponse({
-                        "success": False,
-                        "error": "No Unity instances connected. Make sure Unity is running with MCP plugin."
-                    }, status_code=503)
-
-                session_details = None
-                if unity_instance:
-                    # Try to match by hash or project name
-                    for _, details in sessions.sessions.items():
-                        if details.hash == instance_hash or details.project in (instance_name, unity_instance):
-                            session_details = details
-                            break
-                    if not session_details:
-                        return JSONResponse(
-                            {
-                                "success": False,
-                                "error": f"Unity instance '{unity_instance}' not found",
-                            },
-                            status_code=404,
-                        )
-                else:
-                    # No specific unity_instance requested: use first available session
-                    session_details = next(iter(sessions.sessions.values()))
+                selected = _select_cli_session((await PluginHub.get_sessions()).sessions, unity_instance)
+                if isinstance(selected, JSONResponse):
+                    return selected
+                _, session_details = selected
 
                 unity_instance_hint = unity_instance
                 if session_details and session_details.hash:

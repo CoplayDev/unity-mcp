@@ -40,7 +40,8 @@ namespace MCPForUnity.Editor.Migrations
             {
                 McpLog.Info("Detected legacy embedded MCP server configuration. Updating all client configs...");
 
-                var summary = MCPServiceLocator.Client.ConfigureAllDetectedClients();
+                var summary = ClientConfigurationService.ConfigureDetectedClients(
+                    MCPServiceLocator.Client.GetAllClients(), legacyMigration: true);
 
                 if (summary.FailureCount > 0)
                 {
