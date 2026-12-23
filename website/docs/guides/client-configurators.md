@@ -110,9 +110,15 @@ All of these follow the same pattern:
 
 For a custom stdio command, such as an installed `mcp-for-unity.exe` or a wrapper script,
 **Configured** means Unity MCP recognized the registration. You manage the server version.
-Automatic checks and migrations leave these entries alone. Recognized Unity MCP launchers
-can still receive updates. To replace a custom command, unregister the client and configure
-it again. **Configure All Detected Clients** also replaces custom commands.
+Automatic checks, migrations and **Tools → Reconfigure Clients** leave custom commands
+and files with JSON comments alone. Updates to generated stdio launchers keep the
+existing transport, even when the Editor is set to HTTP.
+
+If a local server source has changed or an entry contains both a command and an HTTP
+endpoint, check the selected transport and click **Configure** to replace the entry.
+To keep comments in a JSONC file, edit the entry manually. To replace a working custom
+command, unregister the client and configure it again. **Configure All Detected Clients**
+also replaces custom commands.
 
 ### JSON behavior controlled by `McpClient`
 

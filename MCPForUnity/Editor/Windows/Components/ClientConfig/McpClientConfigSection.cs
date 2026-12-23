@@ -778,8 +778,9 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             // Notify listeners about the client's configured transport
             OnClientTransportDetected?.Invoke(client.DisplayName, client.ConfiguredTransport);
 
-            // A Codex transport conflict needs manual repair before configuration.
-            if ((client.Status == McpStatus.VersionMismatch || (client is CodexMcpConfigurator && client.Status == McpStatus.Error))
+            // Show actionable transport conflicts without automatically replacing the entry.
+            if ((client.Status == McpStatus.VersionMismatch
+                || (client is CodexMcpConfigurator or JsonFileMcpConfigurator && client.Status == McpStatus.Error))
                 && client is McpClientConfiguratorBase baseConfigurator)
             {
                 string mismatchReason = baseConfigurator.Client.configStatus;

@@ -6,6 +6,7 @@ using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Windows.Components.Tools;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -106,12 +107,14 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(McpStatus.Configured, status);
             Assert.AreEqual(ConfiguredTransport.Stdio, config.ConfiguredTransport);
             Assert.IsFalse(config.HasManagedStdio());
+            Assert.IsFalse(McpToolsSection.CanReconfigureClient(config));
         }
 
         [Test]
         public void LegacyMigration_SkipsCustomLauncher_ButExplicitConfigureAllCanReplaceIt()
         {
-            var config = DesktopWith("wrapper");
+            var config = DesktopWith("wrapper", customEnv: true);
+            Assert.IsFalse(McpToolsSection.CanReconfigureClient(config));
             var before = File.ReadAllBytes(config.GetConfigPath());
             var result = ClientConfigurationService.ConfigureDetectedClients(new[] { config }, legacyMigration: true);
             CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
@@ -166,6 +169,7 @@ namespace MCPForUnityTests.Editor.Clients
             CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
 
             Assert.AreEqual(McpStatus.Configured, config.CheckStatus(true));
+            Assert.IsTrue(McpToolsSection.CanReconfigureClient(config));
             var args = JObject.Parse(File.ReadAllText(config.GetConfigPath())).SelectToken("mcpServers.unityMCP.args");
             Assert.AreEqual(AssetPathUtility.GetMcpServerPackageSource(), McpConfigurationHelper.ExtractUvxUrl(args.ToObject<string[]>()));
         }
@@ -240,16 +244,191 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(json, File.ReadAllText(config.GetConfigPath()));
         }
 
-        [Test]
-        public void Gemini_SwitchingToStdioClearsHttpUrl()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Gemini_SwitchingToStdioClearsHttpUrl(bool mixed)
         {
-            var config = WithConfig(new GeminiCliConfigurator(),
-                "{'mcpServers':{'unityMCP':{'httpUrl':'http://localhost:8080/mcp'}}}");
+            var prefix = mixed ? "'command':'uvx','type':'stdio'," : "";
+            var json = "{'mcpServers':{'unityMCP':{" + prefix + "'httpUrl':'http://localhost:8080/mcp'}}}";
+            var config = WithConfig(new GeminiCliConfigurator(), json);
+            if (mixed)
+            {
+                Assert.AreEqual(McpStatus.Error, config.CheckStatus(true));
+                StringAssert.Contains("Configure", config.Client.configStatus);
+                Assert.AreEqual(json, File.ReadAllText(config.GetConfigPath()));
+            }
             config.Configure();
             var root = JObject.Parse(File.ReadAllText(config.GetConfigPath()));
             Assert.IsNull(root.SelectToken("mcpServers.unityMCP.httpUrl"));
             Assert.AreEqual(McpStatus.Configured, config.CheckStatus(false));
             Assert.AreEqual(ConfiguredTransport.Stdio, config.ConfiguredTransport);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void StdioRefreshKeepsTransportAndExistingContainer(bool legacyMigration)
+        {
+            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+            EditorConfigurationCache.Instance.Refresh();
+            var config = WithConfig(new VSCodeConfigurator(),
+                "{'mcp':{'servers':{'unityMCP':{'command':'uvx','args':['--from','" + OldPin
+                + "','mcp-for-unity','--transport','stdio'],'enabled':false}}}}");
+            if (legacyMigration)
+                ClientConfigurationService.ConfigureDetectedClients(new[] { config }, true);
+            else
+                config.CheckStatus(true);
+
+            var root = JObject.Parse(File.ReadAllText(config.GetConfigPath()));
+            Assert.IsNull(root["servers"], "Do not create a second VS Code registration.");
+            var entry = root.SelectToken("mcp.servers.unityMCP");
+            Assert.IsFalse((bool)entry["enabled"]);
+            Assert.IsNull(entry["url"]);
+            Assert.AreEqual(AssetPathUtility.GetMcpServerPackageSource(),
+                McpConfigurationHelper.ExtractUvxUrl(entry["args"].ToObject<string[]>()));
+            Assert.IsTrue(EditorConfigurationCache.Instance.UseHttpTransport);
+            Assert.IsFalse(McpToolsSection.CanReconfigureClient(config));
+
+            config.Configure();
+            root = JObject.Parse(File.ReadAllText(config.GetConfigPath()));
+            Assert.IsNull(root["servers"]);
+            Assert.IsNotNull(root.SelectToken("mcp.servers.unityMCP.url"));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void LocalSourceChangeWarnsWithoutTakingOwnership(bool removeSource)
+        {
+            var source = Path.Combine(_tempDir, "Server");
+            Directory.CreateDirectory(source);
+            var config = DesktopWith("uvx", new JArray("--no-cache", "--refresh", "--from", source,
+                "mcp-for-unity", "--transport", "stdio"));
+            EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, source);
+            Assert.AreEqual(McpStatus.Configured, config.CheckStatus(true));
+            EditorPrefs.DeleteKey(EditorPrefKeys.GitUrlOverride);
+            if (removeSource) Directory.Delete(source);
+            var before = File.ReadAllBytes(config.GetConfigPath());
+            Assert.AreEqual(McpStatus.VersionMismatch, config.CheckStatus(true));
+            Assert.AreEqual("Configure", config.GetConfigureActionLabel());
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
+            config.Configure();
+            Assert.AreEqual(McpStatus.Configured, config.CheckStatus(false));
+        }
+
+        [Test]
+        public void CommentedKiloRegistrationIsNotReserializedOnUpdate()
+        {
+            string json = "// retain this comment\n{'mcp':{'unityMCP':{'type':'local','command':'uvx','args':"
+                + "['--from','" + OldPin + "','mcp-for-unity','--transport','stdio']}}}";
+            var config = WithConfig(new KiloCodeConfigurator(), json);
+            Assert.AreEqual(McpStatus.VersionMismatch, config.CheckStatus(true));
+            ClientConfigurationService.ConfigureDetectedClients(new[] { config }, true);
+            Assert.AreEqual(json, File.ReadAllText(config.GetConfigPath()));
+        }
+
+        [Test]
+        public void CurrentCommentedKiloConfigSurvivesBothMigrationsAndTools()
+        {
+            var config = WithConfig(new KiloCodeConfigurator(), "{}");
+            config.Configure();
+            string path = config.GetConfigPath();
+            string json = "// my config\n" + File.ReadAllText(path);
+            File.WriteAllText(path, json);
+            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+            EditorConfigurationCache.Instance.Refresh();
+            Assert.IsFalse(config.RefreshStdioIfNeeded());
+            Assert.AreEqual(1, ClientConfigurationService.ConfigureDetectedClients(new[] { config }, true).SkippedCount);
+            Assert.AreEqual(McpStatus.Configured, config.CheckStatus(true));
+            Assert.IsFalse(McpToolsSection.CanReconfigureClient(config));
+            Assert.AreEqual(json, File.ReadAllText(path));
+        }
+
+        [Test]
+        public void LockedStdioIsNotMigrated()
+        {
+            var config = DesktopWith("uvx", new JArray("--from", OldPin, "mcp-for-unity", "--transport", "stdio"));
+            EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, true);
+            var before = File.ReadAllBytes(config.GetConfigPath());
+            Assert.IsFalse(config.RefreshStdioIfNeeded());
+            Assert.AreEqual(McpStatus.VersionMismatch, config.CheckStatus(true));
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
+        }
+
+        [Test]
+        public void InvalidOverrideIsNotReplacedWithSystemUvx()
+        {
+            const string key = EditorPrefKeys.UvxPathOverride;
+            string previous = EditorPrefs.HasKey(key) ? EditorPrefs.GetString(key) : null;
+            try
+            {
+                string wrapper = Path.Combine(_tempDir, "uvx");
+                File.WriteAllText(wrapper, "not an executable");
+                EditorPrefs.SetString(key, wrapper);
+                var config = DesktopWith(wrapper, new JArray("--from", OldPin, "mcp-for-unity", "--transport", "stdio"));
+                var before = File.ReadAllBytes(config.GetConfigPath());
+                Assert.AreEqual(McpStatus.VersionMismatch, config.CheckStatus(true));
+                Assert.IsFalse(config.RefreshStdioIfNeeded());
+                EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, OldPin);
+                Assert.IsFalse(McpToolsSection.CanReconfigureClient(config));
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(config.GetConfigPath()));
+            }
+            finally
+            {
+                if (previous == null) EditorPrefs.DeleteKey(key);
+                else EditorPrefs.SetString(key, previous);
+            }
+        }
+
+        [Test]
+        public void UpgradeCanDropOfflineWhenTheSourceHasNotChanged()
+        {
+            const string key = EditorPrefKeys.DevModeForceServerRefresh;
+            bool? previous = EditorPrefs.HasKey(key) ? EditorPrefs.GetBool(key) : (bool?)null;
+            try
+            {
+                EditorPrefs.SetBool(key, true);
+                EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, OldPin);
+                var config = DesktopWith("uvx", new JArray("--offline", "--from", OldPin, "mcp-for-unity", "--transport", "stdio"));
+                Assert.AreEqual(McpStatus.Configured, config.CheckStatus(false));
+                Assert.IsTrue(config.RefreshStdioIfNeeded());
+                StringAssert.DoesNotContain("--offline", File.ReadAllText(config.GetConfigPath()));
+                Assert.AreEqual(ConfiguredTransport.Stdio, config.ConfiguredTransport);
+            }
+            finally
+            {
+                if (previous.HasValue) EditorPrefs.SetBool(key, previous.Value);
+                else EditorPrefs.DeleteKey(key);
+            }
+        }
+
+        [Test]
+        public void RefreshDoesNotOverwriteAnInterveningEdit()
+        {
+            string path = Path.Combine(_tempDir, "client.json");
+            const string edit = "{'mcpServers':{'other':{'command':'keep'}}}";
+            File.WriteAllText(path, edit);
+            Assert.IsFalse(McpConfigurationHelper.TryWriteJsonConfig(path, "{}", new JObject()));
+            Assert.AreEqual(edit, File.ReadAllText(path));
+        }
+
+        [Test]
+        public void ConfigureDoesNotDiscardAnUnfinishedFile()
+        {
+            const string json = "{'mcpServers':{'other':{'command':'keep'},";
+            var config = WithConfig(new ClaudeDesktopConfigurator(), json);
+            Assert.AreEqual(McpStatus.Error, config.CheckStatus(true));
+            Assert.Throws<InvalidOperationException>(() => config.Configure());
+            Assert.AreEqual(json, File.ReadAllText(config.GetConfigPath()));
+        }
+
+        [Test]
+        public void MissingEmbeddedPackageCacheServerOffersManualRepair()
+        {
+            string src = Path.Combine(_tempDir, "Library/PackageCache/com.coplaydev.unity-mcp@abc123/UnityMcpServer~/src");
+            var config = DesktopWith("uv", new JArray("run", "--directory", src, "server.py"));
+            string before = File.ReadAllText(config.GetConfigPath());
+            Assert.AreEqual(McpStatus.VersionMismatch, config.CheckStatus(true));
+            Assert.AreEqual("Configure", config.GetConfigureActionLabel());
+            Assert.AreEqual(before, File.ReadAllText(config.GetConfigPath()));
         }
 
         private void AssertHttpDetected(string urlProperty)

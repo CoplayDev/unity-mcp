@@ -491,6 +491,18 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
             }
         }
 
+        internal static bool CanReconfigureClient(IMcpClientConfigurator client)
+        {
+            if (client.CheckStatus(attemptAutoRewrite: false) != McpStatus.Configured) return false;
+            if (client is not JsonFileMcpConfigurator json) return true;
+            if (json.HasConfigComments()) return false;
+            bool useHttp = json.Client.SupportsHttpTransport && EditorConfigurationCache.Instance.UseHttpTransport;
+            if (client.ConfiguredTransport != ConfiguredTransport.Stdio) return useHttp;
+            if (useHttp || !json.HasManagedStdio()) return false;
+            var paths = MCPServiceLocator.Paths;
+            return !paths.HasUvxPathOverride || (!string.IsNullOrEmpty(paths.GetUvxPath()) && !paths.HasUvxPathFallback);
+        }
+
         private void OnReconfigureClientsClicked()
         {
             try
@@ -511,9 +523,7 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
                 {
                     try
                     {
-                        client.CheckStatus(attemptAutoRewrite: false);
-
-                        if (client.Status != McpStatus.Configured)
+                        if (!CanReconfigureClient(client))
                         {
                             skipped++;
                             continue;
@@ -527,7 +537,6 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
                         }
                         else
                         {
-                            // JSON-file clients: rewrite is idempotent
                             MCPServiceLocator.Client.ConfigureClient(client);
                         }
 

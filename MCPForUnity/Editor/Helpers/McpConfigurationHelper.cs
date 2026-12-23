@@ -37,83 +37,41 @@ namespace MCPForUnity.Editor.Helpers
             }
             catch { }
 
-            JsonSerializerSettings jsonSettings = new() { Formatting = Formatting.Indented };
-
-            // Read existing config if it exists
-            string existingJson = "{}";
-            if (File.Exists(configPath))
-            {
-                try
-                {
-                    existingJson = File.ReadAllText(configPath);
-                }
-                catch (Exception e)
-                {
-                    McpLog.Warn($"Error reading existing config: {e.Message}.");
-                }
-            }
-
-            // Parse the existing JSON while preserving all properties
-            dynamic existingConfig;
+            string original = File.Exists(configPath) ? File.ReadAllText(configPath) : null;
+            JObject root;
             try
             {
-                if (string.IsNullOrWhiteSpace(existingJson))
-                {
-                    existingConfig = new JObject();
-                }
-                else
-                {
-                    existingConfig = JsonConvert.DeserializeObject(existingJson) ?? new JObject();
-                }
+                root = ParseJsonConfig(original);
             }
-            catch
+            catch (JsonException)
             {
-                // If user has partial/invalid JSON (e.g., mid-edit), start from a fresh object
-                if (!string.IsNullOrWhiteSpace(existingJson))
-                {
-                    McpLog.Warn("UnityMCP: Configuration file could not be parsed; rewriting server block.");
-                }
-                existingConfig = new JObject();
+                // The client may be in the middle of saving other servers.
+                return "Cannot parse the client configuration. Check the JSON and try again.";
             }
 
-            // Determine existing entry references (command/args)
-            string existingCommand = null;
-            string[] existingArgs = null;
-            bool isVSCode = (mcpClient?.IsVsCodeLayout == true);
-            try
-            {
-                if (isVSCode)
-                {
-                    existingCommand = existingConfig?.servers?.unityMCP?.command?.ToString();
-                    existingArgs = existingConfig?.servers?.unityMCP?.args?.ToObject<string[]>();
-                }
-                else
-                {
-                    existingCommand = existingConfig?.mcpServers?.unityMCP?.command?.ToString();
-                    existingArgs = existingConfig?.mcpServers?.unityMCP?.args?.ToObject<string[]>();
-                }
-            }
-            catch { }
-
-            // 1) Start from existing, only fill gaps (prefer trusted resolver)
             string uvxPath = MCPServiceLocator.Paths.GetUvxPath();
             if (uvxPath == null) return "uv package manager not found. Please install uv first.";
 
-            // Ensure containers exist and write back configuration
-            JObject existingRoot;
-            if (existingConfig is JObject eo)
-                existingRoot = eo;
-            else
-                existingRoot = JObject.FromObject(existingConfig);
-
-            existingRoot = ConfigJsonBuilder.ApplyUnityServerToExistingConfig(existingRoot, uvxPath, mcpClient);
-
-            string mergedJson = JsonConvert.SerializeObject(existingRoot, jsonSettings);
-
+            ConfigJsonBuilder.ApplyUnityServerToExistingConfig(root, uvxPath, mcpClient);
             EnsureConfigDirectoryExists(configPath);
-            WriteAtomicFile(configPath, mergedJson);
+            return TryWriteJsonConfig(configPath, original, root)
+                ? "Configured successfully" : "The configuration changed. Check the latest settings and try again.";
+        }
 
-            return "Configured successfully";
+        internal static JObject ParseJsonConfig(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json)) return new JObject();
+            return JsonConvert.DeserializeObject<JObject>(json, new JsonSerializerSettings { DateParseHandling = DateParseHandling.None })
+                ?? throw new JsonException("Expected a JSON object.");
+        }
+
+        internal static bool TryWriteJsonConfig(string path, string original, JObject root)
+        {
+            // Resolving uvx and probing its cache can take seconds. Keep intervening user edits.
+            string updated = root.ToString(Formatting.Indented);
+            if ((File.Exists(path) ? File.ReadAllText(path) : null) != original) return false;
+            WriteAtomicFile(path, updated);
+            return true;
         }
 
         /// <summary>
@@ -204,6 +162,11 @@ namespace MCPForUnity.Editor.Helpers
             if (!fromPyPi && !(allowLegacyGit && System.Text.RegularExpressions.Regex.IsMatch(source, legacyGit)))
                 return false;
 
+            return MatchesStdioArgs(args, source);
+        }
+
+        internal static bool MatchesStdioArgs(string[] args, string source)
+        {
             var expected = AssetPathUtility.GetBetaServerFromArgsList(null, source)
                 .Concat(new[] { "mcp-for-unity", "--transport", "stdio" });
             return args.SequenceEqual(expected) || args.SequenceEqual(new[] { "--offline" }.Concat(expected))

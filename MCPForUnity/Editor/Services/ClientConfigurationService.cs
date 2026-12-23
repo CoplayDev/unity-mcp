@@ -78,15 +78,19 @@ namespace MCPForUnity.Editor.Services
                         continue;
                     }
 
-                    if (legacyMigration && configurator is JsonFileMcpConfigurator json && !json.HasManagedStdio())
+                    if (legacyMigration && configurator is JsonFileMcpConfigurator json)
                     {
-                        summary.SkippedCount++;
-                        continue;
+                        if (!json.RefreshStdioIfNeeded())
+                        {
+                            summary.SkippedCount++;
+                            continue;
+                        }
                     }
-
-                    // Always re-run configuration so core fields stay current
-                    configurator.CheckStatus(attemptAutoRewrite: false);
-                    ConfigureWithTransportCoercion(configurator);
+                    else
+                    {
+                        configurator.CheckStatus(attemptAutoRewrite: false);
+                        ConfigureWithTransportCoercion(configurator);
+                    }
                     summary.SuccessCount++;
                     summary.Messages.Add($"✓ {configurator.DisplayName}: Configured successfully");
                 }

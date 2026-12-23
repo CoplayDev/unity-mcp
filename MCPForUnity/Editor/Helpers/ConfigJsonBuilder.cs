@@ -33,7 +33,10 @@ namespace MCPForUnity.Editor.Helpers
             if (root == null) root = new JObject();
             bool isVSCode = client?.IsVsCodeLayout == true;
             if (!string.IsNullOrEmpty(client?.SchemaUrl) && root["$schema"] == null) root["$schema"] = client.SchemaUrl;
-            JObject container = EnsureObject(root, GetContainerKey(client, isVSCode));
+            // Existing VS Code settings.json files may nest servers under mcp.
+            JObject container = isVSCode && root["servers"]?["unityMCP"] == null
+                && root["mcp"]?["servers"] is JObject nested && nested["unityMCP"] != null
+                ? nested : EnsureObject(root, GetContainerKey(client, isVSCode));
             JObject unity = container["unityMCP"] as JObject ?? new JObject();
             PopulateUnityNode(unity, uvPath, client, isVSCode);
 
@@ -98,13 +101,7 @@ namespace MCPForUnity.Editor.Helpers
             }
             else
             {
-                // Stdio mode: Use uvx command
-                var (uvxPath, fromUrl, packageName) = AssetPathUtility.GetUvxCommandParts();
-
-                var toolArgs = BuildUvxArgs(fromUrl, packageName);
-
-                unity["command"] = uvxPath;
-                unity["args"] = JArray.FromObject(toolArgs.ToArray());
+                SetStdioLaunch(unity, uvPath);
 
                 // Include type for all clients — standard MCP protocol field. A few clients use a
                 // different token for local transport (e.g. Kilo uses "local").
@@ -152,8 +149,9 @@ namespace MCPForUnity.Editor.Helpers
             return created;
         }
 
-        private static IList<string> BuildUvxArgs(string fromUrl, string packageName)
+        internal static void SetStdioLaunch(JObject unity, string uvxPath)
         {
+            unity["command"] = uvxPath ?? MCPServiceLocator.Paths.GetUvxPath();
             // Dev mode: force a fresh install/resolution (avoids stale cached builds while iterating).
             // `--no-cache` avoids reading from cache; `--refresh` ensures metadata is revalidated.
             // Note: --reinstall is not supported by uvx and will cause a warning.
@@ -168,12 +166,12 @@ namespace MCPForUnity.Editor.Helpers
             {
                 args.Add(arg);
             }
-            args.Add(packageName);
+            args.Add("mcp-for-unity");
 
             args.Add("--transport");
             args.Add("stdio");
 
-            return args;
+            unity["args"] = JArray.FromObject(args);
         }
 
     }

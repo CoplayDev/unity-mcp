@@ -67,31 +67,14 @@ namespace MCPForUnity.Editor.Migrations
                         continue;
                     }
 
-                    // A manual launcher is versioned by its owner.
-                    if (configurator is not JsonFileMcpConfigurator json || !json.HasManagedStdio())
-                        continue;
-
-                    // Skip clients that don't support the current transport setting —
-                    // Configure() would throw (e.g., Claude Desktop when HTTP is enabled).
-                    bool useHttp = EditorConfigurationCache.Instance.UseHttpTransport;
-                    if (useHttp && !configurator.Client.SupportsHttpTransport)
-                        continue;
-
-                    MCPServiceLocator.Client.ConfigureClient(configurator);
-                    touchedAny = true;
+                    if (configurator is JsonFileMcpConfigurator json && json.RefreshStdioIfNeeded())
+                        touchedAny = true;
                 }
                 catch (Exception ex)
                 {
                     hadFailures = true;
                     McpLog.Warn($"Failed to refresh stdio config for {configurator.DisplayName}: {ex.Message}");
                 }
-            }
-
-            if (!touchedAny)
-            {
-                // Nothing needed refreshing; still record version so we don't rerun every launch
-                try { EditorPrefs.SetString(LastUpgradeKey, currentVersion); } catch { }
-                return;
             }
 
             if (hadFailures)
@@ -106,7 +89,7 @@ namespace MCPForUnity.Editor.Migrations
             }
             catch { }
 
-            McpLog.Info($"Updated stdio MCP configs to package version {currentVersion}.");
+            if (touchedAny) McpLog.Info($"Updated stdio MCP configs to package version {currentVersion}.");
         }
     }
 }
