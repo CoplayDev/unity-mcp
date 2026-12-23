@@ -288,15 +288,18 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(ignored, File.ReadAllText(_user));
         }
 
-        [Test]
-        public void GeneratedUserStdioCanRefreshOnlyWhenRequested()
+        [TestCase(null)]
+        [TestCase("[mcp_servers.unityMCP]\nstartup_timeout_sec = 120\n")]
+        public void GeneratedUserStdioCanRefreshOnlyWhenRequested(string project)
         {
+            if (project != null) File.WriteAllText(_project, project);
             File.WriteAllText(_user, Generated);
             Assert.AreEqual(McpStatus.VersionMismatch, _client.CheckStatus(false));
             Assert.AreEqual(Generated, File.ReadAllText(_user));
             Assert.AreEqual(McpStatus.Configured, _client.CheckStatus());
             Assert.IsTrue(CodexConfigHelper.TryParseCodexServer(File.ReadAllText(_user), out _, out var args));
             Assert.AreEqual(AssetPathUtility.GetMcpServerPackageSource(), McpConfigurationHelper.ExtractUvxUrl(args));
+            if (project != null) Assert.AreEqual(project, File.ReadAllText(_project));
         }
 
         [Test]

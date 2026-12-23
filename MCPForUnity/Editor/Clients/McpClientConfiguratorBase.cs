@@ -458,8 +458,7 @@ namespace MCPForUnity.Editor.Clients
                 if (project == null) _projectRegistrationPath = null;
                 var user = CodexConfigHelper.ReadRegistration(userPath);
 
-                var server = project ?? user;
-                if (server == null)
+                if (project == null && user == null)
                 {
                     client.SetStatus(File.Exists(projectPath) || File.Exists(userPath)
                         ? McpStatus.MissingConfig : McpStatus.NotConfigured);
@@ -502,9 +501,9 @@ namespace MCPForUnity.Editor.Clients
 
                 // Only refresh a generated, user-scoped stdio launch. Project files
                 // may be checked into version control and belong to the project.
-                if (attemptAutoRewrite && project == null &&
+                if (attemptAutoRewrite && user != null && _projectRegistrationPath == null &&
                     HttpEndpointUtility.GetCurrentServerTransport() == ConfiguredTransport.Stdio &&
-                    CodexConfigHelper.IsGeneratedStdio(server, args, configured) &&
+                    CodexConfigHelper.IsGeneratedStdio(user, args, configured) &&
                     McpConfigurationHelper.ConfigureCodexClient(userPath, client) == "Configured successfully")
                 {
                     client.SetStatus(McpStatus.Configured);
