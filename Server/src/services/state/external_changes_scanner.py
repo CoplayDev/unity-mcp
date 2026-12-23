@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import threading
 import time
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ from core.config import config
 
 logger = logging.getLogger(__name__)
 _IGNORED_DIRS = {"library", "temp", "logs", "obj", "node_modules"}
+_ROOT_CHECK_SECONDS = 2.0
 
 
 def _in_pytest() -> bool:
@@ -24,6 +26,7 @@ def _in_pytest() -> bool:
 @dataclass
 class ExternalChangesState:
     project_root: Path | None = None
+    registering: bool = False
     dirty: bool = False
     dirty_since_unix_ms: int | None = None
     external_changes_last_seen_unix_ms: int | None = None
@@ -33,8 +36,9 @@ class ExternalChangesState:
     stop: threading.Event = field(default_factory=threading.Event)
     worker: threading.Thread | None = None
 
-    def mark_dirty(self) -> None:
+    def mark_dirty(self, *, restarting: bool = False) -> None:
         with self.lock:
+            self.registering = restarting
             self.revision = object()
             self.external_changes_last_seen_unix_ms = time.time_ns() // 1_000_000
             if not self.dirty:
@@ -66,8 +70,22 @@ def _watch_roots(project: Path) -> list[Path]:
             if path != project and path not in project.parents and path != path.parent:
                 paths.append(path)
 
-    roots = dict.fromkeys(path for path in paths if path.is_dir())
-    return [path for path in roots if not any(parent in roots for parent in path.parents)]
+    # Keep missing roots so a checkout that finishes later can be observed.
+    return list(dict.fromkeys(paths))
+
+
+def _root_ids(paths: list[Path]) -> dict[Path, tuple[int, int]]:
+    """Probe just the roots, including replacements at the same path."""
+    roots = {}
+    for path in paths:
+        try:
+            info = path.stat()
+        except OSError:
+            # An unavailable package should not disable the other roots.
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            roots[path] = (info.st_dev, info.st_ino)
+    return {p: key for p, key in roots.items() if not any(parent in roots for parent in p.parents)}
 
 
 def _relevant(change: Change, path: Path, roots: list[Path], log_dir: Path) -> bool:
@@ -84,32 +102,90 @@ def _relevant(change: Change, path: Path, roots: list[Path], log_dir: Path) -> b
                 return False
             if any(p.lower() in _IGNORED_DIRS for p in parts):
                 return False
-            return change == Change.deleted or not path.is_dir()
+            # Moving a populated directory into a watched tree can emit only
+            # one added event. Ignore only directory metadata updates.
+            return change != Change.modified or not path.is_dir()
     return False
 
 
-def _watch_project(project: Path, state: ExternalChangesState) -> None:
+def _changed_during_startup(
+    roots: list[Path], log_dir: Path, since_ns: int, stop: threading.Event,
+) -> bool:
+    """Reconcile the initial registration gap once, while new events queue."""
+    pending = roots.copy()
+    while pending and not stop.is_set():
+        directory = pending.pop()
+        try:
+            if directory.stat().st_mtime_ns >= since_ns:
+                return True
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if stop.is_set():
+                        return False
+                    if entry.name.startswith(".") or entry.name.lower() in _IGNORED_DIRS:
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode):
+                        # Avoid following junctions into unrelated or cyclic trees.
+                        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                            continue
+                        child = Path(entry.path)
+                        if child != log_dir:
+                            pending.append(child)
+                    elif info.st_mtime_ns >= since_ns:
+                        if _relevant(Change.added, Path(entry.path), roots, log_dir):
+                            return True
+        except OSError:
+            return True  # Cannot rule out an edit while the watch was starting.
+    return False
+
+
+def _watch_project(project: Path, state: ExternalChangesState, started_ns: int) -> None:
     manifest = project / "Packages" / "manifest.json"
     log_dir = project / "Assets" / "UnityMCP" / "Log"
     polling: bool | None = None
     while not state.stop.is_set():
         try:
-            roots = _watch_roots(project)
+            candidates = _watch_roots(project)
+            identities = _root_ids(candidates)
+            roots = list(identities)
             if not roots:
-                state.stop.wait(5)
+                state.stop.wait(_ROOT_CHECK_SECONDS)
                 continue
+            check_at = time.monotonic() + _ROOT_CHECK_SECONDS
             for changes in watch(
                 *roots, stop_event=state.stop, debounce=150, step=25,
                 watch_filter=None, force_polling=polling, poll_delay_ms=2000,
+                yield_on_timeout=True, rust_timeout=250,
             ):
+                # The first batch (even an empty timeout) confirms registration.
+                # Re-read the manifest here in case it changed during setup.
+                if state.registering and candidates != _watch_roots(project):
+                    state.mark_dirty(restarting=True)
+                    break
+                if state.registering or time.monotonic() >= check_at:
+                    if identities != _root_ids(candidates):
+                        state.mark_dirty(restarting=True)
+                        break
+                    check_at = time.monotonic() + _ROOT_CHECK_SECONDS
+                if any(Path(path) == manifest or (kind == Change.deleted and Path(path) in identities)
+                       for kind, path in changes):
+                    state.mark_dirty(restarting=True)
+                    break
                 if any(_relevant(kind, Path(path), roots, log_dir) for kind, path in changes):
                     state.mark_dirty()
-                if any(Path(path) == manifest for _, path in changes):
-                    break  # Rebuild watches for added or removed file: packages.
+                elif state.registering:
+                    # Rebuilds are already dirty. Only the first registration
+                    # needs to distinguish pre-existing data from a missed edit.
+                    if not state.dirty and _changed_during_startup(roots, log_dir, started_ns, state.stop):
+                        state.mark_dirty()
+                    else:
+                        with state.lock:
+                            state.registering = False
         except Exception:
+            state.mark_dirty(restarting=True)
             if not polling:
                 logger.warning("File notifications failed, switching to polling", exc_info=True)
-                state.mark_dirty()  # Changes may have been missed.
             polling = True
             state.stop.wait(5)
 
@@ -137,8 +213,9 @@ class ExternalChangesScanner:
             self.close(instance_id)
             state = self._get_state(instance_id)
         state.project_root = project
+        state.registering = True
         state.worker = threading.Thread(
-            target=_watch_project, args=(project, state), name="unity-file-watch", daemon=True,
+            target=_watch_project, args=(project, state, time.time_ns()), name="unity-file-watch", daemon=True,
         )
         state.worker.start()
 
@@ -151,10 +228,10 @@ class ExternalChangesScanner:
         for instance_id in list(self._states):
             self.close(instance_id)
 
-    def revision(self, instance_id: str) -> object:
+    def revision(self, instance_id: str) -> object | None:
         state = self._get_state(instance_id)
         with state.lock:
-            return state.revision
+            return None if state.registering else state.revision
 
     def clear_dirty(self, instance_id: str, revision: object) -> None:
         state = self._states.get(instance_id)
@@ -162,7 +239,7 @@ class ExternalChangesScanner:
             return
         with state.lock:
             # A later edit or a replacement project was not covered by this refresh.
-            if state.revision is revision:
+            if not state.registering and state.revision is revision:
                 state.dirty = False
                 state.dirty_since_unix_ms = None
                 state.last_cleared_unix_ms = time.time_ns() // 1_000_000
@@ -171,7 +248,7 @@ class ExternalChangesScanner:
         state = self._get_state(instance_id)
         with state.lock:
             return {
-                "external_changes_dirty": state.dirty,
+                "external_changes_dirty": None if state.registering else state.dirty,
                 "external_changes_last_seen_unix_ms": state.external_changes_last_seen_unix_ms,
                 "dirty_since_unix_ms": state.dirty_since_unix_ms,
                 "last_cleared_unix_ms": state.last_cleared_unix_ms,

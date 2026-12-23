@@ -44,6 +44,7 @@ class PluginRegistry:
         # In local mode: project_hash -> session_id
         # In remote mode: (user_id, project_hash) -> session_id
         self._hash_to_session: dict[str, str] = {}
+        self._watcher_cleanup: dict[str, asyncio.TimerHandle] = {}
         self._user_hash_to_session: dict[tuple[str, str], str] = {}
         self._lock = asyncio.Lock()
 
@@ -95,6 +96,9 @@ class PluginRegistry:
                 self._user_hash_to_session[composite_key] = session_id
             else:
                 # Local mode: use project_hash only
+                pending = self._watcher_cleanup.pop(project_hash, None)
+                if pending is not None:
+                    pending.cancel()
                 previous_session_id = self._hash_to_session.get(project_hash)
                 if previous_session_id and previous_session_id != session_id:
                     self._sessions.pop(previous_session_id, None)
@@ -124,7 +128,8 @@ class PluginRegistry:
                     if mapped == session_id:
                         del self._hash_to_session[session.project_hash]
                         # Keep observing edits across a brief domain reload.
-                        asyncio.get_running_loop().call_later(
+                        loop = asyncio.get_running_loop()
+                        self._watcher_cleanup[session.project_hash] = loop.call_later(
                             60, self._release_watcher, session.project_name, session.project_hash)
 
                 # Clean up user-scoped mappings
@@ -136,6 +141,7 @@ class PluginRegistry:
                             del self._user_hash_to_session[composite_key]
 
     def _release_watcher(self, project_name: str, project_hash: str) -> None:
+        self._watcher_cleanup.pop(project_hash, None)
         if project_hash not in self._hash_to_session:
             from services.state.external_changes_scanner import external_changes_scanner
             external_changes_scanner.close(f"{project_name}@{project_hash}")

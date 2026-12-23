@@ -277,8 +277,7 @@ async def get_editor_state(ctx: Context) -> MCPResponse:
             if not isinstance(assets, dict):
                 assets = {}
                 state_v2["assets"] = assets
-            assets["external_changes_dirty"] = bool(
-                ext.get("external_changes_dirty", False))
+            assets["external_changes_dirty"] = ext.get("external_changes_dirty", False)
             assets["external_changes_last_seen_unix_ms"] = ext.get(
                 "external_changes_last_seen_unix_ms")
             assets["external_changes_dirty_since_unix_ms"] = ext.get(

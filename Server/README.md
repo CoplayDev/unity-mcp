@@ -253,7 +253,11 @@ Resources are accessed by their URI (not their name). Always use `ListMcpResourc
 
 On a local server, the first editor state request starts a background file watcher
 for `Assets`, `ProjectSettings`, `Packages` and local `file:` package dependencies.
-Later reads return the latest observed changes without walking the project.
+Once the watcher starts, a one-time background scan checks for edits made
+during registration. While setting up or replacing watches, the server reports
+`assets.external_changes_dirty` as `null` (unknown). State reads never wait for
+the scan. The worker periodically checks just the root directories so that
+missing packages and recreated roots can be watched when they appear.
 File notifications are asynchronous. If you need an immediate import after writing
 files, call `refresh_unity` explicitly. On filesystems without native notifications,
 set `WATCHFILES_FORCE_POLLING=true` in the server environment. Polling can

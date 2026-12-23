@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from watchfiles import Change, watch
+from watchfiles import Change
 
 from services.state import external_changes_scanner as scanner
 from services.state.external_changes_scanner import ExternalChangesScanner
@@ -32,58 +32,73 @@ def monitor(monkeypatch: pytest.MonkeyPatch) -> Iterator[ExternalChangesScanner]
         assert not worker.is_alive()
 
 
-def test_detects_changes_and_clears(
-    project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The first timeout confirms native registration, without sleeping for a guessed interval.
-    ready = threading.Event()
-    restarted = threading.Event()
+def _wait_for_dirty(monitor: ExternalChangesScanner, expected: bool) -> None:
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        snapshot = monitor.update_and_get("test")
+        if snapshot["external_changes_dirty"] is expected:
+            if expected:
+                assert isinstance(snapshot["dirty_since_unix_ms"], int)
+                assert isinstance(snapshot["external_changes_last_seen_unix_ms"], int)
+            return
+        time.sleep(0.025)
+    pytest.fail(f"Expected dirty={expected}, got {snapshot}")
 
-    def observe(*args, **kwargs) -> Iterator[set[tuple[Change, str]]]:
-        registered = ready if pkg in args else restarted
-        for batch in watch(*args, **kwargs, yield_on_timeout=True, rust_timeout=100):
-            registered.set()
-            yield batch
 
-    monkeypatch.setattr(scanner, "watch", observe)
+def _start_clean(monitor: ExternalChangesScanner, project: Path) -> None:
+    # Give the fixture a distinct baseline even on coarse Windows clocks
+    # and polling backends with whole-second timestamps.
+    earlier = time.time() - 10
+    for path in project.parent.rglob("*"):
+        os.utime(path, (earlier, earlier))
+    monitor.set_project_root("test", str(project))
+    _wait_for_dirty(monitor, False)
+
+
+def test_detects_changes_and_clears(project: Path, monitor: ExternalChangesScanner) -> None:
     pkg = project.parent / "ExternalPkg"
     pkg.mkdir()
     manifest = project / "Packages" / "manifest.json"
     manifest.write_text('{"dependencies":{"com.example.pkg":"file:../../ExternalPkg"}}')
     target = pkg / "Example.cs"
     target.write_text("// v1")
-    # Polling backends can compare mtimes at whole-second resolution.
-    earlier = time.time() - 10
-    for path in (target, manifest):
-        os.utime(path, (earlier, earlier))
-    monitor.set_project_root("test", str(project))
-    assert ready.wait(5)
-    assert not monitor.update_and_get("test")["external_changes_dirty"]
-
-    def wait_for_change() -> None:
-        deadline = time.monotonic() + 6
-        while time.monotonic() < deadline:
-            snapshot = monitor.update_and_get("test")
-            if snapshot["external_changes_dirty"]:
-                assert isinstance(snapshot["dirty_since_unix_ms"], int)
-                assert isinstance(snapshot["external_changes_last_seen_unix_ms"], int)
-                return
-            time.sleep(0.025)
-        pytest.fail("File notification did not arrive")
+    _start_clean(monitor, project)
 
     target.write_text("// v2")
-    wait_for_change()
+    _wait_for_dirty(monitor, True)
     monitor.clear_dirty("test", monitor.revision("test"))
     snapshot = monitor.update_and_get("test")
     assert not snapshot["external_changes_dirty"]
     assert isinstance(snapshot["last_cleared_unix_ms"], int)
 
     manifest.write_text('{"dependencies":{}}')
-    wait_for_change()
-    assert restarted.wait(5)
+    _wait_for_dirty(monitor, True)
     monitor.clear_dirty("test", monitor.revision("test"))
     (project / "Assets" / "New.asset").touch()
-    wait_for_change()
+    _wait_for_dirty(monitor, True)
+
+
+@pytest.mark.parametrize("missing_package", [True, False])
+def test_watches_late_package_and_recreated_assets(
+    project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
+    missing_package: bool,
+) -> None:
+    monkeypatch.setattr(scanner, "_ROOT_CHECK_SECONDS", 0.1)
+    target = project / "Assets"
+    if missing_package:
+        target = project.parent / "Late"
+        (project / "Packages" / "manifest.json").write_text(
+            '{"dependencies":{"com.example.pkg":"file:../../Late"}}')
+    _start_clean(monitor, project)
+    if not missing_package:
+        target.rmdir()
+        _wait_for_dirty(monitor, True)
+        monitor.clear_dirty("test", monitor.revision("test"))
+    target.mkdir()
+    _wait_for_dirty(monitor, True)
+    monitor.clear_dirty("test", monitor.revision("test"))
+    (target / "Added.cs").touch()
+    _wait_for_dirty(monitor, True)
 
 
 def test_state_reads_do_not_wait_for_disk(
@@ -92,6 +107,8 @@ def test_state_reads_do_not_wait_for_disk(
     started = threading.Event()
     release = threading.Event()
     threads = []
+    target = project / "Assets" / "Example.cs"
+    target.write_text("// before")
 
     def slow_roots(root: Path) -> list[Path]:
         threads.append(threading.current_thread())
@@ -106,12 +123,44 @@ def test_state_reads_do_not_wait_for_disk(
         worker = monitor._states["test"].worker
         for _ in range(5):
             monitor.set_project_root("test", str(project))
-            assert not monitor.update_and_get("test")["external_changes_dirty"]
+            assert monitor.update_and_get("test")["external_changes_dirty"] is None
+        assert monitor.revision("test") is None
+        target.write_text("// during registration")
+        later = time.time() + 1
+        os.utime(target, (later, later))
         assert worker is monitor._states["test"].worker
         assert threads == [worker]
         assert worker is not threading.current_thread()
     finally:
         release.set()
+    _wait_for_dirty(monitor, True)
+
+
+def test_watch_failures_invalidate_each_refresh(
+    project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = monitor._get_state("test")
+    state.registering = True
+    attempts = []
+    revisions = []
+
+    def failing_watch(*args, **kwargs) -> Iterator[set[tuple[Change, str]]]:
+        attempts.append(kwargs["force_polling"])
+        yield set()
+        revisions.append(monitor.revision("test"))
+        monitor.clear_dirty("test", revisions[-1])
+        if len(attempts) == 2:
+            state.stop.set()
+        raise OSError("lost watch")
+
+    monkeypatch.setattr(scanner, "watch", failing_watch)
+    monkeypatch.setattr(state.stop, "wait", lambda _: None)
+    scanner._watch_project(project, state, time.time_ns())
+    assert attempts == [None, True]
+    assert revisions[0] is not revisions[1]
+    assert state.revision is not revisions[1]
+    assert state.dirty
+    assert monitor.revision("test") is None
 
 
 def test_filters_editor_writes_and_hidden_paths(project: Path) -> None:
@@ -121,6 +170,18 @@ def test_filters_editor_writes_and_hidden_paths(project: Path) -> None:
                  assets / ".git" / "index", assets / "obj" / "build.txt"):
         assert not scanner._relevant(Change.deleted, path, [assets], log)
     assert scanner._relevant(Change.deleted, assets / "Example.cs", [assets], log)
+
+
+def test_directory_moved_into_assets_is_not_filtered(project: Path) -> None:
+    assets = project / "Assets"
+    incoming = project / "Prefabs"
+    incoming.mkdir()
+    (incoming / "Example.prefab").touch()
+    moved = incoming.rename(assets / incoming.name)
+    log = assets / "UnityMCP" / "Log"
+    # inotify can report just the directory, without any child events.
+    assert scanner._relevant(Change.added, moved, [assets], log)
+    assert not scanner._relevant(Change.modified, moved, [assets], log)
 
 
 def test_does_not_watch_remote_paths(
@@ -154,10 +215,13 @@ async def test_watcher_survives_reconnect_but_stops_after_disconnect(
     await registry.register("first", "Example", "123", "2022")
     state = monitor._get_state("Example@123")
     await registry.unregister("first")
+    first_timeout = registry._watcher_cleanup["123"]
     assert not state.stop.is_set()
     await registry.register("second", "Example", "123", "2022")
-    registry._release_watcher("Example", "123")
+    assert first_timeout.cancelled()
     assert not state.stop.is_set()
     await registry.unregister("second")
+    assert not registry._watcher_cleanup["123"].cancelled()
     registry._release_watcher("Example", "123")
+    assert "123" not in registry._watcher_cleanup
     assert state.stop.is_set()
