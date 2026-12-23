@@ -128,6 +128,11 @@ namespace MCPForUnity.Editor.Helpers
             }
             catch { }
 
+            // The TOML writer reads the saved preference. A CI session can force
+            // stdio without changing that preference, so do not write in that case.
+            if (EditorConfigurationCache.Instance.UseHttpTransport != EditorPrefs.GetBool(EditorPrefKeys.UseHttpTransport, true))
+                return "The session transport differs from the saved Unity transport preference.";
+
             string existingToml = string.Empty;
             if (File.Exists(configPath))
             {

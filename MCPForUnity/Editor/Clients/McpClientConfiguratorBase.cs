@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
@@ -474,6 +475,12 @@ namespace MCPForUnity.Editor.Clients
                     return client.status;
                 }
 
+                // These project overrides work with either transport. Other keys
+                // (including cwd or HTTP headers) may restrict a user-level switch.
+                if (project != null && user != null && project.Keys.All(key =>
+                        key is "startup_timeout_sec" or "tool_timeout_sec" or "enabled"))
+                    _projectRegistrationPath = null;
+
                 if (!string.IsNullOrEmpty(url))
                 {
                     client.configuredTransport = UrlsEqual(url, HttpEndpointUtility.GetRemoteMcpRpcUrl())
@@ -503,7 +510,7 @@ namespace MCPForUnity.Editor.Clients
                     client.SetStatus(McpStatus.Configured);
                     return client.status;
                 }
-                client.SetStatus(McpStatus.VersionMismatch, project != null
+                client.SetStatus(McpStatus.VersionMismatch, _projectRegistrationPath != null
                     ? $"Update the project-owned unityMCP version in {projectPath}."
                     : "Server version doesn't match the plugin. Re-configure to update.");
             }
@@ -522,17 +529,16 @@ namespace MCPForUnity.Editor.Clients
             var status = CheckStatus(attemptAutoRewrite: false);
             if (status == McpStatus.Error)
                 throw new InvalidOperationException(client.configStatus);
+            var requested = HttpEndpointUtility.GetCurrentServerTransport();
+            if (status == McpStatus.Configured && client.configuredTransport == requested) return;
             if (_projectRegistrationPath != null)
-            {
-                if (status == McpStatus.Configured) return;
                 throw new InvalidOperationException($"Update the project-owned unityMCP entry in {_projectRegistrationPath}.");
-            }
 
             string result = McpConfigurationHelper.ConfigureCodexClient(CurrentOsPath(), client);
             if (result != "Configured successfully")
                 throw new InvalidOperationException(result);
             client.SetStatus(McpStatus.Configured);
-            client.configuredTransport = HttpEndpointUtility.GetCurrentServerTransport();
+            client.configuredTransport = requested;
         }
 
         public override string GetManualSnippet()

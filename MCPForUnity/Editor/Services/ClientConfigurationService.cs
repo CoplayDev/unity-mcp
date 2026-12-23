@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using MCPForUnity.Editor.Clients;
+using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
+using UnityEditor;
 
 namespace MCPForUnity.Editor.Services
 {
@@ -48,15 +51,33 @@ namespace MCPForUnity.Editor.Services
             var summary = new ClientConfigurationSummary();
             foreach (var configurator in configurators)
             {
-                // The embedded-server migration runs at startup without a user
-                // action. Codex refreshes managed entries via StartupConfigRewrite.
-                if ((legacyMigration && configurator is CodexMcpConfigurator) || !configurator.IsInstalled)
+                if (!configurator.IsInstalled)
                 {
                     summary.SkippedCount++;
                     continue;
                 }
                 try
                 {
+                    if (legacyMigration && configurator is CodexMcpConfigurator codex)
+                    {
+                        // v7 wrote only the user file. StartupConfigRewrite cannot
+                        // upgrade its embedded launcher without replacing it.
+                        string path = McpConfigurationHelper.GetClientConfigPath(codex.Client);
+                        if (File.Exists(path) && CodexConfigHelper.TryParseCodexServer(
+                                File.ReadAllText(path), out var command, out var args) &&
+                            Path.GetFileName(command) is "uv" or "uv.exe" &&
+                            args?.Length == 4 && args[0] == "run" && args[1] == "--directory" && args[3] == "server.py")
+                        {
+                            summary.FailureCount++;
+                            summary.Messages.Add($"⚠ Codex: Replace the legacy unityMCP server.py entry in {path} manually.");
+                        }
+                        else
+                        {
+                            summary.SkippedCount++;
+                        }
+                        continue;
+                    }
+
                     // Always re-run configuration so core fields stay current
                     configurator.CheckStatus(attemptAutoRewrite: false);
                     ConfigureWithTransportCoercion(configurator);
@@ -75,7 +96,8 @@ namespace MCPForUnity.Editor.Services
 
         private static void ConfigureWithTransportCoercion(IMcpClientConfigurator configurator)
         {
-            bool originalHttp = EditorConfigurationCache.Instance.UseHttpTransport;
+            // Restore the saved preference, not the session-only CI override.
+            bool originalHttp = EditorPrefs.GetBool(EditorPrefKeys.UseHttpTransport, true);
             try
             {
                 CoerceTransportFor(configurator);

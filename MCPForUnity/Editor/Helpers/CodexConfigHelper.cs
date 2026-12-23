@@ -195,8 +195,11 @@ namespace MCPForUnity.Editor.Helpers
             command = commandNode?.AsString?.Value;
             args = null;
             if (urlNode != null)
-                return !string.IsNullOrWhiteSpace(url) && commandNode == null && argsNode == null;
-            if (string.IsNullOrWhiteSpace(command)) return false;
+                return !string.IsNullOrWhiteSpace(url) && commandNode == null && argsNode == null &&
+                    Field("env") == null && Field("env_vars") == null && Field("cwd") == null;
+            if (string.IsNullOrWhiteSpace(command) || Field("http_headers") != null ||
+                Field("env_http_headers") != null || Field("bearer_token_env_var") != null)
+                return false;
             if (argsNode == null) return true;
             if (argsNode is not TomlArray array || array.Children.Any(arg => arg is not TomlString))
                 return false;

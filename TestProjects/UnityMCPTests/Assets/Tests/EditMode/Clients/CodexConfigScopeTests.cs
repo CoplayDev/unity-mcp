@@ -94,7 +94,9 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(_project, _client.GetConfigPath());
             Assert.AreEqual(ConfiguredTransport.Http, _client.ConfiguredTransport);
             var summary = ClientConfigurationService.ConfigureDetectedClients(new[] { _client }, legacyMigration: false);
-            Assert.AreEqual(0, summary.FailureCount);
+            Assert.AreEqual(0, summary.SuccessCount);
+            Assert.AreEqual(1, summary.FailureCount);
+            StringAssert.Contains(_project, summary.Messages[0]);
             Assert.AreEqual(Unrelated, File.ReadAllText(_user));
             Assert.AreEqual(Http, File.ReadAllText(_project));
         }
@@ -113,15 +115,49 @@ namespace MCPForUnityTests.Editor.Clients
         [Test]
         public void ProjectTimeoutInheritsUserUrlWithoutRewritingEitherFile()
         {
+            EditorConfigurationCache.Instance.SetUseHttpTransport(true);
             const string project = "[mcp_servers.unityMCP]\nstartup_timeout_sec = 120\n";
             File.WriteAllText(_project, project);
             File.WriteAllText(_user, Http);
             Assert.AreEqual(McpStatus.Configured, _client.CheckStatus());
             Assert.AreEqual(ConfiguredTransport.Http, _client.ConfiguredTransport);
-            Assert.AreEqual(_project, _client.GetConfigPath());
+            Assert.AreEqual(_user, _client.GetConfigPath());
             _client.Configure();
             Assert.AreEqual(project, File.ReadAllText(_project));
             Assert.AreEqual(Http, File.ReadAllText(_user));
+        }
+
+        [Test]
+        public void ProjectTimeoutAllowsAnExplicitUserTransportChange()
+        {
+            const string project = "[mcp_servers.unityMCP]\nstartup_timeout_sec = 120\nenabled = false\n";
+            File.WriteAllText(_project, project);
+            File.WriteAllText(_user, Stdio);
+            EditorConfigurationCache.Instance.SetUseHttpTransport(true);
+            Assert.AreEqual(McpStatus.Configured, _client.CheckStatus());
+            Assert.AreEqual(Stdio, File.ReadAllText(_user));
+
+            McpClientConfigSection.ApplyManualConfiguration(_client);
+            Assert.IsTrue(CodexConfigHelper.TryParseCodexServer(File.ReadAllText(_user), out _, out _, out var url));
+            Assert.AreEqual(HttpEndpointUtility.GetMcpRpcUrl(), url);
+            Assert.AreEqual(project, File.ReadAllText(_project));
+        }
+
+        [TestCase("command = \"custom\"", true)]
+        [TestCase("cwd = \"/project\"", true)]
+        [TestCase("http_headers = { X = \"value\" }", false)]
+        public void ProjectTransportSettingsBlockIncompatibleWrites(string setting, bool switchToHttp)
+        {
+            string project = "[mcp_servers.unityMCP]\n" + setting + "\n";
+            string user = switchToHttp ? Stdio : Http;
+            File.WriteAllText(_project, project);
+            File.WriteAllText(_user, user);
+            EditorConfigurationCache.Instance.SetUseHttpTransport(switchToHttp);
+            Assert.AreEqual(McpStatus.Configured, _client.CheckStatus());
+            var error = Assert.Throws<InvalidOperationException>(() => _client.Configure());
+            StringAssert.Contains(_project, error.Message);
+            Assert.AreEqual(user, File.ReadAllText(_user));
+            Assert.AreEqual(project, File.ReadAllText(_project));
         }
 
         [Test]
@@ -134,6 +170,20 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(ConfiguredTransport.Stdio, _client.ConfiguredTransport);
             Assert.AreEqual(Generated, File.ReadAllText(_user));
             Assert.AreEqual(project, File.ReadAllText(_project));
+        }
+
+        [TestCase("env = { DEBUG = \"1\" }", true)]
+        [TestCase("http_headers = { X = \"value\" }", false)]
+        public void IncompatibleInheritedSettingsLeaveBothFilesUntouched(string setting, bool userHttp)
+        {
+            string project = "[mcp_servers.unityMCP]\n" + setting + "\n";
+            string user = userHttp ? Http : Stdio;
+            File.WriteAllText(_project, project);
+            File.WriteAllText(_user, user);
+            Assert.AreEqual(McpStatus.Error, _client.CheckStatus());
+            Assert.Throws<InvalidOperationException>(() => _client.Configure());
+            Assert.AreEqual(project, File.ReadAllText(_project));
+            Assert.AreEqual(user, File.ReadAllText(_user));
         }
 
         [TestCase(true)]
@@ -185,6 +235,21 @@ namespace MCPForUnityTests.Editor.Clients
         }
 
         [Test]
+        public void LegacyEmbeddedLaunchRequiresManualMigration()
+        {
+            const string legacy = "[mcp_servers.unityMCP]\ncommand = \"uv\"\n" +
+                "args = [\"run\", \"--directory\", \"/old/Server/src\", \"server.py\"]\n";
+            File.WriteAllText(_user, legacy);
+            var summary = ClientConfigurationService.ConfigureDetectedClients(new[] { _client }, legacyMigration: true);
+            Assert.AreEqual(1, summary.FailureCount);
+            Assert.AreEqual(0, summary.SuccessCount);
+            StringAssert.Contains("Codex", summary.Messages[0]);
+            StringAssert.Contains(_user, summary.Messages[0]);
+            Assert.AreEqual(legacy, File.ReadAllText(_user));
+            Assert.IsFalse(File.Exists(_project));
+        }
+
+        [Test]
         public void ConfigureCreatesOnlyAUserEntryWhenNoRegistrationExists()
         {
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
@@ -201,6 +266,18 @@ namespace MCPForUnityTests.Editor.Clients
 
         private const string Generated = "[mcp_servers.unityMCP]\ncommand = \"uvx\"\nstartup_timeout_sec = 60\n" +
             "args = [\"--from\", \"mcpforunityserver==1.2.3\", \"mcp-for-unity\", \"--transport\", \"stdio\"]\n";
+
+        [Test]
+        public void SessionStdioOverrideDoesNotRewriteAUserLaunchAsHttp()
+        {
+            File.WriteAllText(_user, Generated);
+            EditorConfigurationCache.Instance.SetUseHttpTransport(true);
+            EditorConfigurationCache.Instance.PinStdioForSession();
+            Assert.AreEqual(McpStatus.VersionMismatch, _client.CheckStatus());
+            Assert.Throws<InvalidOperationException>(() => MCPServiceLocator.Client.ConfigureClient(_client));
+            Assert.IsTrue(EditorPrefs.GetBool(EditorPrefKeys.UseHttpTransport));
+            Assert.AreEqual(Generated, File.ReadAllText(_user));
+        }
 
         [Test]
         public void GeneratedUserStdioCanRefreshOnlyWhenRequested()
