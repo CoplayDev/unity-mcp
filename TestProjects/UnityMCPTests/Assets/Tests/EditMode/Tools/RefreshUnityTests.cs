@@ -46,6 +46,24 @@ namespace MCPForUnityTests.Editor.Tools
                 "compile_started must be null when no compile was waited for");
         }
 
+        // isPlaying, isPlayingOrWillChangePlaymode: edit mode, play mode, entering, exiting.
+        [TestCase(false, false, true, TestName = "IsReadyForTools_EditMode_Ready")]
+        [TestCase(true, true, true, TestName = "IsReadyForTools_PlayMode_Ready")]
+        [TestCase(false, true, false, TestName = "IsReadyForTools_EnteringPlayMode_NotReady")]
+        [TestCase(true, false, false, TestName = "IsReadyForTools_ExitingPlayMode_NotReady")]
+        public void IsReadyForTools_PlayModeState(bool isPlaying, bool isPlayingOrWillChangePlaymode, bool expected)
+        {
+            Assert.AreEqual(expected, RefreshUnity.IsReadyForTools(false, false, false, isPlaying, isPlayingOrWillChangePlaymode));
+        }
+
+        [TestCase(true, false, false, TestName = "IsReadyForTools_Compiling_NotReady")]
+        [TestCase(false, true, false, TestName = "IsReadyForTools_AssetImport_NotReady")]
+        [TestCase(false, false, true, TestName = "IsReadyForTools_TestsRunning_NotReady")]
+        public void IsReadyForTools_BusyInPlayMode_NotReady(bool isCompiling, bool isUpdating, bool testsRunning)
+        {
+            Assert.IsFalse(RefreshUnity.IsReadyForTools(isCompiling, isUpdating, testsRunning, true, true));
+        }
+
         [Test]
         public void WaitForCompilationToStart_CounterAlreadyMoved_CompletesSynchronouslyTrue()
         {

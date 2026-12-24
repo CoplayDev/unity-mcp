@@ -253,6 +253,31 @@ namespace MCPForUnity.Editor.Tools
             return tcs.Task;
         }
 
+        /// <summary>
+        /// Whether the editor is settled enough for refresh_unity to report it ready.
+        /// Play mode itself counts as ready: the asset pipeline and the other tools keep
+        /// working in it, and the server's own readiness check (editor_state's blocking
+        /// reasons) already treats it so. Only the switch into or out of play mode does
+        /// not, since that can reload the domain; <paramref name="isPlaying"/> and
+        /// <paramref name="isPlayingOrWillChangePlaymode"/> disagree only during it.
+        /// Waiting out play mode as a whole held every refresh made while the game ran
+        /// until this wait's 60 s timeout, so the transport's 30 s one fired first: the
+        /// caller lost 30 s, got a timeout in place of the reply, and the late reply was
+        /// logged as "TCS ... was already completed".
+        /// </summary>
+        internal static bool IsReadyForTools(
+            bool isCompiling,
+            bool isUpdating,
+            bool testsRunning,
+            bool isPlaying,
+            bool isPlayingOrWillChangePlaymode)
+        {
+            return !isCompiling
+                && !isUpdating
+                && !testsRunning
+                && isPlaying == isPlayingOrWillChangePlaymode;
+        }
+
         private static Task WaitForUnityReadyAsync(TimeSpan timeout)
         {
             var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -275,10 +300,12 @@ namespace MCPForUnity.Editor.Tools
                         return;
                     }
 
-                    if (!EditorStateCache.GetActualIsCompiling()
-                        && !EditorApplication.isUpdating
-                        && !TestRunStatus.IsRunning
-                        && !EditorApplication.isPlayingOrWillChangePlaymode)
+                    if (IsReadyForTools(
+                            EditorStateCache.GetActualIsCompiling(),
+                            EditorApplication.isUpdating,
+                            TestRunStatus.IsRunning,
+                            EditorApplication.isPlaying,
+                            EditorApplication.isPlayingOrWillChangePlaymode))
                     {
                         EditorApplication.update -= Tick;
                         tcs.TrySetResult(true);
