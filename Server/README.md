@@ -267,6 +267,10 @@ For a shared server, set these environment variables before starting it.
 - `UNITY_MCP_WATCH_PACKAGES` lists exact external package directories that
   may also be watched if referenced by the project manifest.
 
+Nested directory links do not grant permission to watch their targets.
+On backends that follow links recursively, the HTTP server registers real
+directories individually and rebuilds that list when directories change.
+
 Use absolute paths separated by `;` on Windows or `:` on macOS and Linux.
 For projects outside this scope, including remote-hosted connections,
 `assets.external_changes_dirty` is `null`. Use `refresh_unity` to import changes explicitly.

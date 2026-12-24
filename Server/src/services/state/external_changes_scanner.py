@@ -207,6 +207,28 @@ def _changed_during_startup(
     return False
 
 
+def _watch_directories(roots: list[Path], log_dir: Path, stop: threading.Event) -> set[Path]:
+    """Enumerate real directories before registration, never through nested links."""
+    paths = set(roots)
+    pending = roots.copy()
+    while pending and not stop.is_set():
+        directory = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.name.startswith(".") or entry.name.lower() in _IGNORED_DIRS:
+                    continue
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                if (os.name == "nt" and
+                        entry.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    continue
+                path = Path(entry.path)
+                if path != log_dir:
+                    paths.add(path)
+                    pending.append(path)
+    return paths
+
+
 def _watch_project(project: Path, state: ExternalChangesState, started_ns: int) -> None:
     manifest = project / "Packages" / "manifest.json"
     log_dir = project / "Assets" / "UnityMCP" / "Log"
@@ -219,15 +241,26 @@ def _watch_project(project: Path, state: ExternalChangesState, started_ns: int) 
             if not roots:
                 state.stop.wait(_ROOT_CHECK_SECONDS)
                 continue
+            # Filters run too late to stop recursive inotify or polling from
+            # traversing a link. Native ReadDirectoryChangesW stays on the
+            # watched tree and avoids a Windows handle per directory.
+            http = config.transport_mode == "http"
+            force_poll = os.getenv("WATCHFILES_FORCE_POLLING", "").lower()
+            native_windows = os.name == "nt" and not polling and force_poll in ("", "false", "disable", "disabled")
+            recursive = not http or native_windows
+            paths = set(roots) if recursive else _watch_directories(roots, log_dir, state.stop)
+            if state.stop.is_set():
+                return
             check_at = time.monotonic() + _ROOT_CHECK_SECONDS
             for changes in watch(
-                *roots, stop_event=state.stop, debounce=150, step=25,
-                watch_filter=None, force_polling=polling, poll_delay_ms=2000,
+                *paths, stop_event=state.stop, debounce=150, step=25, recursive=recursive,
+                watch_filter=None, force_polling=False if http and native_windows else polling, poll_delay_ms=2000,
                 yield_on_timeout=True, rust_timeout=250,
             ):
                 # The first batch (even an empty timeout) confirms registration.
                 # Re-read the manifest here in case it changed during setup.
-                if state.registering and candidates != _watch_roots(project):
+                if state.registering and (candidates != _watch_roots(project) or
+                                          (not recursive and paths != _watch_directories(roots, log_dir, state.stop))):
                     state.mark_dirty(restarting=True)
                     break
                 if state.registering or time.monotonic() >= check_at:
@@ -235,11 +268,14 @@ def _watch_project(project: Path, state: ExternalChangesState, started_ns: int) 
                         state.mark_dirty(restarting=True)
                         break
                     check_at = time.monotonic() + _ROOT_CHECK_SECONDS
-                if any(Path(path) == manifest or (kind == Change.deleted and Path(path) in identities)
-                       for kind, path in changes):
+                events = [(kind, Path(path)) for kind, path in changes]
+                if any(path == manifest or (kind == Change.deleted and path in paths)
+                       or (not recursive and kind == Change.added and path.is_dir()
+                           and _relevant(kind, path, roots, log_dir))
+                       for kind, path in events):
                     state.mark_dirty(restarting=True)
                     break
-                if any(_relevant(kind, Path(path), roots, log_dir) for kind, path in changes):
+                if any(_relevant(kind, path, roots, log_dir) for kind, path in events):
                     state.mark_dirty()
                 elif state.registering:
                     # Rebuilds are already dirty. Only the first registration

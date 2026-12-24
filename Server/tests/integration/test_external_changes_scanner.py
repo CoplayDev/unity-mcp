@@ -381,6 +381,34 @@ def test_http_manual_launch_rejects_redirected_watch_roots(
     assert other not in scanner._watch_roots(project)
 
 
+def test_http_watcher_skips_nested_links_and_tracks_new_directories(
+    project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scanner.config, "transport_mode", "http")
+    monkeypatch.setenv("UNITY_MCP_WATCH_PROJECTS", str(project))
+    monkeypatch.setenv("WATCHFILES_POLL_DELAY_MS", "75")
+    monitor.configure_http_roots("localhost", None)
+    monitor.bind_http_project("test", str(project))
+    outside = project.parent / "Other"
+    outside.mkdir()
+    nested = project / "Assets" / "Nested"
+    nested.mkdir()
+    try:
+        (nested / "Linked").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("Creating directory symlinks is unavailable")
+    _start_clean(monitor, project)
+    (outside / "Unrelated.cs").touch()
+    time.sleep(0.5)
+    assert monitor.update_and_get("test")["external_changes_dirty"] is False
+    added = nested / "New"
+    added.mkdir()
+    _wait_for_dirty(monitor, True)
+    monitor.clear_dirty("test", monitor.revision("test"))
+    (added / "Local.cs").touch()
+    _wait_for_dirty(monitor, True)
+
+
 @pytest.mark.asyncio
 async def test_tcp_retirement_reconciles_edits_made_while_disconnected(
     project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
