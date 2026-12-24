@@ -27,24 +27,41 @@ def _in_pytest() -> bool:
     return bool(os.environ.get("PYTEST_CURRENT_TEST"))
 
 
-@dataclass(frozen=True)
-class RefreshRevision:
-    token: object
-    captured_ns: int
-
-
 @dataclass
-class ExternalChangesState:
-    project_root: Path | None = None
-    baseline_ns: int | None = None
-    registering: bool = False
-    resuming: bool = False
+class _ChangeRecord:
     dirty: bool = False
     dirty_since_unix_ms: int | None = None
     external_changes_last_seen_unix_ms: int | None = None
     last_cleared_unix_ms: int | None = None
+
+    def observe(self, now_ms: int) -> None:
+        self.external_changes_last_seen_unix_ms = now_ms
+        if self.dirty_since_unix_ms is None:
+            self.dirty_since_unix_ms = now_ms
+        self.dirty = True
+
+    def confirm(self, now_ms: int) -> None:
+        self.dirty = False
+        self.dirty_since_unix_ms = None
+        self.last_cleared_unix_ms = now_ms
+
+
+@dataclass(frozen=True)
+class RefreshRevision:
+    token: object
+    captured_ns: int
+    binding: _ChangeRecord | None = None
+
+
+@dataclass
+class ExternalChangesState(_ChangeRecord):
+    project_root: Path | None = None
+    baseline_ns: int | None = None
+    registering: bool = False
+    resuming: bool = False
     revision: object = field(default_factory=object)
-    acknowledged: dict[str, int] = field(default_factory=dict)
+    editors: dict[str, _ChangeRecord] = field(default_factory=dict)
+    last_importer: str | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     stop: threading.Event = field(default_factory=threading.Event)
     worker: threading.Thread | None = None
@@ -55,11 +72,20 @@ class ExternalChangesState:
             if not restarting:
                 self.resuming = False
             self.revision = object()
-            self.acknowledged.clear()
-            self.external_changes_last_seen_unix_ms = time.time_ns() // 1_000_000
-            if not self.dirty:
-                self.dirty = True
-                self.dirty_since_unix_ms = self.external_changes_last_seen_unix_ms
+            now_ms = time.time_ns() // 1_000_000
+            self.observe(now_ms)
+            for record in self.editors.values():
+                record.observe(now_ms)
+
+    def editor_record(self, project_hash: str) -> _ChangeRecord:
+        """Called under lock. Never copy another editor's activity timestamps."""
+        if project_hash not in self.editors:
+            # Keep one checkpoint per root, not an unbounded history of retired
+            # hashes. Only the last confirmed importer can reuse a clean baseline.
+            changed = self.external_changes_last_seen_unix_ms is not None
+            pending = self.dirty or (changed and self.last_importer != project_hash)
+            self.editors[project_hash] = _ChangeRecord(dirty=pending)
+        return self.editors[project_hash]
 
     def registration_failed(self) -> None:
         # No reconciliation is running during a retry delay. Allow a conservative
@@ -279,13 +305,16 @@ def _watch_directories(roots: list[Path], log_dir: Path, stop: threading.Event) 
 
 
 def _watch_project(project: Path, state: ExternalChangesState, started_ns: int) -> None:
+    # Keep the spelling supplied by TCP discovery across watch rebuilds. HTTP
+    # roots stay pinned to the canonical paths approved at server launch.
+    alias = project if config.transport_mode != "http" else None
     polling: bool | None = None
     while not state.stop.is_set():
         try:
             # A local TCP editor may have opened its project through an alias.
             # Canonicalize only the project itself, never its nested links.
-            if config.transport_mode != "http":
-                project = project.resolve(strict=True)
+            if alias is not None:
+                project = alias.resolve(strict=True)
             manifest = project / "Packages" / "manifest.json"
             log_dir = project / "Assets" / "UnityMCP" / "Log"
             candidates = _watch_roots(project)
@@ -324,7 +353,8 @@ def _watch_project(project: Path, state: ExternalChangesState, started_ns: int) 
                     state.mark_dirty(restarting=True)
                     break
                 if state.registering or time.monotonic() >= check_at:
-                    if identities != _root_ids(candidates):
+                    if ((alias is not None and alias.resolve() != project)
+                            or identities != _root_ids(candidates)):
                         state.mark_dirty(restarting=True)
                         break
                     check_at = time.monotonic() + _ROOT_CHECK_SECONDS
@@ -411,7 +441,7 @@ class ExternalChangesScanner:
         state = self._states.get(project)
         if state is not None:
             with state.lock:
-                state.acknowledged.pop(project_hash, None)
+                state.editors.pop(project_hash, None)
         if project not in self._http_bindings.values():
             self.retire(project)
 
@@ -448,6 +478,9 @@ class ExternalChangesScanner:
             self._http_bindings[key] = registered
             project = registered
         state = self._get_state(instance_id)
+        if config.transport_mode == "http":
+            with state.lock:
+                state.editor_record(key)
         if state.project_root == project and state.worker and state.worker.is_alive():
             return
         if state.project_root is not None and state.project_root != project:
@@ -472,7 +505,7 @@ class ExternalChangesScanner:
             # The old worker can still deliver a final batch. Keep its state
             # separate and invalidate refreshes dispatched before disconnect.
             self._states[instance_id] = replace(
-                state, worker=None, registering=True, resuming=True, revision=object(), acknowledged={},
+                state, worker=None, registering=True, resuming=True, revision=object(), editors={},
                 stop=threading.Event(), lock=threading.Lock(),
             )
 
@@ -510,14 +543,19 @@ class ExternalChangesScanner:
         with state.lock:
             if state.resuming and state.registering:
                 return None
-            return bool(reported or (state.dirty and instance_id.rpartition("@")[2] not in state.acknowledged))
+            record = state.editor_record(instance_id.rpartition("@")[2]) if isinstance(key, Path) else state
+            return bool(reported or record.dirty)
 
     def revision(self, instance_id: str) -> RefreshRevision | None:
-        if self._key(instance_id) is None:
+        key = self._key(instance_id)
+        if key is None:
             return None
         state = self._get_state(instance_id)
         with state.lock:
-            return None if state.registering else RefreshRevision(state.revision, time.time_ns())
+            if state.registering:
+                return None
+            binding = state.editor_record(instance_id.rpartition("@")[2]) if isinstance(key, Path) else None
+            return RefreshRevision(state.revision, time.time_ns(), binding)
 
     def clear_dirty(self, instance_id: str, revision: RefreshRevision | None) -> None:
         key = self._key(instance_id)
@@ -529,18 +567,20 @@ class ExternalChangesScanner:
         with state.lock:
             # A later edit or a replacement project was not covered by this refresh.
             if not state.registering and state.revision is revision.token:
-                if isinstance(key, Path) and state.dirty:
-                    state.acknowledged[instance_id.rpartition("@")[2]] = time.time_ns() // 1_000_000
-                    if any(root == key and owner not in state.acknowledged
-                           for owner, root in self._http_bindings.items()):
+                now_ms = time.time_ns() // 1_000_000
+                if isinstance(key, Path):
+                    owner = instance_id.rpartition("@")[2]
+                    record = state.editors.get(owner)
+                    if record is None or record is not revision.binding:
                         return
-                state.acknowledged.clear()
-                state.dirty = False
-                state.dirty_since_unix_ms = None
+                    record.confirm(now_ms)
+                    if any(other.dirty for other in state.editors.values()):
+                        return
+                    state.last_importer = owner
+                state.confirm(now_ms)
                 # A queued notification can still be lost at retirement. Recheck
                 # everything since dispatch, not just edits after the reply.
                 state.baseline_ns = revision.captured_ns
-                state.last_cleared_unix_ms = time.time_ns() // 1_000_000
 
     def update_and_get(self, instance_id: str) -> dict[str, int | bool | None]:
         if config.transport_mode == "http":
@@ -550,13 +590,13 @@ class ExternalChangesScanner:
                 return {"external_changes_dirty": None}
         state = self._get_state(instance_id)
         with state.lock:
-            cleared = state.acknowledged.get(instance_id.rpartition("@")[2])
-            dirty = state.dirty and cleared is None
+            record = (state.editor_record(instance_id.rpartition("@")[2])
+                      if config.transport_mode == "http" else state)
             return {
-                "external_changes_dirty": None if state.registering and not dirty else dirty,
-                "external_changes_last_seen_unix_ms": state.external_changes_last_seen_unix_ms,
-                "dirty_since_unix_ms": state.dirty_since_unix_ms if dirty else None,
-                "last_cleared_unix_ms": cleared if cleared is not None else state.last_cleared_unix_ms,
+                "external_changes_dirty": None if state.registering and not record.dirty else record.dirty,
+                "external_changes_last_seen_unix_ms": record.external_changes_last_seen_unix_ms,
+                "dirty_since_unix_ms": record.dirty_since_unix_ms,
+                "last_cleared_unix_ms": record.last_cleared_unix_ms,
             }
 
 

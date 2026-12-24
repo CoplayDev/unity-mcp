@@ -52,6 +52,8 @@ async def preflight(
         # If we cannot determine readiness, fall back to proceeding (tools already contain retry logic).
         return None
 
+    if isinstance(state, dict) and state.get("error") == "instance_mismatch":
+        return MCPResponse(**state)
     if not isinstance(state, dict) or not state.get("success", False):
         # Unknown state; proceed rather than blocking (avoids false positives when Unity is reachable but status isn't).
         return None
@@ -79,6 +81,11 @@ async def preflight(
                     refreshed = MCPResponse(**refreshed)
                 if not refreshed.success:
                     return refreshed
+                if isinstance(refreshed.data, dict) and refreshed.data.get("import_confirmed") is False:
+                    return MCPResponse(
+                        success=False, error="refresh_unconfirmed",
+                        message="Unity did not confirm import. Run refresh_unity with compile='none' before retrying.",
+                    )
             except Exception:
                 return _busy("refresh_failed", 250)
 

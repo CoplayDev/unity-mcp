@@ -268,7 +268,8 @@ For a shared server, set these environment variables before starting it.
   If Unity opens the project through a directory alias, list the spelling
   used by Unity. The server recognizes both that alias and its resolved
   directory. It also recognizes the launcher's alias for an approved root.
-  Matching connections share a watcher and acknowledge changes independently.
+  Matching connections share a watcher. Each has its own change and refresh
+  timestamps, starting when it joins. One editor cannot clear another's edits.
 - `UNITY_MCP_WATCH_PACKAGES` lists exact external package directories that
   may also be watched if referenced by the project manifest.
 
@@ -296,14 +297,23 @@ they appear.
 
 The local HTTP server releases a disconnected editor's registration after
 60 seconds and stops the watcher when the last registration is released.
+After expiry, only a project checkpoint and the last confirmed importer
+are retained. An editor returning to a project with recorded changes may
+need one extra refresh if another editor last confirmed import.
 In stdio mode the server checks for missing TCP editors once a minute while
-watchers are active. In both modes the running server keeps pending changes
+watchers are active. It rechecks the original project path at each root
+check so a retargeted project alias can move the watch. HTTP approvals stay
+pinned to the directories resolved at server launch.
+In both modes the running server keeps pending changes
 and checks for edits made while disconnected on the next state read for that
 project. While that reconnect check is running, tools that require an automatic
 refresh return `busy` with reason `checking_external_changes` and a retry delay.
 If registration fails, those tools can request a conservative refresh while
 the worker retries. The dirty flag stays set until watching resumes.
-Only a refresh that imports assets (`assets` or `all`) can clear that flag.
+Only a confirmed refresh that imports assets (`assets` or `all`) can clear
+that flag. If the reply is lost during compilation, a recovered connection
+can report `import_confirmed=false`. Run `refresh_unity` with `compile="none"`
+to confirm import before retrying a dependent tool.
 State reads remain available. If the server cannot finish sending a refresh,
 pending edits remain dirty and the caller can retry. Tools that require the
 refresh stop on failure. A refresh and its readiness checks target the same

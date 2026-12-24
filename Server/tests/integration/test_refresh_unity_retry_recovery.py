@@ -12,6 +12,25 @@ from .test_helpers import DummyContext
 
 
 @pytest.mark.asyncio
+async def test_bridge_cannot_select_another_editors_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.config import config
+    from services.resources import editor_state
+    from services.tools import preflight
+
+    monkeypatch.setattr(config, "transport_mode", "http")
+    monkeypatch.setattr(preflight, "_in_pytest", lambda: False)
+    ctx = DummyContext()
+    await ctx.set_state("unity_instance", "A@abc")
+    state = {"success": True, "data": {"unity": {"instance_id": "B@def"}}}
+    monkeypatch.setattr(editor_state.unity_transport, "send_with_unity_instance", AsyncMock(return_value=state))
+    history = Mock()
+    monkeypatch.setattr(external_changes_scanner, "update_and_get", history)
+    gate = await preflight.preflight(ctx, refresh_if_dirty=True)
+    assert not gate.success and gate.error == "instance_mismatch"
+    history.assert_not_called()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["send", "disconnect", "timeout", "reply_before_send_error"])
 async def test_http_refresh_distinguishes_send_failure_from_lost_reply(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str,
@@ -48,7 +67,9 @@ async def test_http_refresh_distinguishes_send_failure_from_lost_reply(
     socket.send_json.assert_awaited_once()
     assert not PluginHub._pending
     assert result.success is (failure != "send")
-    assert state.dirty is (failure == "send")
+    assert state.dirty is (failure != "reply_before_send_error")
+    if failure in {"disconnect", "timeout"}:
+        assert result.data["import_confirmed"] is False
     if failure == "send":
         assert result.data["reason"] == "send_failed"
     if failure == "reply_before_send_error":
@@ -138,6 +159,9 @@ async def test_preflight_guards_reconciliation_and_refresh_failure(monkeypatch: 
     gate = await preflight.preflight(ctx, refresh_if_dirty=True)
     assert gate.error == "send_failed"
     refresh.assert_awaited_once()
+    refresh.return_value = MCPResponse(success=True, data={"import_confirmed": False})
+    gate = await preflight.preflight(ctx, refresh_if_dirty=True)
+    assert gate.error == "refresh_unconfirmed"
     refresh.return_value = MCPResponse(success=True)
     assert await preflight.preflight(ctx, refresh_if_dirty=True) is None
 
@@ -245,11 +269,37 @@ async def test_refresh_preserves_edits_during_dispatch(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [False, True])
+async def test_no_import_ack_for_lost_default_editor_reply(
+    monkeypatch: pytest.MonkeyPatch, wait: bool,
+) -> None:
+    from types import SimpleNamespace
+    from core.config import config
+    import services.tools.refresh_unity as mod
+
+    inst = "First@123"
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    pool = mod._legacy_conn.UnityConnectionPool()
+    pool._default_instance_id = inst
+    editors = [SimpleNamespace(id=inst), SimpleNamespace(id="Second@456")]
+    monkeypatch.setattr(pool, "discover_all_instances", lambda: editors)
+    monkeypatch.setattr(mod._legacy_conn, "get_unity_connection_pool", lambda: pool)
+    state = ExternalChangesState(dirty=True)
+    monkeypatch.setitem(external_changes_scanner._states, inst, state)
+    send = AsyncMock(return_value=MCPResponse(success=False, error="timeout receiving Unity reply"))
+    ready = AsyncMock(return_value=(True, 0.1))
+    monkeypatch.setattr(mod._legacy_conn, "async_send_command_with_retry", send)
+    monkeypatch.setattr(mod, "wait_for_editor_ready", ready)
+    result = await mod.refresh_unity(DummyContext(), compile="request", wait_for_ready=wait)
+    assert send.await_args.kwargs["instance_id"] == inst
+    assert ready.await_count == int(wait)
+    assert state.dirty and state.last_cleared_unix_ms is None
+    assert result.data["import_confirmed"] is False
+
+
+@pytest.mark.asyncio
 async def test_refresh_unity_recovers_from_retry_disconnect(monkeypatch):
-    """
-    Option A: if Unity disconnects and the transport returns hint=retry, refresh_unity(wait_for_ready=true)
-    should poll readiness and then return success + clear external dirty.
-    """
+    """Recover readiness after a disconnect without claiming asset import."""
     from services.tools.refresh_unity import refresh_unity
 
     ctx = DummyContext()
@@ -257,7 +307,7 @@ async def test_refresh_unity_recovers_from_retry_disconnect(monkeypatch):
 
     # Seed dirty state
     inst = "UnityMCPTests@cc8756d4cce0805a"
-    external_changes_scanner._states[inst] = ExternalChangesState(dirty=True, dirty_since_unix_ms=1)
+    monkeypatch.setitem(external_changes_scanner._states, inst, ExternalChangesState(dirty=True, dirty_since_unix_ms=1))
 
     async def fake_send_with_unity_instance(send_fn, unity_instance, command_type, params, **kwargs):
         if command_type == "refresh_unity":
@@ -274,7 +324,7 @@ async def test_refresh_unity_recovers_from_retry_disconnect(monkeypatch):
     assert payload["success"] is True
     assert payload.get("data", {}).get("recovered_from_disconnect") is True
 
-    # Dirty should be cleared
-    assert external_changes_scanner._states[inst].dirty is False
+    assert payload["data"]["import_confirmed"] is False
+    assert external_changes_scanner._states[inst].dirty is True
 
 

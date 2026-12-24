@@ -52,6 +52,8 @@ async def wait_for_editor_ready(
         try:
             state_resp = await editor_state.get_editor_state(ctx)
             state = state_resp.model_dump() if hasattr(state_resp, "model_dump") else state_resp
+            if isinstance(state, dict) and state.get("error") == "instance_mismatch":
+                raise _EditorMismatch(expected_instance)
             data = (state or {}).get("data") if isinstance(state, dict) else None
             advice = (data or {}).get("advice") if isinstance(data, dict) else None
             if expected_instance and isinstance(data, dict):
@@ -302,15 +304,20 @@ async def refresh_unity(
                 data={"timeout": True, "wait_seconds": 60.0},
             )
 
-    # Unity skips AssetDatabase.Refresh for scripts-only requests.
-    if inst and scope in {"assets", "all"} and revision is not None:
-        external_changes_scanner.clear_dirty(inst, revision)
-
     if recovered_from_disconnect:
+        # Readiness proves the editor is available, not that this import ran.
+        # Keep pending changes and avoid replaying a possibly sent compile.
         return MCPResponse(
             success=True,
-            message="Refresh recovered after Unity disconnect/retry; editor is ready.",
-            data={"recovered_from_disconnect": True},
+            message="Unity's refresh reply was lost. Asset import is unconfirmed.",
+            data={"recovered_from_disconnect": True, "import_confirmed": False},
         )
+
+    # Unity skips AssetDatabase.Refresh for scripts-only requests.
+    result = response_dict.get("data")
+    skipped = isinstance(result, dict) and result.get("refresh_triggered") is False
+    if (inst and scope in {"assets", "all"} and revision is not None
+            and response_dict.get("success") is True and not skipped):
+        external_changes_scanner.clear_dirty(inst, revision)
 
     return MCPResponse(**response_dict) if isinstance(response, dict) else response

@@ -485,6 +485,74 @@ def test_verified_editors_share_one_watcher_but_acknowledge_independently(
     assert not worker.is_alive()
 
 
+def test_http_refresh_history_is_private_and_pending_work_survives_release(
+    project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scanner.config, "transport_mode", "http")
+    monkeypatch.setenv("UNITY_MCP_WATCH_PROJECTS", str(project))
+    monitor.configure_http_roots("localhost", None)
+
+    def attach(key: str) -> None:
+        monitor.bind_http_project(key, str(project))
+        monitor.set_project_root(key, str(project))
+
+    attach("test")
+    root = monitor._get_state("test")
+    root.mark_dirty()
+    monitor.clear_dirty("test", monitor.revision("test"))
+    first = monitor.update_and_get("test")
+    assert first["last_cleared_unix_ms"] is not None
+    assert first["external_changes_last_seen_unix_ms"] is not None
+    attach("second")
+    other = monitor.update_and_get("second")
+    assert other["external_changes_last_seen_unix_ms"] is None
+    assert other["last_cleared_unix_ms"] is None
+    assert other["dirty_since_unix_ms"] is None
+
+    root.mark_dirty()
+    monitor.clear_dirty("test", monitor.revision("test"))
+    first_clear = monitor.update_and_get("test")["last_cleared_unix_ms"]
+    time.sleep(0.03)
+    monitor.clear_dirty("second", monitor.revision("second"))
+    assert monitor.update_and_get("second")["last_cleared_unix_ms"] > first_clear
+    assert monitor.update_and_get("test")["last_cleared_unix_ms"] == first_clear
+
+    root.mark_dirty()
+    stale = monitor.revision("second")
+    monitor.release_http_project("second")
+    monitor.clear_dirty("test", monitor.revision("test"))
+    attach("second")
+    monitor.clear_dirty("second", stale)
+    assert monitor.preflight_dirty("second", None) is True
+    assert monitor.preflight_dirty("test", None) is False
+    assert monitor.update_and_get("second")["external_changes_dirty"] is True
+    assert monitor.update_and_get("second")["last_cleared_unix_ms"] is None
+    monitor.clear_dirty("second", monitor.revision("second"))
+    assert monitor.preflight_dirty("second", None) is False
+
+
+def test_stdio_follows_retargeted_project_alias(
+    project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scanner, "_ROOT_CHECK_SECONDS", 0.1)
+    alias = project.parent / "Current"
+    replacement = project.parent / "Other"
+    (replacement / "Assets").mkdir(parents=True)
+    try:
+        alias.symlink_to(project, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory links not supported")
+    time.sleep(0.03)
+    monitor.set_project_root("test", str(alias))
+    _wait_for_dirty(monitor, False)
+    alias.unlink()
+    alias.symlink_to(replacement, target_is_directory=True)
+    _wait_for_dirty(monitor, True)
+    monitor.clear_dirty("test", monitor.revision("test"))
+    (replacement / "Assets" / "New.cs").touch()
+    _wait_for_dirty(monitor, True)
+
+
 @pytest.mark.parametrize("transport", ["http", "stdio", "launcher"])
 def test_project_opened_through_approved_ancestor_alias(
     project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch, transport: str,
