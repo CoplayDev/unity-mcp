@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Threading;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Localization;
 using MCPForUnity.Editor.Security;
 using MCPForUnity.Editor.Services.AssetGen;
 using MCPForUnity.Editor.Services.AssetGen.Import;
@@ -119,18 +120,18 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             if (formatDropdown != null)
             {
                 formatDropdown.choices = new List<string> { "glb", "fbx", "obj" };
-                formatDropdown.tooltip = "Default container format for generated 3D models.";
+                formatDropdown.tooltip = L("Default container format for generated 3D models.");
             }
 
             if (outputRootField != null)
             {
                 outputRootField.tooltip =
-                    $"Project-relative folder where generated assets are written. Empty = {AssetGenPrefs.DefaultOutputRoot}.";
+                    L("Project-relative folder where generated assets are written. Empty = ") + AssetGenPrefs.DefaultOutputRoot + ".";
             }
 
             if (autoNormalizeToggle != null)
             {
-                autoNormalizeToggle.tooltip = "Uniformly scale imported models to the target size on import.";
+                autoNormalizeToggle.tooltip = L("Uniformly scale imported models to the target size on import.");
             }
 
             SyncFromPrefs();
@@ -167,7 +168,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             if (refreshButton != null)
             {
                 refreshButton.tooltip =
-                    "Refresh fal image, sound and 3D models, and OpenRouter images.";
+                    L("Refresh fal image, sound and 3D models, and OpenRouter images.");
                 refreshButton.clicked += OnRefreshClicked;
             }
         }
@@ -195,7 +196,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
         private async Task RefreshCatalog(bool force)
         {
             refreshButton?.SetEnabled(false);
-            if (refreshStatusLabel != null) SetStatus(refreshStatusLabel, "Checking model catalogs…", true);
+            if (refreshStatusLabel != null) SetStatus(refreshStatusLabel, L("Checking model catalogs…"), true);
             try
             {
                 // A committed refresh raises Changed, which rebuilds only the affected model controls;
@@ -205,7 +206,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
                 string error = FalModelCatalog.LastError("image") ?? FalModelCatalog.LastError("audio") ?? FalModelCatalog.LastError("model") ?? OpenRouterModelCatalog.LastError;
                 string verified = FalModelCatalog.VerifiedAt("audio") ?? FalModelCatalog.VerifiedAt("image");
                 string when = DateTime.TryParse(verified, out var time) ? time.ToLocalTime().ToString("g") : "unknown";
-                string label = error != null ? error : "Catalogs checked " + when + " · refreshed automatically every 24 hours";
+                string label = error != null ? error : L("Catalogs checked ") + when + L(" · refreshed automatically every 24 hours");
                 if (refreshStatusLabel != null) SetStatus(refreshStatusLabel, label, error == null);
             }
             finally { refreshButton?.SetEnabled(true); }
@@ -244,7 +245,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             modelEnableToggles.Clear();
             modelControls.Clear();
 
-            var modelPanel = AddCategoryPanel("3D Models");
+            var modelPanel = AddCategoryPanel(L("3D Models"));
             foreach (var provider in ModelProviders)
             {
                 if (provider.Id == "fal")
@@ -258,13 +259,13 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
                 modelEnableToggles.Add((provider.Id, toggle));
             }
 
-            var imagePanel = AddCategoryPanel("2D Images");
+            var imagePanel = AddCategoryPanel(L("2D Images"));
             foreach (var provider in ImageProviders)
             {
                 AddProviderRow(imagePanel, provider.Id, provider.Label, "image");
             }
 
-            var audioPanel = AddCategoryPanel("Sound (fal.ai)");
+            var audioPanel = AddCategoryPanel(L("Sound (fal.ai)"));
             AddSharedFalRow(audioPanel, "audio", "fal (audio)");
         }
 
@@ -403,7 +404,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
                 catch (Exception ex)
                 {
                     if (id != "rodin") McpLog.Warn($"Failed to store {id} key: {ex.Message}");
-                    SetStatus(statusLabel, "save failed", false);
+                    SetStatus(statusLabel, L("save failed"), false);
                 }
             }
 
@@ -447,7 +448,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
         }
 
         /// <summary>
-        /// Adds a "Model" dropdown + metadata line for a (kind, provider) pair, if the catalog has
+        /// Adds a L("Model") dropdown + metadata line for a (kind, provider) pair, if the catalog has
         /// any models for it. The dropdown shows friendly labels; the pref stores the model id.
         /// Selecting a model becomes the default that generate_* uses when no explicit model is passed.
         /// </summary>
@@ -461,7 +462,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
                 // Same .setting-row / .setting-label layout as the Model row below, so both align.
                 var searchRow = new VisualElement();
                 searchRow.AddToClassList("setting-row");
-                var searchLabel = new Label("Search");
+                var searchLabel = new Label(L("Search"));
                 searchLabel.AddToClassList("setting-label");
                 searchRow.Add(searchLabel);
 
@@ -498,7 +499,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             if (selected != null && !models.Contains(selected)) models.Insert(0, selected);
             if (models.Count == 0)
             {
-                parent.Add(new Label("No models found. Clear the search or refresh the catalog."));
+                parent.Add(new Label(L("No models found. Clear the search or refresh the catalog.")));
                 return;
             }
 
@@ -507,7 +508,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
 
             int selectedIndex = selected == null ? choices.Count : models.IndexOf(selected);
             if (selected == null)
-                choices.Add(string.IsNullOrEmpty(selectedId) ? "Choose a model" : "Saved model unavailable — choose another (" + selectedId + ")");
+                choices.Add(string.IsNullOrEmpty(selectedId) ? L("Choose a model") : L("Saved model unavailable — choose another (") + selectedId + ")");
 
             // Lay the dropdown out like the Format row: a horizontal .setting-row (align-items:center,
             // min-height:24px) with a .setting-label + a label-less DropdownField. Adding the dropdown
@@ -515,7 +516,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             var dropdownRow = new VisualElement();
             dropdownRow.AddToClassList("setting-row");
 
-            var modelLabel = new Label("Model");
+            var modelLabel = new Label(L("Model"));
             modelLabel.AddToClassList("setting-label");
             dropdownRow.Add(modelLabel);
 
@@ -530,7 +531,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
 
             if (matches.Count > MenuLimit)
             {
-                var more = new Label($"The menu shows {MenuLimit} of {matches.Count} models. Use Search to find the others.");
+                var more = new Label(L("The menu shows ") + MenuLimit + L(" of ") + matches.Count + L(" models. Use Search to find the others."));
                 more.AddToClassList("help-text");
                 more.style.whiteSpace = WhiteSpace.Normal;
                 parent.Add(more);
@@ -553,8 +554,8 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
                 UpdateModelMeta(meta, selected);
                 if (verifyErrors.TryGetValue(key, out var failure) && failure.Id == selected.Id) ShowVerifyError(meta, failure.Error);
             }
-            else if (string.IsNullOrEmpty(selectedId)) meta.text = "Choose a model before generating.";
-            else meta.text = "Your saved selection is preserved. Choose an available model before generating.";
+            else if (string.IsNullOrEmpty(selectedId)) meta.text = L("Choose a model before generating.");
+            else meta.text = L("Your saved selection is preserved. Choose an available model before generating.");
 
             dropdown.RegisterValueChangedCallback(evt =>
             {
@@ -572,7 +573,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
         private async Task VerifySelection(ModelEntry picked, Label meta)
         {
             string key = picked.Kind + "/" + picked.Provider;
-            meta.text = "Checking compatibility…";
+            meta.text = L("Checking compatibility…");
             try
             {
                 string apiKey = null;
@@ -586,7 +587,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             catch (Exception error)
             {
                 if (AssetGenPrefs.GetSelectedModel(picked.Kind, picked.Provider) != picked.Id) return;
-                string message = "Compatibility check failed: " + SecretRedactor.Scrub(error.Message);
+                string message = L("Compatibility check failed: ") + SecretRedactor.Scrub(error.Message);
                 verifyErrors[key] = (picked.Id, message);
                 ShowVerifyError(meta, message);
             }
@@ -629,7 +630,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             header.Add(nameLabel);
 
             bool hasFal = HasKey("fal");
-            var status = new Label(hasFal ? "key present ✓ (shared with 2D fal)" : "no fal key — set it in 2D Images");
+            var status = new Label(hasFal ? L("key present ✓ (shared with 2D fal)") : L("no fal key — set it in 2D Images"));
             status.AddToClassList("help-text");
             status.style.color = hasFal ? new Color(0.4f, 0.8f, 0.4f) : new Color(0.7f, 0.7f, 0.7f);
             status.style.flexGrow = 1;
@@ -664,11 +665,11 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             // Only surface the "≤Ns" hint for models with an actual duration control (DurationField);
             // Lyria advertises a max but takes no duration input, so showing a hint would mislead.
             if (m.MaxDurationSeconds > 0f && !string.IsNullOrEmpty(m.DurationField)) parts.Add($"≤{m.MaxDurationSeconds:0}s");
-            if (m.Loopable) parts.Add("loopable");
+            if (m.Loopable) parts.Add(L("loopable"));
             // Only live-catalog providers have a verification state; Tripo/Meshy/Rodin are bundled by design.
             if (m.Provider == "fal" || m.Provider == "openrouter")
-                parts.Add(m.VerifiedAt != null ? "compatibility verified" : m.FromRefresh ? "discovered · checked before generation" : "bundled · checked before generation");
-            if (!string.IsNullOrEmpty(m.LicenseType)) parts.Add("license: " + m.LicenseType);
+                parts.Add(m.VerifiedAt != null ? L("compatibility verified") : m.FromRefresh ? L("discovered · checked before generation") : L("bundled · checked before generation"));
+            if (!string.IsNullOrEmpty(m.LicenseType)) parts.Add(L("license: ") + m.LicenseType);
             label.text = string.Join(" · ", parts);
             label.tooltip = m.ModelUrl ?? m.Id;
             label.RemoveFromClassList("warning-banner-text");
@@ -700,6 +701,8 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             try { return SecureKeyStore.Current.Has(id); }
             catch { return false; }
         }
+
+        private static string L(string text) => McpLocalization.T(text);
 
         private static string NormalizeFormat(string format)
         {
