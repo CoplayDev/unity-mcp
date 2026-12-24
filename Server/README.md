@@ -265,9 +265,10 @@ For a shared server, set these environment variables before starting it.
 
 - `UNITY_MCP_WATCH_PROJECTS` replaces the default with exact project roots.
   The registered project path and the path returned by the editor must match.
-  Registration alone does not reserve a watcher. The first matching editor
-  state read claims it. Once released, a different connected editor can
-  claim it on the next matching read without reconnecting.
+  If Unity opens the project through a directory alias, list the spelling
+  used by Unity. The server recognizes both that alias and its resolved
+  directory. It also recognizes the launcher's alias for an approved root.
+  Matching connections share a watcher and acknowledge changes independently.
 - `UNITY_MCP_WATCH_PACKAGES` lists exact external package directories that
   may also be watched if referenced by the project manifest.
 
@@ -293,16 +294,23 @@ State reads never wait for the scan. The worker periodically checks just the
 root directories so missing packages and recreated roots can be watched when
 they appear.
 
-The local HTTP server stops a disconnected editor's watcher after 60 seconds.
+The local HTTP server releases a disconnected editor's registration after
+60 seconds and stops the watcher when the last registration is released.
 In stdio mode the server checks for missing TCP editors once a minute while
 watchers are active. In both modes the running server keeps pending changes
 and checks for edits made while disconnected on the next state read for that
 project. While that reconnect check is running, tools that require an automatic
 refresh return `busy` with reason `checking_external_changes` and a retry delay.
+If registration fails, those tools can request a conservative refresh while
+the worker retries. The dirty flag stays set until watching resumes.
+Only a refresh that imports assets (`assets` or `all`) can clear that flag.
 State reads remain available. If the server cannot finish sending a refresh,
 pending edits remain dirty and the caller can retry. Tools that require the
 refresh stop on failure. A refresh and its readiness checks target the same
-editor. If that editor disappears from TCP discovery, the server stops
+editor. On each new pooled TCP socket, the server checks the project's
+Assets path with a read-only request before sending the caller's command.
+This guards against port reuse by another editor, not impersonation by a
+malicious server. If the editor disappears from discovery, the server stops
 retrying its old port.
 Reconnection checks start at refresh dispatch so an edit made while Unity
 was refreshing can still be detected after a disconnect.

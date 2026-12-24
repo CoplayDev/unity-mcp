@@ -302,7 +302,8 @@ async def refresh_unity(
                 data={"timeout": True, "wait_seconds": 60.0},
             )
 
-    if inst and revision is not None:
+    # Unity skips AssetDatabase.Refresh for scripts-only requests.
+    if inst and scope in {"assets", "all"} and revision is not None:
         external_changes_scanner.clear_dirty(inst, revision)
 
     if recovered_from_disconnect:

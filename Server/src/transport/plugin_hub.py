@@ -430,9 +430,9 @@ class PluginHub(WebSocketEndpoint):
             try:
                 await websocket.send_json(msg.model_dump())
             except Exception:
-                # No one will await the response future after a failed send.
-                if not future.cancel() and not future.cancelled():
-                    future.exception()  # A simultaneous disconnect may have already failed it.
+                # The receive loop can complete before the socket finishes draining.
+                if not future.cancel() and not future.cancelled() and future.exception() is None:
+                    return future.result()
                 if command_type == "refresh_unity":
                     return cls._unavailable_retry_response("send_failed")
                 raise

@@ -173,6 +173,30 @@ def test_watch_failures_invalidate_each_refresh(
     assert monitor.revision("test") is None
 
 
+def test_failed_reconnect_allows_refresh_without_acknowledgement(
+    project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monitor._get_state("test")
+    monitor.retire("test")
+    state = monitor._get_state("test")
+    assert monitor.preflight_dirty("test", None) is None
+    attempts = []
+
+    def denied(*args, **kwargs):
+        attempts.append(True)
+        if len(attempts) == 2:
+            state.stop.set()
+        raise PermissionError("no access")
+
+    monkeypatch.setattr(scanner, "watch", denied)
+    monkeypatch.setattr(state.stop, "wait", lambda _: None)
+    scanner._watch_project(project, state, time.time_ns())
+    assert len(attempts) == 2
+    assert monitor.preflight_dirty("test", None) is True
+    assert monitor.revision("test") is None
+    assert state.dirty
+
+
 def test_recovering_watcher_exposes_pending_edit_without_acknowledging_it(
     monitor: ExternalChangesScanner,
 ) -> None:
@@ -266,7 +290,7 @@ def test_replacing_project_stops_old_worker(project: Path, monitor: ExternalChan
     assert previous.worker is not None
     previous.worker.join(timeout=5)
     assert not previous.worker.is_alive()
-    assert not monitor.update_and_get("test")["external_changes_dirty"]
+    assert monitor.update_and_get("test")["external_changes_dirty"] is None
 
 
 @pytest.mark.asyncio
@@ -428,7 +452,7 @@ def test_http_manual_launch_rejects_redirected_watch_roots(
     assert other not in scanner._watch_roots(project)
 
 
-def test_http_registration_does_not_reserve_root_before_state_read(
+def test_verified_editors_share_one_watcher_but_acknowledge_independently(
     project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(scanner.config, "transport_mode", "http")
@@ -440,16 +464,48 @@ def test_http_registration_does_not_reserve_root_before_state_read(
     monitor.set_project_root("B@second", str(project))
     assert monitor._http_bindings == {"second": project}
     monitor.set_project_root("A@first", str(project))
-    assert monitor.revision("A@first") is None
-    worker = monitor._get_state("B@second").worker
-    monitor.release_http_project("second")
+    state = monitor._get_state("B@second")
+    assert state is monitor._get_state("A@first")
+    worker = state.worker
     assert worker is not None
-    worker.join(timeout=5)
-    assert not worker.is_alive()
-    # A is still connected and can claim the released root on its next read.
-    monitor.set_project_root("A@first", str(project))
+    state.mark_dirty()
+    monitor.clear_dirty("B@second", monitor.revision("B@second"))
+    assert monitor.preflight_dirty("A@first", None) is True
+    assert monitor.preflight_dirty("B@second", None) is False
+    assert monitor.update_and_get("A@first")["external_changes_dirty"] is True
+    assert monitor.update_and_get("B@second")["external_changes_dirty"] is False
+    monitor.release_http_project("second")
+    assert not state.stop.is_set()
     assert monitor._http_bindings == {"first": project}
     assert len(monitor._states) == 1
+    monitor.clear_dirty("A@first", monitor.revision("A@first"))
+    assert not state.dirty
+    monitor.release_http_project("first")
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+
+
+@pytest.mark.parametrize("transport", ["http", "stdio", "launcher"])
+def test_project_opened_through_approved_ancestor_alias(
+    project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch, transport: str,
+) -> None:
+    alias = project.parent / "Alias"
+    try:
+        alias.symlink_to(project.parent, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory links not supported")
+    path = alias / project.name
+    if transport != "stdio":
+        monkeypatch.setattr(scanner.config, "transport_mode", "http")
+        pidfile = path / "Library" / "MCPForUnity" / "RunState" / "mcp_http_8080.pid"
+        monkeypatch.setenv("UNITY_MCP_WATCH_PROJECTS", str(project if transport == "launcher" else path))
+        monitor.configure_http_roots("localhost", str(pidfile) if transport == "launcher" else None)
+        monitor.bind_http_project("test", str(path))
+    time.sleep(0.03)
+    monitor.set_project_root("test", str(path))
+    _wait_for_dirty(monitor, False)
+    (project / "Assets" / "Local.asset").touch()
+    _wait_for_dirty(monitor, True)
 
 
 def test_http_watcher_skips_nested_links_and_tracks_new_directories(

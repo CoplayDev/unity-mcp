@@ -12,7 +12,7 @@ from .test_helpers import DummyContext
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["send", "disconnect", "timeout"])
+@pytest.mark.parametrize("failure", ["send", "disconnect", "timeout", "reply_before_send_error"])
 async def test_http_refresh_distinguishes_send_failure_from_lost_reply(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str,
 ) -> None:
@@ -36,6 +36,9 @@ async def test_http_refresh_distinguishes_send_failure_from_lost_reply(
         if failure == "send":
             raise ConnectionAbortedError("send aborted")
         pending = PluginHub._pending[message["id"]]["future"]
+        if failure == "reply_before_send_error":
+            pending.set_result({"success": True, "data": {"received": True}})
+            raise ConnectionAbortedError("socket closed while draining")
         error = PluginDisconnectedError("disconnected") if failure == "disconnect" else asyncio.TimeoutError()
         pending.set_exception(error)
 
@@ -48,6 +51,35 @@ async def test_http_refresh_distinguishes_send_failure_from_lost_reply(
     assert state.dirty is (failure == "send")
     if failure == "send":
         assert result.data["reason"] == "send_failed"
+    if failure == "reply_before_send_error":
+        assert result.data == {"received": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["scripts", "assets", "all"])
+async def test_only_asset_import_can_acknowledge_project_changes(
+    monkeypatch: pytest.MonkeyPatch, scope: str,
+) -> None:
+    from core.config import config
+    from types import SimpleNamespace
+    import services.tools.refresh_unity as mod
+
+    inst = "First@123"
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    pool = mod._legacy_conn.UnityConnectionPool()
+    pool._default_instance_id = inst
+    editors = [SimpleNamespace(id=inst), SimpleNamespace(id="Second@456")]
+    monkeypatch.setattr(pool, "discover_all_instances", lambda: editors)
+    monkeypatch.setattr(mod._legacy_conn, "get_unity_connection_pool", lambda: pool)
+    state = ExternalChangesState(dirty=True)
+    monkeypatch.setitem(external_changes_scanner._states, inst, state)
+    send = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(mod._legacy_conn, "async_send_command_with_retry", send)
+    result = await mod.refresh_unity(DummyContext(), scope=scope)
+    assert result.success
+    assert send.await_args.kwargs["instance_id"] == inst
+    assert state.dirty is (scope == "scripts")
+    assert (state.last_cleared_unix_ms is None) is (scope == "scripts")
 
 
 @pytest.mark.asyncio

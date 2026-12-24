@@ -6,6 +6,7 @@ import socket
 import threading
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -138,6 +139,45 @@ def test_pinned_connection_does_not_retry_another_editors_port(
     with pytest.raises(ConnectionError):
         conn.send_command("get_editor_state", {}, max_attempts=2)
     assert attempts == [6400]
+
+
+def test_pool_checks_project_before_first_command_and_after_reconnect(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(uc.Path, "home", lambda: tmp_path)
+    target = UnityInstanceInfo(
+        id="A@123", name="A", path="/A/Assets", hash="123", port=6400, status="running")
+    pool = uc.UnityConnectionPool()
+    monkeypatch.setattr(pool, "discover_all_instances", lambda: [target])
+    monkeypatch.setattr(uc.stdio_port_registry, "get_instances", lambda **kwargs: [])
+    first = Mock()
+    first.gettimeout.return_value = 1
+    first.recv.return_value = b"WELCOME UNITY-MCP 1 FRAMING=1\n"
+    monkeypatch.setattr(uc.socket, "create_connection", lambda *args: first)
+    conn = pool.get_connection(target.id)
+    monkeypatch.setattr(conn, "_ensure_live_connection", lambda: None)
+
+    def reply(path: str) -> bytes:
+        return json.dumps({"status": "success", "result": {
+            "success": True, "data": {"assetsPath": path}}}).encode()
+
+    ok = b'{"status":"success","result":{"success":true}}'
+    receive = Mock(side_effect=[reply("/A/Assets"), ok, ok, reply("/B/Assets")])
+    monkeypatch.setattr(conn, "receive_full_response", receive)
+    for _ in range(2):
+        assert conn.send_command("get_editor_state", {})["success"]
+    assert receive.call_count == 3
+
+    # The old discovery entry still points to the port now owned by B.
+    conn.disconnect()
+    other = Mock()
+    other.gettimeout.return_value = 1
+    other.recv.return_value = first.recv.return_value
+    monkeypatch.setattr(uc.socket, "create_connection", lambda *args: other)
+    result = pool.get_connection(target.id).send_command("refresh_unity", {}, max_attempts=0)
+    assert not result.success and result.data["reason"] == "send_failed"
+    other.sendall.assert_called_once()
+    assert json.loads(other.sendall.call_args.args[0][8:])["type"] == "get_project_info"
 
 
 def test_connection_failure_refreshes_cached_port_before_backoff(monkeypatch) -> None:

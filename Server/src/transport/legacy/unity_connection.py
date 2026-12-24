@@ -35,6 +35,7 @@ class UnityConnection:
     sock: socket.socket = None  # Socket for Unity communication
     use_framing: bool = False  # Negotiated per-connection
     instance_id: str | None = None  # Instance identifier for reconnection
+    expected_assets_path: str | None = None  # Application.dataPath from the selected status file
 
     def __post_init__(self):
         """Set port from discovery if not explicitly provided"""
@@ -43,6 +44,7 @@ class UnityConnection:
         self._io_lock = threading.Lock()
         self._conn_lock = threading.Lock()
         self._needs_tool_resync = False  # Set True after reconnection
+        self._verified_socket: socket.socket | None = None
 
     def _prepare_socket(self, sock: socket.socket) -> None:
         try:
@@ -273,6 +275,27 @@ class UnityConnection:
             return timeout
         return max(floor, min(timeout, deadline - time.monotonic()))
 
+    def _verify_project(self, peer: socket.socket, deadline: float | None) -> None:
+        """Check the actual editor once per pooled socket, even on a cache hit."""
+        if self.expected_assets_path is None or self._verified_socket is peer:
+            return
+        # FRAMING=1 identifies the protocol, not the Unity project. Use a
+        # read-only request on the very socket that will carry the command.
+        payload = b'{"type":"get_project_info","params":{}}'
+        timeout = peer.gettimeout()
+        try:
+            peer.settimeout(self._cap_to_deadline(timeout or config.connection_timeout, deadline))
+            peer.sendall(struct.pack(">Q", len(payload)) + payload if self.use_framing else payload)
+            reply = json.loads(self.receive_full_response(peer))
+        finally:
+            peer.settimeout(timeout)
+        result = reply.get("result") or {}
+        actual = (result.get("data") or {}).get("assetsPath")
+        if (reply.get("status") != "success" or not result.get("success") or not actual
+                or Path(actual) != Path(self.expected_assets_path)):
+            raise ConnectionError("Unity socket does not match the selected project's Assets path")
+        self._verified_socket = peer
+
     def send_command(self, command_type: str, params: dict[str, Any] | None = None, max_attempts: int | None = None, deadline: float | None = None) -> dict[str, Any]:
         """Send a command with retry/backoff and port rediscovery. Pings only when requested.
 
@@ -381,6 +404,10 @@ class UnityConnection:
 
                 # Send/receive are serialized to protect the shared socket
                 with self._io_lock:
+                    peer = self.sock
+                    self._verify_project(peer, deadline)
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise TimeoutError(f"Command '{command_type}' exceeded total deadline")
                     mode = 'framed' if self.use_framing else 'legacy'
                     with contextlib.suppress(Exception):
                         logger.debug(
@@ -388,10 +415,10 @@ class UnityConnection:
                     t_send_start = time.time()
                     if self.use_framing:
                         header = struct.pack('>Q', len(payload))
-                        self.sock.sendall(header)
-                        self.sock.sendall(payload)
+                        peer.sendall(header)
+                        peer.sendall(payload)
                     else:
-                        self.sock.sendall(payload)
+                        peer.sendall(payload)
                     sent = True
                     logger.info("[TIMING-STDIO] sendall took %.3fs command=%s", time.time() - t_send_start, command_type)
 
@@ -399,23 +426,23 @@ class UnityConnection:
                     # short timeout during retry bursts) so a wedged socket can't block
                     # past the deadline.
                     restore_timeout = None
-                    recv_timeout = 1.0 if attempt > 0 else self.sock.gettimeout()
+                    recv_timeout = 1.0 if attempt > 0 else peer.gettimeout()
                     if deadline is not None:
                         recv_timeout = self._cap_to_deadline(
                             recv_timeout or config.connection_timeout, deadline)
-                    if recv_timeout is not None and recv_timeout != self.sock.gettimeout():
-                        restore_timeout = self.sock.gettimeout()
-                        self.sock.settimeout(recv_timeout)
+                    if recv_timeout is not None and recv_timeout != peer.gettimeout():
+                        restore_timeout = peer.gettimeout()
+                        peer.settimeout(recv_timeout)
                     try:
                         t_recv_start = time.time()
-                        response_data = self.receive_full_response(self.sock)
+                        response_data = self.receive_full_response(peer)
                         logger.info("[TIMING-STDIO] receive took %.3fs command=%s len=%d", time.time() - t_recv_start, command_type, len(response_data))
                         with contextlib.suppress(Exception):
                             logger.debug(
                                 f"recv {len(response_data)} bytes; mode={mode}")
                     finally:
                         if restore_timeout is not None:
-                            self.sock.settimeout(restore_timeout)
+                            peer.settimeout(restore_timeout)
 
                 # Parse
                 if command_type == 'ping':
@@ -700,7 +727,7 @@ class UnityConnectionPool:
             if target.id not in self._connections:
                 logger.info(
                     f"Creating new connection to Unity instance: {target.id} (port {target.port})")
-                conn = UnityConnection(port=target.port, instance_id=target.id)
+                conn = UnityConnection(port=target.port, instance_id=target.id, expected_assets_path=target.path)
                 if not conn.connect():
                     raise ConnectionError(
                         f"Failed to connect to Unity instance '{target.id}' on port {target.port}. "
