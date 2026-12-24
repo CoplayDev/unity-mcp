@@ -78,9 +78,26 @@ namespace MCPForUnity.Editor.Services
                         continue;
                     }
 
-                    // Always re-run configuration so core fields stay current
-                    configurator.CheckStatus(attemptAutoRewrite: false);
-                    ConfigureWithTransportCoercion(configurator);
+                    if (legacyMigration && configurator is JsonFileMcpConfigurator json)
+                    {
+                        if (!json.RefreshStdioIfNeeded())
+                        {
+                            // Legacy preferences are removed even on failure. Report blocked upgrades by name.
+                            if (json.Status == McpStatus.VersionMismatch && json.HasManagedStdio())
+                            {
+                                summary.FailureCount++;
+                                summary.Messages.Add($"⚠ {json.DisplayName}: {json.Client.configStatus}");
+                            }
+                            else
+                                summary.SkippedCount++;
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        configurator.CheckStatus(attemptAutoRewrite: false);
+                        ConfigureWithTransportCoercion(configurator);
+                    }
                     summary.SuccessCount++;
                     summary.Messages.Add($"✓ {configurator.DisplayName}: Configured successfully");
                 }

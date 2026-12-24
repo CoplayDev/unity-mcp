@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using MCPForUnity.Editor.Clients.Configurators;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
@@ -158,185 +159,263 @@ namespace MCPForUnity.Editor.Clients
 
         public override bool IsInstalled => ParentDirectoryExists(GetConfigPath());
 
+        private (JObject Entry, string[] Args, string Url) ReadRegistration(string json)
+        {
+            var root = McpConfigurationHelper.ParseJsonConfig(json);
+            string container = string.IsNullOrEmpty(client.ServerContainerKey) ? "mcpServers" : client.ServerContainerKey;
+            var entry = (client.IsVsCodeLayout
+                ? root["servers"]?["unityMCP"] ?? root["mcp"]?["servers"]?["unityMCP"]
+                : root[container]?["unityMCP"]) as JObject;
+            if (entry == null) return default;
+
+            // Don't coerce malformed arguments into strings or repair a partially edited launch.
+            var values = entry["args"] as JArray;
+            if (entry["args"] != null && (values == null || values.Any(v => v.Type != JTokenType.String)))
+                throw new InvalidDataException("unityMCP args must be an array of strings.");
+
+            string url = null;
+            foreach (var value in new[] { entry["url"], entry["serverUrl"], entry["httpUrl"] })
+            {
+                if (value == null || value.Type == JTokenType.Null) continue;
+                if (url != null || value.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)value))
+                    throw new InvalidDataException("Invalid or conflicting unityMCP endpoints.");
+                url = (string)value;
+            }
+            var command = entry["command"];
+            string type = (string)entry["type"];
+            bool isStdio = type == "stdio" || (type != null && type == client.StdioTypeValue)
+                || (type == "local" && this is CopilotCliConfigurator);
+            if (command == null && (url == null || values?.Count > 0 || isStdio))
+                throw new InvalidDataException("Missing unityMCP command or endpoint.");
+            if (command != null && url != null)
+                throw new InvalidDataException("Both a command and an HTTP endpoint are present. Check the selected transport and click Configure to replace this entry.");
+            if (command != null && (command.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)command)
+                || (type != null && !isStdio)))
+                throw new InvalidDataException("Invalid unityMCP command or conflicting transports.");
+            return (entry, values?.ToObject<string[]>(), url);
+        }
+
+        internal bool HasManagedStdio() => ReadManagedStdio().Entry != null;
+
+        internal bool RefreshStdioIfNeeded(bool forceRefresh = false)
+        {
+            var (entry, args, original) = ReadManagedStdio();
+            if (entry == null) return false;
+            // A beta upgrade can keep the same package range after uv's cache was cleared.
+            if (!forceRefresh && args.Contains("--offline") && CanRefresh(original))
+                forceRefresh = !AssetPathUtility.ShouldUseUvxOffline();
+            return CheckManagedStdio(entry, args, original, attemptAutoRewrite: true, forceRefresh: forceRefresh);
+        }
+
+        private (JObject Entry, string[] Args, string Original) ReadManagedStdio()
+        {
+            string path = GetConfigPath();
+            if (!File.Exists(path)) return default;
+            try
+            {
+                string original = File.ReadAllText(path);
+                var (entry, args, _) = ReadRegistration(original);
+                return IsManagedStdio(entry, args, out _) ? (entry, args, original) : default;
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException)
+            {
+                // A partially edited registration is not a migration candidate.
+                return default;
+            }
+        }
+
+        private static bool IsWindowsCommandProcessor(string command)
+        {
+            if (command.Equals("cmd.exe", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return false;
+            return command.Equals(Environment.GetEnvironmentVariable("ComSpec"), StringComparison.OrdinalIgnoreCase)
+                || command.Equals(Path.Combine(Environment.SystemDirectory, "cmd.exe"), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool IsManagedStdio(JObject entry, string[] args, out string warning)
+        {
+            warning = null;
+            if (entry?["command"] == null || args == null || entry["cwd"] != null
+                || (entry["env"] != null && entry["env"] is not JObject { Count: 0 }))
+                return false;
+
+            string command = (string)entry["command"];
+            // Older Windows Claude Desktop configurations used cmd.exe /c uvx.
+            if (this is ClaudeDesktopConfigurator && args.Length > 2 && args[0] == "/c"
+                && IsWindowsCommandProcessor(command))
+            {
+                command = args[1];
+                args = args.Skip(2).ToArray();
+            }
+
+            string file = Path.GetFileName(command.Replace('\\', '/'));
+            if (file is not ("uvx" or "uvx.exe" or "uv" or "uv.exe")) return false;
+
+            // v7 installed the embedded server under the user's UnityMCP data directory.
+            bool embedded = (file is "uv" or "uv.exe") && args.Length == 4 && args[0] == "run"
+                && args[1] == "--directory" && args[3] == "server.py";
+            if (embedded)
+            {
+                string directory = args[2].Replace('\\', '/');
+                if (!directory.EndsWith("/UnityMCP/UnityMcpServer/src", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (directory.Contains("/PackageCache/com.coplaydev.unity-mcp@")
+                        && directory.EndsWith("/UnityMcpServer~/src") && !File.Exists(Path.Combine(directory, "server.py")))
+                        warning = "The embedded server is missing. Click Configure to use the installed package.";
+                    return false;
+                }
+            }
+            else
+            {
+                string source = McpConfigurationHelper.ExtractUvxUrl(args);
+                if (!McpConfigurationHelper.IsGeneratedStdioArgs(args, source, allowLegacyGit: true))
+                {
+                    // A local source may be a deliberate pin. Offer a switch without taking ownership.
+                    if (Uri.TryCreate(source, UriKind.Absolute, out var uri) && uri.IsFile
+                        && McpConfigurationHelper.MatchesStdioArgs(args, source)
+                        && !McpConfigurationHelper.PathsEqual(source, GetExpectedPackageSourceForValidation()))
+                        warning = "This client uses a different local server source. Click Configure to switch to the current source.";
+                    return false;
+                }
+            }
+
+            if (command == file) return true;
+            // Validating an override executes it. Status checks only need the configured path.
+            string uvx = EditorPrefs.GetString(EditorPrefKeys.UvxPathOverride, "");
+            if (string.IsNullOrEmpty(uvx)) uvx = MCPServiceLocator.Paths.GetUvxPath();
+            string expected = embedded && !string.IsNullOrEmpty(Path.GetDirectoryName(uvx))
+                ? Path.Combine(Path.GetDirectoryName(uvx), file) : uvx;
+            if (command == expected) return true;
+            if (embedded) return false;
+
+            // Preserve alternate launchers, but flag an obsolete absolute path for manual repair.
+            if (Path.IsPathRooted(command) && !File.Exists(command))
+                throw new InvalidDataException("The configured uv/uvx executable is missing. Check its path or reconfigure this client.");
+            return false;
+        }
+
+        private static bool CanRefresh(string json)
+        {
+            if (EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false)) return false;
+
+            // A JObject round-trip discards JSONC comments, including comments outside our entry.
+            using var stream = new StringReader(json);
+            using var reader = new JsonTextReader(stream);
+            while (reader.Read())
+                if (reader.TokenType == JsonToken.Comment) return false;
+            return true;
+        }
+
+        private void SaveIfUnchanged(JObject root, string original)
+        {
+            // Report a failed write to migration callers just like an I/O error.
+            if (!McpConfigurationHelper.TryWriteJsonConfig(GetConfigPath(), original, root))
+                throw new InvalidDataException("The configuration changed during refresh. Check the latest settings and try again.");
+            client.SetStatus(McpStatus.Configured);
+        }
+
+        internal bool RefreshHttpIfCurrent()
+        {
+            // The status shown in Tools may predate an edit. Recheck the snapshot we will save.
+            string original = File.ReadAllText(GetConfigPath());
+            var (entry, _, url) = ReadRegistration(original);
+            return UrlsEqual(url, HttpEndpointUtility.GetMcpRpcUrl()) && TryRefreshHttp(entry, original);
+        }
+
+        private bool TryRefreshHttp(JObject entry, string original)
+        {
+            if (!client.SupportsHttpTransport || !EditorConfigurationCache.Instance.UseHttpTransport
+                || !CanRefresh(original))
+                return false;
+
+            // Never discard custom headers or forward them to a different endpoint.
+            if (entry["headers"] != null && (entry["headers"] is not JObject headers
+                || headers.Properties().Any(p => p.Name != AuthConstants.ApiKeyHeader)))
+                return false;
+
+            var root = ConfigJsonBuilder.ApplyUnityServerToExistingConfig((JObject)entry.Root, null, client);
+            SaveIfUnchanged(root, original);
+            client.configuredTransport = HttpEndpointUtility.GetCurrentServerTransport();
+            return true;
+        }
+
+        // Only replace the launch in its original container. An upgrade must not change transport.
+        private bool CheckManagedStdio(JObject entry, string[] args, string original, bool attemptAutoRewrite, bool forceRefresh = false)
+        {
+            client.configuredTransport = ConfiguredTransport.Stdio;
+            string current = McpConfigurationHelper.ExtractUvxUrl(args);
+            string expected = GetExpectedPackageSourceForValidation();
+            bool matches = McpConfigurationHelper.PathsEqual(current, expected);
+            if (attemptAutoRewrite && (forceRefresh || !matches) && CanRefresh(original))
+            {
+                string uvx = MCPServiceLocator.Paths.GetUvxPath();
+                if (string.IsNullOrEmpty(uvx) || MCPServiceLocator.Paths.HasUvxPathFallback)
+                    throw new InvalidDataException("Cannot verify the selected uvx. Check its path before updating this client.");
+                ConfigJsonBuilder.SetStdioLaunch(entry, uvx);
+                SaveIfUnchanged((JObject)entry.Root, original);
+                return true;
+            }
+
+            if (matches)
+            {
+                client.SetStatus(McpStatus.Configured);
+                return false;
+            }
+
+            string reason = "Server version doesn't match the plugin. Re-configure to update.";
+            if (IsBetaPackageSource(current) != IsBetaPackageSource(expected))
+                reason = IsBetaPackageSource(current)
+                    ? "Configured for prerelease server, but this package is stable. Re-configure to switch to stable."
+                    : "Configured for stable server, but this package is prerelease. Re-configure to switch to prerelease.";
+            client.SetStatus(McpStatus.VersionMismatch, reason);
+            return false;
+        }
+
         public override McpStatus CheckStatus(bool attemptAutoRewrite = true)
         {
+            client.configuredTransport = ConfiguredTransport.Unknown;
             try
             {
                 string path = GetConfigPath();
                 if (!File.Exists(path))
                 {
                     client.SetStatus(McpStatus.NotConfigured);
-                    client.configuredTransport = Models.ConfiguredTransport.Unknown;
                     return client.status;
                 }
 
-                string configJson = File.ReadAllText(path);
-                string[] args = null;
-                string configuredUrl = null;
-                bool configExists = false;
-
-                {
-                    var rootConfig = JsonConvert.DeserializeObject<JToken>(configJson) as JObject;
-                    JToken unityToken = null;
-                    if (rootConfig != null)
-                    {
-                        string containerKey = string.IsNullOrEmpty(client.ServerContainerKey)
-                            ? "mcpServers" : client.ServerContainerKey;
-                        unityToken = client.IsVsCodeLayout
-                            ? rootConfig["servers"]?["unityMCP"]
-                                ?? rootConfig["mcp"]?["servers"]?["unityMCP"]
-                            : rootConfig[containerKey]?["unityMCP"];
-                    }
-
-                    if (unityToken is JObject unityObj)
-                    {
-                        configExists = true;
-
-                        var argsToken = unityObj["args"];
-                        if (argsToken is JArray)
-                        {
-                            args = argsToken.ToObject<string[]>();
-                        }
-
-                        // Clients diverge on the HTTP URL property name: "url" (Cursor/VSCode/Claude),
-                        // "serverUrl" (Antigravity/Windsurf), "httpUrl" (Gemini CLI). Accept all three
-                        // so CheckStatus matches what Configure() actually wrote.
-                        var urlToken = unityObj["url"] ?? unityObj["serverUrl"] ?? unityObj["httpUrl"];
-                        if (urlToken != null && urlToken.Type != JTokenType.Null)
-                        {
-                            configuredUrl = urlToken.ToString();
-                        }
-                    }
-                }
-
-                if (!configExists)
+                string original = File.ReadAllText(path);
+                var (entry, args, url) = ReadRegistration(original);
+                if (entry == null)
                 {
                     client.SetStatus(McpStatus.MissingConfig);
-                    client.configuredTransport = Models.ConfiguredTransport.Unknown;
                     return client.status;
                 }
 
-                // Determine and set the configured transport type
-                if (args != null && args.Length > 0)
+                if (entry["command"] != null)
                 {
-                    client.configuredTransport = Models.ConfiguredTransport.Stdio;
-                }
-                else if (!string.IsNullOrEmpty(configuredUrl))
-                {
-                    // Distinguish HTTP Local from HTTP Remote by matching against both URLs
-                    string localRpcUrl = HttpEndpointUtility.GetLocalMcpRpcUrl();
-                    string remoteRpcUrl = HttpEndpointUtility.GetRemoteMcpRpcUrl();
-                    if (!string.IsNullOrEmpty(remoteRpcUrl) && UrlsEqual(configuredUrl, remoteRpcUrl))
-                    {
-                        client.configuredTransport = Models.ConfiguredTransport.HttpRemote;
-                    }
+                    if (IsManagedStdio(entry, args, out var warning))
+                        CheckManagedStdio(entry, args, original, attemptAutoRewrite);
                     else
                     {
-                        client.configuredTransport = Models.ConfiguredTransport.Http;
+                        client.configuredTransport = ConfiguredTransport.Stdio;
+                        client.SetStatus(warning == null ? McpStatus.Configured : McpStatus.VersionMismatch, warning);
                     }
-                }
-                else
-                {
-                    client.configuredTransport = Models.ConfiguredTransport.Unknown;
+                    return client.status;
                 }
 
-                bool matches = false;
-                bool hasVersionMismatch = false;
-                string mismatchReason = null;
-
-                if (args != null && args.Length > 0)
-                {
-                    // Use beta-aware expected package source for comparison
-                    string expectedUvxUrl = GetExpectedPackageSourceForValidation();
-                    string configuredUvxUrl = McpConfigurationHelper.ExtractUvxUrl(args);
-
-                    if (!string.IsNullOrEmpty(configuredUvxUrl) && !string.IsNullOrEmpty(expectedUvxUrl))
-                    {
-                        if (McpConfigurationHelper.PathsEqual(configuredUvxUrl, expectedUvxUrl))
-                        {
-                            matches = true;
-                        }
-                        else
-                        {
-                            // Check for beta/stable mismatch
-                            bool configuredIsBeta = IsBetaPackageSource(configuredUvxUrl);
-                            bool expectedIsBeta = IsBetaPackageSource(expectedUvxUrl);
-
-                            if (configuredIsBeta && !expectedIsBeta)
-                            {
-                                hasVersionMismatch = true;
-                                mismatchReason = "Configured for prerelease server, but this package is stable. Re-configure to switch to stable.";
-                            }
-                            else if (!configuredIsBeta && expectedIsBeta)
-                            {
-                                hasVersionMismatch = true;
-                                mismatchReason = "Configured for stable server, but this package is prerelease. Re-configure to switch to prerelease.";
-                            }
-                            else
-                            {
-                                hasVersionMismatch = true;
-                                mismatchReason = "Server version doesn't match the plugin. Re-configure to update.";
-                            }
-                        }
-                    }
-                }
-                else if (!string.IsNullOrEmpty(configuredUrl))
-                {
-                    // Match against the active scope's URL
-                    string expectedUrl = HttpEndpointUtility.GetMcpRpcUrl();
-                    matches = UrlsEqual(configuredUrl, expectedUrl);
-                }
-
-                if (matches)
-                {
+                client.configuredTransport = UrlsEqual(url, HttpEndpointUtility.GetRemoteMcpRpcUrl())
+                    ? ConfiguredTransport.HttpRemote : ConfiguredTransport.Http;
+                if (UrlsEqual(url, HttpEndpointUtility.GetMcpRpcUrl()))
                     client.SetStatus(McpStatus.Configured);
-                    return client.status;
-                }
-
-                if (hasVersionMismatch)
-                {
-                    if (attemptAutoRewrite)
-                    {
-                        var result = McpConfigurationHelper.WriteMcpConfiguration(path, client);
-                        if (result == "Configured successfully")
-                        {
-                            client.SetStatus(McpStatus.Configured);
-                            client.configuredTransport = HttpEndpointUtility.GetCurrentServerTransport();
-                        }
-                        else
-                        {
-                            client.SetStatus(McpStatus.VersionMismatch, mismatchReason);
-                        }
-                    }
-                    else
-                    {
-                        client.SetStatus(McpStatus.VersionMismatch, mismatchReason);
-                    }
-                }
-                else if (attemptAutoRewrite)
-                {
-                    var result = McpConfigurationHelper.WriteMcpConfiguration(path, client);
-                    if (result == "Configured successfully")
-                    {
-                        client.SetStatus(McpStatus.Configured);
-                        client.configuredTransport = HttpEndpointUtility.GetCurrentServerTransport();
-                    }
-                    else
-                    {
-                        client.SetStatus(McpStatus.IncorrectPath);
-                    }
-                }
-                else
-                {
+                else if (!attemptAutoRewrite || !TryRefreshHttp(entry, original))
                     client.SetStatus(McpStatus.IncorrectPath);
-                }
             }
             catch (Exception ex)
             {
-                client.SetStatus(McpStatus.Error, ex.Message);
-                client.configuredTransport = Models.ConfiguredTransport.Unknown;
+                client.SetStatus(McpStatus.Error, ex is InvalidDataException ? ex.Message
+                    : "Cannot read or update this configuration. Check the JSON and file permissions.");
+                client.configuredTransport = ConfiguredTransport.Unknown;
             }
-
             return client.status;
         }
 

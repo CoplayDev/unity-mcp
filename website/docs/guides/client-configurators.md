@@ -104,9 +104,24 @@ All of these follow the same pattern:
    - Any JSON behavior flags as needed.
 3. **Override `GetInstallationSteps`** to describe how users open or edit the config.
 4. Rely on **base implementations** for:
-   - `CheckStatus` – reads and validates the JSON config; can auto-rewrite to match Unity MCP.
+   - `CheckStatus` – checks the JSON config and can refresh generated launchers and HTTP endpoints.
    - `Configure` – writes/rewrites the config file.
    - `GetManualSnippet` – builds a JSON snippet using `ConfigJsonBuilder`.
+
+For a custom stdio command, such as an installed `mcp-for-unity.exe` or a wrapper script,
+**Configured** means Unity MCP recognized the registration. You manage the server version.
+Automatic checks, migrations and **Tools → Reconfigure Clients** leave custom commands
+and files with JSON comments alone. Updates to generated stdio launchers keep the
+existing transport, even when the Editor is set to HTTP.
+
+When a local source changes or an entry has both a command and an HTTP endpoint,
+check the selected transport before using **Configure**. If the button says **Unregister**,
+Unity MCP still recognizes the registration. This includes local commands with a custom
+environment or working directory. Edit the file directly to keep custom settings, JSONC
+comments or HTTP headers. Automatic updates skip entries with custom headers.
+
+To replace a custom command, unregister the client and configure it again.
+**Configure All Detected Clients** also replaces custom commands.
 
 ### JSON behavior controlled by `McpClient`
 

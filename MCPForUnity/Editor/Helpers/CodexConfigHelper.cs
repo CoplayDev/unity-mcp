@@ -162,13 +162,7 @@ namespace MCPForUnity.Editor.Helpers
                  || GetTomlString(vars, "SystemRoot") != MCPServiceLocator.Platform.GetSystemRoot()))
                 return false;
 
-            if (source == null || !(source.StartsWith("mcpforunityserver==", StringComparison.Ordinal)
-                || source == "mcpforunityserver>=0.0.0a0" || source == "mcpforunityserver"))
-                return false;
-            var expected = AssetPathUtility.GetBetaServerFromArgsList(null, source)
-                .Concat(new[] { "mcp-for-unity", "--transport", "stdio" });
-            return args.SequenceEqual(expected) || args.SequenceEqual(new[] { "--offline" }.Concat(expected))
-                || args.SequenceEqual(new[] { "--no-cache", "--refresh" }.Concat(expected));
+            return McpConfigurationHelper.IsGeneratedStdioArgs(args, source);
         }
 
         internal static bool TryReadTransport(TomlTable project, TomlTable user,
