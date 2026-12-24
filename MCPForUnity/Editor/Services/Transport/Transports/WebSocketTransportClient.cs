@@ -440,7 +440,9 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
-                        await HandleSocketClosureAsync(result.CloseStatusDescription ?? "Server closed connection").ConfigureAwait(false);
+                        await HandleSocketClosureAsync(string.IsNullOrEmpty(result.CloseStatusDescription)
+                            ? $"server closed the connection ({result.CloseStatus})"
+                            : result.CloseStatusDescription).ConfigureAwait(false);
                         return null;
                     }
 
