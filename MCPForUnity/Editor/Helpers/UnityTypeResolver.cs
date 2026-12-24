@@ -159,7 +159,7 @@ namespace MCPForUnity.Editor.Helpers
                 CompilationPipeline.GetAssemblies(AssembliesType.Player).Select(a => a.name),
                 StringComparer.Ordinal);
 
-            var playerAsms = loaded.Where(a => playerAsmNames.Contains(a.GetName().Name));
+            var playerAsms = loaded.Where(a => playerAsmNames.Contains(UnityAssembliesCompat.GetSimpleName(a) ?? string.Empty));
             var editorAsms = loaded.Except(playerAsms);
 #else
             var playerAsms = loaded;
@@ -221,7 +221,7 @@ namespace MCPForUnity.Editor.Helpers
 
         private static bool IsCoreBclType(Type t)
         {
-            string asmName = t.Assembly.GetName().Name;
+            string asmName = UnityAssembliesCompat.GetSimpleName(t.Assembly);
             if (string.IsNullOrEmpty(asmName)) return false;
             return asmName.Equals("mscorlib", StringComparison.Ordinal)
                 || asmName.Equals("netstandard", StringComparison.Ordinal)
@@ -245,7 +245,7 @@ namespace MCPForUnity.Editor.Helpers
                 StringComparer.Ordinal);
 
             var list = types.ToList();
-            var fromPlayer = list.Where(t => playerAsmNames.Contains(t.Assembly.GetName().Name)).ToList();
+            var fromPlayer = list.Where(t => playerAsmNames.Contains(UnityAssembliesCompat.GetSimpleName(t.Assembly) ?? string.Empty)).ToList();
             return fromPlayer.Count > 0 ? fromPlayer : list;
 #else
             return types;
