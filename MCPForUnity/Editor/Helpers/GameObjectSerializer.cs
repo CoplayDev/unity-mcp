@@ -548,9 +548,14 @@ namespace MCPForUnity.Editor.Helpers
                     // McpLog.Info($"[GetComponentData] Accessing: {componentType.Name}.{propName}");
                     // --- End detailed logging ---
 
-                    // --- Special handling for material/mesh properties in edit mode ---
+                    // --- Special handling for getters that instantiate resources ---
                     object value;
-                    if (!Application.isPlaying && (propName == "material" || propName == "materials" || propName == "mesh"))
+                    if (propName == "material" && c is Collider collider)
+                    {
+                        // Reading Collider.material can create and assign a material instance.
+                        value = collider.sharedMaterial;
+                    }
+                    else if (!Application.isPlaying && (propName == "material" || propName == "materials" || propName == "mesh"))
                     {
                         // In edit mode, use sharedMaterial/sharedMesh to avoid instantiation warnings
                         if ((propName == "material" || propName == "materials") && c is Renderer renderer)
