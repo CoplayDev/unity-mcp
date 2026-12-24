@@ -5,6 +5,7 @@ using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Dependencies;
 using MCPForUnity.Editor.Dependencies.Models;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Localization;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Windows.Components.Branding;
 using UnityEditor;
@@ -46,6 +47,7 @@ namespace MCPForUnity.Editor.Windows
         private VisualElement clientsList;
         private Button skipClientsButton;
         private Button configureSelectedButton;
+        private DropdownField languageDropdown;
         private readonly List<(IMcpClientConfigurator client, Toggle toggle)> clientToggles = new();
 
         private DependencyCheckResult _dependencyResult;
@@ -85,6 +87,8 @@ namespace MCPForUnity.Editor.Windows
             }
 
             // Cache UI elements
+            languageDropdown = rootVisualElement.Q<DropdownField>("language-dropdown");
+            SetupLanguageSelector();
             pythonIndicator = rootVisualElement.Q<VisualElement>("python-indicator");
             pythonVersion = rootVisualElement.Q<Label>("python-version");
             pythonDetails = rootVisualElement.Q<Label>("python-details");
@@ -108,6 +112,8 @@ namespace MCPForUnity.Editor.Windows
             skipClientsButton = rootVisualElement.Q<Button>("skip-clients-button");
             configureSelectedButton = rootVisualElement.Q<Button>("configure-selected-button");
 
+            McpLocalization.Localize(rootVisualElement);
+
             // Register callbacks
             refreshButton.clicked += OnRefreshClicked;
             doneButton.clicked += OnDoneClicked;
@@ -119,6 +125,21 @@ namespace MCPForUnity.Editor.Windows
 
             // Initial update
             UpdateUI();
+        }
+
+        private void SetupLanguageSelector()
+        {
+            if (languageDropdown == null)
+                return;
+
+            languageDropdown.choices = new List<string>(McpLocalization.DisplayNames);
+            languageDropdown.SetValueWithoutNotify(McpLocalization.CurrentDisplayName);
+            languageDropdown.RegisterValueChangedCallback(evt =>
+            {
+                McpLocalization.SetLanguage(McpLocalization.GetLanguageForDisplayName(evt.newValue));
+                Close();
+                ShowWindow(_dependencyResult);
+            });
         }
 
         private void OnEnable()

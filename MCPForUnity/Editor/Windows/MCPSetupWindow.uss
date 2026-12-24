@@ -141,3 +141,7 @@
 .description-text {
     margin-bottom: 12px;
 }
+.setup-header .language-dropdown {
+    margin-left: auto;
+    min-width: 118px;
+}

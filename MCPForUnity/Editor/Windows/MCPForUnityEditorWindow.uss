@@ -154,3 +154,13 @@
 .unity-theme-dark .update-notification-text {
     color: rgba(150, 255, 150, 1);
 }
+.language-dropdown {
+    min-width: 118px;
+    max-width: 150px;
+    margin-left: 8px;
+}
+
+.setup-header .language-dropdown {
+    margin-left: auto;
+    min-width: 118px;
+}
