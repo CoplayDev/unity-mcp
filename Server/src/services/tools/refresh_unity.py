@@ -239,6 +239,13 @@ async def refresh_unity(
         err = (response_dict.get("error") or response_dict.get("message") or "").lower()
         reason = _extract_response_reason(response_dict)
 
+        # A pre-dispatch rejection cannot be recovered by observing a later
+        # ready state. Unity has not imported the pending files.
+        if (reason in {"no_unity_session", "stale_connection"}
+                or (reason == "reloading" and hint == "retry")
+                or "could not connect" in err):
+            return MCPResponse(**response_dict)
+
         # Connection closed/timeout during compile = refresh was triggered, Unity is reloading
         # This is SUCCESS, not failure - don't return error to prevent Claude Code from retrying
         is_connection_lost = (
@@ -257,7 +264,7 @@ async def refresh_unity(
             # The subsequent wait_for_ready loop (below) will verify Unity becomes ready.
             logger.info("refresh_unity: Connection lost during compile (expected - domain reload triggered)")
             recovered_from_disconnect = True
-        elif hint == "retry" or "could not connect" in err:
+        elif hint == "retry":
             # Retryable error - proceed to wait loop if wait_for_ready
             if not wait_for_ready:
                 return MCPResponse(**response_dict)

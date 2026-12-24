@@ -8,6 +8,36 @@ from .test_helpers import DummyContext
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [False, True])
+async def test_default_tcp_editor_keeps_pending_edits_on_preflight_rejection(
+    monkeypatch: pytest.MonkeyPatch, wait: bool,
+) -> None:
+    from types import SimpleNamespace
+    from core.config import config
+    import services.tools.refresh_unity as mod
+
+    first = "First@123"
+    pool = mod._legacy_conn.UnityConnectionPool()
+    pool._default_instance_id = first
+    editors = [SimpleNamespace(id=first), SimpleNamespace(id="Second@456")]
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    monkeypatch.setattr(pool, "discover_all_instances", lambda: editors)
+    monkeypatch.setattr(mod._legacy_conn, "get_unity_connection_pool", lambda: pool)
+    state = ExternalChangesState()
+    state.mark_dirty()
+    monkeypatch.setitem(external_changes_scanner._states, first, state)
+
+    async def rejected(command, params, *, instance_id, **kwargs):
+        assert instance_id == first
+        return MCPResponse(success=False, error="Unity is reloading; please retry", hint="retry")
+
+    monkeypatch.setattr(mod._legacy_conn, "async_send_command_with_retry", rejected)
+    result = await mod.refresh_unity(DummyContext(), compile="request", wait_for_ready=wait)
+    assert not result.success and result.hint == "retry"
+    assert state.dirty and state.last_cleared_unix_ms is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("change_at", ["dispatch", "readiness", "never"])
 async def test_unpinned_tcp_refresh_stays_with_original_editor(
     monkeypatch: pytest.MonkeyPatch, change_at: str,

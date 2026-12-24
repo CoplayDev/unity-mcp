@@ -8,7 +8,7 @@ import stat
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -66,11 +66,11 @@ def _watch_roots(project: Path) -> list[Path]:
     """Resolve local package dependencies on startup and when the manifest changes."""
     packages = project / "Packages"
     paths = [project / "Assets", project / "ProjectSettings", packages]
-    approved = _configured_paths("UNITY_MCP_WATCH_PACKAGES") if config.transport_mode == "http" else None
+    approved = _configured_paths("UNITY_MCP_WATCH_PACKAGES")
     manifest = packages / "manifest.json"
     try:
         # Never expand a bridge's watch scope from the manifest alone.
-        if approved is not None and (not approved or manifest.resolve() != manifest):
+        if not approved or manifest.resolve() != manifest:
             return paths
         doc = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, RuntimeError, ValueError):
@@ -84,13 +84,9 @@ def _watch_roots(project: Path) -> list[Path]:
             if suffix.startswith("///"):
                 suffix = "/" + suffix.lstrip("/")
             try:
-                path = packages / suffix
-                if approved is not None:
-                    path = Path(os.path.normpath(path))
-                    if path not in approved or path.resolve() != path:
-                        continue
-                else:
-                    path = path.resolve()
+                path = Path(os.path.normpath(packages / suffix))
+                if path not in approved or path.resolve() != path:
+                    continue
             except (OSError, RuntimeError, ValueError):
                 continue
             # Never expand a recursive watch to the whole project or its ancestors.
@@ -106,7 +102,7 @@ def _root_ids(paths: list[Path]) -> dict[Path, tuple[int, int]]:
     roots = {}
     for path in paths:
         try:
-            if config.transport_mode == "http" and path.resolve() != path:
+            if path.resolve() != path:
                 continue  # Do not follow a replaced root through a link or junction.
             info = path.stat()
         except (OSError, RuntimeError):
@@ -137,10 +133,29 @@ def _relevant(change: Change, path: Path, roots: list[Path], log_dir: Path) -> b
     return False
 
 
+@contextmanager
+def _scan_directory(directory: Path) -> Iterator[Iterator[os.DirEntry[str]]]:
+    """Use no-follow directory handles where available during enumeration."""
+    if os.scandir in os.supports_fd and hasattr(os, "O_NOFOLLOW"):
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if directory.resolve() != directory or not os.path.samestat(os.fstat(fd), directory.stat()):
+                raise NotADirectoryError(str(directory))
+            with os.scandir(fd) as entries:
+                yield entries
+        finally:
+            os.close(fd)
+    else:
+        if directory.resolve() != directory:
+            raise NotADirectoryError(str(directory))
+        with os.scandir(directory) as entries:
+            yield entries
+
+
 def _startup_entries(directory: Path, since_ns: int) -> Iterator[tuple[str, bool, bool]]:
     """Yield name, directory flag and whether a file changed during registration."""
     if os.name != "nt":
-        with os.scandir(directory) as entries:
+        with _scan_directory(directory) as entries:
             for entry in entries:
                 info = entry.stat(follow_symlinks=False)
                 changed = max(info.st_mtime_ns, info.st_ctime_ns) >= since_ns
@@ -175,6 +190,8 @@ def _startup_entries(directory: Path, since_ns: int) -> Iterator[tuple[str, bool
         finally:
             handle.Close()
     except pywintypes.error as exc:
+        if exc.winerror == 5:
+            raise PermissionError(str(exc)) from exc
         raise OSError(str(exc)) from exc
 
 
@@ -202,6 +219,10 @@ def _changed_during_startup(
                             pending.append(child)
                     elif changed and _relevant(Change.added, directory / name, roots, log_dir):
                         return True
+        except PermissionError:
+            if os.getenv("WATCHFILES_IGNORE_PERMISSION_DENIED"):
+                continue
+            return True
         except OSError:
             return True  # Cannot rule out an edit while the watch was starting.
     return False
@@ -209,23 +230,39 @@ def _changed_during_startup(
 
 def _watch_directories(roots: list[Path], log_dir: Path, stop: threading.Event) -> set[Path]:
     """Enumerate real directories before registration, never through nested links."""
-    paths = set(roots)
+    paths: set[Path] = set()
+    tolerate_denied = bool(os.getenv("WATCHFILES_IGNORE_PERMISSION_DENIED"))
     pending = roots.copy()
     while pending and not stop.is_set():
         directory = pending.pop()
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                if entry.name.startswith(".") or entry.name.lower() in _IGNORED_DIRS:
-                    continue
-                if not entry.is_dir(follow_symlinks=False):
-                    continue
-                if (os.name == "nt" and
-                        entry.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                    continue
-                path = Path(entry.path)
-                if path != log_dir:
-                    paths.add(path)
-                    pending.append(path)
+        try:
+            children = []
+            with _scan_directory(directory) as entries:
+                for entry in entries:
+                    if entry.name.startswith(".") or entry.name.lower() in _IGNORED_DIRS:
+                        continue
+                    try:
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
+                        if (os.name == "nt" and
+                                entry.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                            continue
+                    except PermissionError:
+                        if tolerate_denied:
+                            continue
+                        raise
+                    path = directory / entry.name
+                    if path != log_dir:
+                        children.append(path)
+        except PermissionError:
+            if tolerate_denied:
+                continue
+            raise
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        # Only register a directory after its enumeration succeeded.
+        paths.add(directory)
+        pending.extend(children)
     return paths
 
 
@@ -244,17 +281,18 @@ def _watch_project(project: Path, state: ExternalChangesState, started_ns: int) 
             # Filters run too late to stop recursive inotify or polling from
             # traversing a link. Native ReadDirectoryChangesW stays on the
             # watched tree and avoids a Windows handle per directory.
-            http = config.transport_mode == "http"
             force_poll = os.getenv("WATCHFILES_FORCE_POLLING", "").lower()
-            native_windows = os.name == "nt" and not polling and force_poll in ("", "false", "disable", "disabled")
-            recursive = not http or native_windows
+            recursive = os.name == "nt" and not polling and force_poll in ("", "false", "disable", "disabled")
             paths = set(roots) if recursive else _watch_directories(roots, log_dir, state.stop)
+            if not paths:
+                state.stop.wait(_ROOT_CHECK_SECONDS)
+                continue
             if state.stop.is_set():
                 return
             check_at = time.monotonic() + _ROOT_CHECK_SECONDS
             for changes in watch(
                 *paths, stop_event=state.stop, debounce=150, step=25, recursive=recursive,
-                watch_filter=None, force_polling=False if http and native_windows else polling, poll_delay_ms=2000,
+                watch_filter=None, force_polling=False if recursive else polling, poll_delay_ms=2000,
                 yield_on_timeout=True, rust_timeout=250,
             ):
                 # The first batch (even an empty timeout) confirms registration.
@@ -297,7 +335,7 @@ class ExternalChangesScanner:
     """One worker per local editor. Only the worker touches the filesystem."""
 
     def __init__(self) -> None:
-        self._states: dict[str, ExternalChangesState] = {}
+        self._states: dict[str | Path, ExternalChangesState] = {}
         self._http_projects: set[Path] = set()
         self._http_bindings: dict[str, Path] = {}
 
@@ -325,26 +363,35 @@ class ExternalChangesScanner:
                 logger.warning("Cannot use configured Unity watch root %s", project)
 
     def bind_http_project(self, project_hash: str, project_path: str | None) -> None:
-        if config.transport_mode != "http" or config.http_remote_hosted:
+        if config.transport_mode != "http" or config.http_remote_hosted or "@" in project_hash:
             return
         # Compare lexically before any filesystem access to a bridge-supplied path.
         project = Path(project_path) if project_path else None
         if project_hash in self._http_bindings and self._http_bindings[project_hash] != project:
-            self.retire(project_hash)
-        if project is not None and project in self._http_projects:
+            self.release_http_project(project_hash)
+        # A bridge cannot allocate another worker or checkpoint for the same
+        # approved directory by registering a different hash.
+        if project is not None and project in self._http_projects and project not in self._http_bindings.values():
             self._http_bindings[project_hash] = project
 
-    @staticmethod
-    def _key(instance_id: str) -> str:
-        # HTTP registration and disconnect cleanup are keyed by hash, even
-        # when the editor changes the display name on reconnect.
-        return instance_id.rpartition("@")[2] if config.transport_mode == "http" else instance_id
+    def release_http_project(self, project_hash: str) -> None:
+        # Registry callbacks provide raw hashes, never formatted Name@hash IDs.
+        project = self._http_bindings.pop(project_hash, None)
+        if project is not None:
+            self.retire(project)
+
+    def _key(self, instance_id: str) -> str | Path | None:
+        if config.transport_mode == "http":
+            return self._http_bindings.get(instance_id.rpartition("@")[2])
+        return instance_id
 
     def _get_state(self, instance_id: str) -> ExternalChangesState:
-        instance_id = self._key(instance_id)
-        if instance_id not in self._states:
-            self._states[instance_id] = ExternalChangesState()
-        return self._states[instance_id]
+        key = self._key(instance_id)
+        if key is None:
+            raise ValueError("No authorized watch root for this editor")
+        if key not in self._states:
+            self._states[key] = ExternalChangesState()
+        return self._states[key]
 
     def set_project_root(self, instance_id: str, project_root: str | None) -> None:
         # Remote projects do not share the server's filesystem. Tests use stub editors.
@@ -352,7 +399,7 @@ class ExternalChangesScanner:
             return
         project = Path(project_root)
         if config.transport_mode == "http":
-            registered = self._http_bindings.get(self._key(instance_id))
+            registered = self._http_bindings.get(instance_id.rpartition("@")[2])
             if registered is None or registered != project:
                 return
             project = registered
@@ -371,10 +418,8 @@ class ExternalChangesScanner:
         )
         state.worker.start()
 
-    def retire(self, instance_id: str) -> None:
+    def retire(self, instance_id: str | Path) -> None:
         """Stop observing a disconnected editor without acknowledging its edits."""
-        instance_id = self._key(instance_id)
-        self._http_bindings.pop(instance_id, None)
         state = self._states.get(instance_id)
         if state is None:
             return
@@ -401,8 +446,8 @@ class ExternalChangesScanner:
             if key not in active and state is not None and state.worker is worker:
                 self.retire(key)
 
-    def close(self, instance_id: str) -> None:
-        state = self._states.pop(self._key(instance_id), None)
+    def close(self, instance_id: str | Path) -> None:
+        state = self._states.pop(instance_id, None)
         if state:
             state.stop.set()
 
@@ -412,15 +457,18 @@ class ExternalChangesScanner:
             self.close(instance_id)
 
     def revision(self, instance_id: str) -> RefreshRevision | None:
-        if config.transport_mode == "http" and self._key(instance_id) not in self._http_bindings:
+        if self._key(instance_id) is None:
             return None
         state = self._get_state(instance_id)
         with state.lock:
             return None if state.registering else RefreshRevision(state.revision, time.time_ns())
 
     def clear_dirty(self, instance_id: str, revision: RefreshRevision | None) -> None:
-        state = self._states.get(self._key(instance_id))
-        if state is None or revision is None:
+        key = self._key(instance_id)
+        if key is None or revision is None:
+            return
+        state = self._states.get(key)
+        if state is None:
             return
         with state.lock:
             # A later edit or a replacement project was not covered by this refresh.
@@ -435,8 +483,8 @@ class ExternalChangesScanner:
     def update_and_get(self, instance_id: str) -> dict[str, int | bool | None]:
         if config.transport_mode == "http":
             key = self._key(instance_id)
-            state = self._states.get(key)
-            if state is None or state.project_root is None or state.project_root != self._http_bindings.get(key):
+            state = self._states.get(key) if key is not None else None
+            if state is None or state.project_root != key:
                 return {"external_changes_dirty": None}
         state = self._get_state(instance_id)
         with state.lock:

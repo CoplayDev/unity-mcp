@@ -254,8 +254,9 @@ Resources are accessed by their URI (not their name). Always use `ListMcpResourc
 ### External changes
 
 The first editor state request for an eligible project starts a background
-watcher for `Assets`, `ProjectSettings` and `Packages`. In stdio mode the watcher
-also follows local `file:` dependencies in the package manifest.
+watcher for `Assets`, `ProjectSettings` and `Packages`. In both stdio and HTTP
+mode, a local package outside these directories needs explicit approval
+before it can start a persistent watch.
 
 HTTP watching is limited to local servers bound to `localhost`, `127.0.0.1`
 or `::1`. The server uses the launching Unity project (identified by the
@@ -264,12 +265,19 @@ For a shared server, set these environment variables before starting it.
 
 - `UNITY_MCP_WATCH_PROJECTS` replaces the default with exact project roots.
   The registered project path and the path returned by the editor must match.
+  One HTTP registration owns the watcher for each approved project at a time.
+  Repeated registrations with other hashes do not create extra watchers.
 - `UNITY_MCP_WATCH_PACKAGES` lists exact external package directories that
   may also be watched if referenced by the project manifest.
 
 Nested directory links do not grant permission to watch their targets.
-On backends that follow links recursively, the HTTP server registers real
+On backends that follow links recursively, the server registers real
 directories individually and rebuilds that list when directories change.
+The backend registers paths, so use trusted local workspaces. Registration
+is not atomic with respect to concurrent directory replacements.
+Set `WATCHFILES_IGNORE_PERMISSION_DENIED=1` to skip unreadable directories
+and keep watching accessible ones. Files in skipped directories require
+an explicit refresh.
 
 Use absolute paths separated by `;` on Windows or `:` on macOS and Linux.
 For projects outside this scope, including remote-hosted connections,
@@ -288,7 +296,9 @@ The local HTTP server stops a disconnected editor's watcher after 60 seconds.
 In stdio mode the server checks for missing TCP editors once a minute while
 watchers are active. In both modes the running server keeps pending changes
 and checks for edits made while disconnected on the next state read for that
-project. A refresh and its readiness checks target the same editor. If that
+project. If Unity rejects a refresh before dispatch, pending edits remain
+dirty and the caller can retry. A refresh and its readiness checks target
+the same editor. If that
 editor disappears from TCP discovery, the server stops retrying its old port.
 Reconnection checks start at refresh dispatch so an edit made while Unity
 was refreshing can still be detected after a disconnect.
