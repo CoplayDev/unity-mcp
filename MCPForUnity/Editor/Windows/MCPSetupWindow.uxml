@@ -5,6 +5,7 @@
         <ui:VisualElement name="setup-header" class="setup-header">
             <!-- OceanMark logo is injected here at index 0 in CreateGUI -->
             <ui:Label text="MCP for Unity Setup" name="title" class="title" />
+            <ui:Button name="language-button" text="English" class="language-button" />
         </ui:VisualElement>
 
         <ui:VisualElement name="step-deps">
