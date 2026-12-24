@@ -365,7 +365,12 @@ class PluginHub(WebSocketEndpoint):
     # ------------------------------------------------------------------
     @classmethod
     async def send_command(cls, session_id: str, command_type: str, params: dict[str, Any]) -> dict[str, Any]:
-        websocket = await cls._get_connection(session_id)
+        try:
+            websocket = await cls._get_connection(session_id)
+        except RuntimeError:
+            if command_type == "refresh_unity":
+                return cls._unavailable_retry_response("send_failed")
+            raise
         command_id = str(uuid.uuid4())
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         # Compute a per-command timeout:
@@ -424,10 +429,12 @@ class PluginHub(WebSocketEndpoint):
             )
             try:
                 await websocket.send_json(msg.model_dump())
-            except Exception as exc:
-                # If send fails (socket already closing), fail the future so callers don't hang.
-                if not future.done():
-                    future.set_exception(exc)
+            except Exception:
+                # No one will await the response future after a failed send.
+                if not future.cancel() and not future.cancelled():
+                    future.exception()  # A simultaneous disconnect may have already failed it.
+                if command_type == "refresh_unity":
+                    return cls._unavailable_retry_response("send_failed")
                 raise
             try:
                 result = await asyncio.wait_for(future, timeout=server_wait_s)

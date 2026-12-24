@@ -352,6 +352,7 @@ class UnityConnection:
             logger.debug(f"Preflight status check failed: {exc}")
 
         for attempt in range(attempts + 1):
+            sent = False
             if deadline is not None and time.monotonic() >= deadline:
                 logger.warning(
                     "Command '%s' exceeded total deadline of %.1fs after %d attempt(s); giving up",
@@ -391,6 +392,7 @@ class UnityConnection:
                         self.sock.sendall(payload)
                     else:
                         self.sock.sendall(payload)
+                    sent = True
                     logger.info("[TIMING-STDIO] sendall took %.3fs command=%s", time.time() - t_send_start, command_type)
 
                     # Cap the receive timeout to the remaining command budget (and use a
@@ -436,6 +438,9 @@ class UnityConnection:
                         self.sock.close()
                 finally:
                     self.sock = None
+
+                if command_type == "refresh_unity" and not sent:
+                    return MCPResponse(success=False, error=str(e), hint="retry", data={"reason": "send_failed"})
 
                 # Re-discover the port for this specific instance
                 new_port: int | None = None
@@ -840,7 +845,12 @@ def send_command_with_retry(
     t_retry_start = time.time()
     logger.info("[TIMING-STDIO] send_command_with_retry START command=%s", command_type)
     t_get_conn = time.time()
-    conn = get_unity_connection(instance_id)
+    try:
+        conn = get_unity_connection(instance_id)
+    except OSError as exc:
+        if command_type == "refresh_unity":
+            return MCPResponse(success=False, error=str(exc), hint="retry", data={"reason": "send_failed"})
+        raise
     logger.info("[TIMING-STDIO] get_unity_connection took %.3fs command=%s", time.time() - t_get_conn, command_type)
     if max_retries is None:
         max_retries = getattr(config, "reload_max_retries", 40)

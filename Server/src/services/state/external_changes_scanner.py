@@ -38,6 +38,7 @@ class ExternalChangesState:
     project_root: Path | None = None
     baseline_ns: int | None = None
     registering: bool = False
+    resuming: bool = False
     dirty: bool = False
     dirty_since_unix_ms: int | None = None
     external_changes_last_seen_unix_ms: int | None = None
@@ -50,6 +51,8 @@ class ExternalChangesState:
     def mark_dirty(self, *, restarting: bool = False) -> None:
         with self.lock:
             self.registering = restarting
+            if not restarting:
+                self.resuming = False
             self.revision = object()
             self.external_changes_last_seen_unix_ms = time.time_ns() // 1_000_000
             if not self.dirty:
@@ -323,6 +326,7 @@ def _watch_project(project: Path, state: ExternalChangesState, started_ns: int) 
                     else:
                         with state.lock:
                             state.registering = False
+                            state.resuming = False
         except Exception:
             state.mark_dirty(restarting=True)
             if not polling:
@@ -337,6 +341,7 @@ class ExternalChangesScanner:
     def __init__(self) -> None:
         self._states: dict[str | Path, ExternalChangesState] = {}
         self._http_projects: set[Path] = set()
+        self._http_candidates: dict[str, Path] = {}
         self._http_bindings: dict[str, Path] = {}
 
     def configure_http_roots(self, host: str, pidfile: str | None) -> None:
@@ -367,15 +372,15 @@ class ExternalChangesScanner:
             return
         # Compare lexically before any filesystem access to a bridge-supplied path.
         project = Path(project_path) if project_path else None
-        if project_hash in self._http_bindings and self._http_bindings[project_hash] != project:
+        if project_hash in self._http_candidates and self._http_candidates[project_hash] != project:
             self.release_http_project(project_hash)
-        # A bridge cannot allocate another worker or checkpoint for the same
-        # approved directory by registering a different hash.
-        if project is not None and project in self._http_projects and project not in self._http_bindings.values():
-            self._http_bindings[project_hash] = project
+        # Registration alone must not reserve a project's only watcher.
+        if project is not None and project in self._http_projects:
+            self._http_candidates[project_hash] = project
 
     def release_http_project(self, project_hash: str) -> None:
         # Registry callbacks provide raw hashes, never formatted Name@hash IDs.
+        self._http_candidates.pop(project_hash, None)
         project = self._http_bindings.pop(project_hash, None)
         if project is not None:
             self.retire(project)
@@ -399,9 +404,19 @@ class ExternalChangesScanner:
             return
         project = Path(project_root)
         if config.transport_mode == "http":
-            registered = self._http_bindings.get(instance_id.rpartition("@")[2])
+            key = instance_id.rpartition("@")[2]
+            registered = self._http_candidates.get(key)
             if registered is None or registered != project:
+                previous = self._http_bindings.pop(key, None)
+                if previous is not None:
+                    self.retire(previous)
                 return
+            # Try on every state read so an already-connected editor can take
+            # over after the previous owner expires without reconnecting.
+            if key not in self._http_bindings:
+                if registered in self._http_bindings.values():
+                    return
+                self._http_bindings[key] = registered
             project = registered
         state = self._get_state(instance_id)
         if state.project_root == project and state.worker and state.worker.is_alive():
@@ -428,7 +443,7 @@ class ExternalChangesScanner:
             # The old worker can still deliver a final batch. Keep its state
             # separate and invalidate refreshes dispatched before disconnect.
             self._states[instance_id] = replace(
-                state, worker=None, registering=True, revision=object(),
+                state, worker=None, registering=True, resuming=True, revision=object(),
                 stop=threading.Event(), lock=threading.Lock(),
             )
 
@@ -452,9 +467,21 @@ class ExternalChangesScanner:
             state.stop.set()
 
     def close_all(self) -> None:
+        self._http_candidates.clear()
         self._http_bindings.clear()
         for instance_id in list(self._states):
             self.close(instance_id)
+
+    def preflight_dirty(self, instance_id: str, reported: bool | None) -> bool | None:
+        """Only a pending reconnect check blocks tools. Unwatched projects still work."""
+        key = self._key(instance_id)
+        state = self._states.get(key) if key is not None else None
+        if state is None:
+            return bool(reported)
+        with state.lock:
+            if state.resuming and state.registering:
+                return None
+            return bool(reported or state.dirty)
 
     def revision(self, instance_id: str) -> RefreshRevision | None:
         if self._key(instance_id) is None:

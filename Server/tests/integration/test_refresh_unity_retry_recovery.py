@@ -1,3 +1,7 @@
+import asyncio
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+
 import pytest
 
 from models import MCPResponse
@@ -5,6 +9,105 @@ from services.state.external_changes_scanner import external_changes_scanner
 from services.state.external_changes_scanner import ExternalChangesState
 
 from .test_helpers import DummyContext
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["send", "disconnect", "timeout"])
+async def test_http_refresh_distinguishes_send_failure_from_lost_reply(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str,
+) -> None:
+    from core.config import config
+    from services.tools.refresh_unity import refresh_unity
+    from transport.plugin_hub import PluginDisconnectedError, PluginHub
+
+    ctx = DummyContext()
+    await ctx.set_state("unity_instance", "Project@abc")
+    monkeypatch.setattr(config, "transport_mode", "http")
+    monkeypatch.setattr(config, "http_remote_hosted", False)
+    monkeypatch.setattr(external_changes_scanner, "_http_bindings", {"abc": tmp_path})
+    state = ExternalChangesState(project_root=tmp_path, dirty=True)
+    monkeypatch.setitem(external_changes_scanner._states, tmp_path, state)
+    monkeypatch.setattr(PluginHub, "_lock", asyncio.Lock())
+    monkeypatch.setattr(PluginHub, "_pending", {})
+    monkeypatch.setattr(PluginHub, "_resolve_session_id", AsyncMock(return_value="session"))
+    monkeypatch.setattr(PluginHub, "_ensure_live_connection", AsyncMock(return_value=True))
+
+    async def send(message):
+        if failure == "send":
+            raise ConnectionAbortedError("send aborted")
+        pending = PluginHub._pending[message["id"]]["future"]
+        error = PluginDisconnectedError("disconnected") if failure == "disconnect" else asyncio.TimeoutError()
+        pending.set_exception(error)
+
+    socket = Mock(send_json=AsyncMock(side_effect=send))
+    monkeypatch.setattr(PluginHub, "_get_connection", AsyncMock(return_value=socket))
+    result = await refresh_unity(ctx, compile="request")
+    socket.send_json.assert_awaited_once()
+    assert not PluginHub._pending
+    assert result.success is (failure != "send")
+    assert state.dirty is (failure == "send")
+    if failure == "send":
+        assert result.data["reason"] == "send_failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [False, True])
+async def test_tcp_refresh_aborted_during_payload_keeps_pending_changes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wait: bool,
+) -> None:
+    from core.config import config
+    from services.tools.refresh_unity import refresh_unity
+    from transport.legacy import unity_connection as tcp
+
+    inst = "Example@123"
+    state = ExternalChangesState(dirty=True)
+    monkeypatch.setitem(external_changes_scanner._states, inst, state)
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    monkeypatch.setattr(tcp.Path, "home", lambda: tmp_path)
+    socket = Mock()
+    socket.sendall.side_effect = [None, ConnectionAbortedError("connection aborted")]
+    conn = tcp.UnityConnection(port=6400, instance_id=inst, sock=socket, use_framing=True)
+    monkeypatch.setattr(conn, "_ensure_live_connection", lambda: None)
+    pool = tcp.UnityConnectionPool()
+    pool._default_instance_id = inst
+    monkeypatch.setattr(pool, "discover_all_instances", lambda: [Mock(id=inst), Mock(id="Other@456")])
+    monkeypatch.setattr(pool, "get_connection", lambda target: conn)
+    monkeypatch.setattr(tcp, "get_unity_connection_pool", lambda: pool)
+    monkeypatch.setattr(tcp.stdio_port_registry, "get_instances", lambda **kwargs: [])
+    result = await refresh_unity(DummyContext(), compile="request", wait_for_ready=wait)
+    assert socket.sendall.call_count == 2
+    assert not result.success and result.data["reason"] == "send_failed"
+    assert state.dirty and state.last_cleared_unix_ms is None
+
+
+@pytest.mark.asyncio
+async def test_preflight_guards_reconciliation_and_refresh_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.config import config
+    from services.resources import editor_state
+    from services.tools import preflight, refresh_unity
+
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    monkeypatch.setattr(preflight, "_in_pytest", lambda: False)
+    ctx = DummyContext()
+    inst = "Example@123"
+    data = {"unity": {"instance_id": inst}, "assets": {"external_changes_dirty": None}}
+    read = AsyncMock(return_value={"success": True, "data": data})
+    monkeypatch.setattr(editor_state, "get_editor_state", read)
+    refresh = AsyncMock(return_value=MCPResponse(success=False, hint="retry", error="send_failed"))
+    monkeypatch.setattr(refresh_unity, "refresh_unity", refresh)
+    monkeypatch.setitem(external_changes_scanner._states, inst, ExternalChangesState())
+    external_changes_scanner.retire(inst)
+    gate = await preflight.preflight(ctx, refresh_if_dirty=True)
+    assert gate.hint == "retry" and gate.data["reason"] == "checking_external_changes"
+    assert await preflight.preflight(ctx, refresh_if_dirty=False) is None
+    refresh.assert_not_awaited()
+    # The file check finishes after the editor snapshot was taken.
+    external_changes_scanner._get_state(inst).mark_dirty()
+    gate = await preflight.preflight(ctx, refresh_if_dirty=True)
+    assert gate.error == "send_failed"
+    refresh.assert_awaited_once()
+    refresh.return_value = MCPResponse(success=True)
+    assert await preflight.preflight(ctx, refresh_if_dirty=True) is None
 
 
 @pytest.mark.asyncio

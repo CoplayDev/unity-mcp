@@ -241,7 +241,7 @@ async def refresh_unity(
 
         # A pre-dispatch rejection cannot be recovered by observing a later
         # ready state. Unity has not imported the pending files.
-        if (reason in {"no_unity_session", "stale_connection"}
+        if (reason in {"no_unity_session", "stale_connection", "send_failed"}
                 or (reason == "reloading" and hint == "retry")
                 or "could not connect" in err):
             return MCPResponse(**response_dict)

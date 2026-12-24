@@ -265,8 +265,9 @@ For a shared server, set these environment variables before starting it.
 
 - `UNITY_MCP_WATCH_PROJECTS` replaces the default with exact project roots.
   The registered project path and the path returned by the editor must match.
-  One HTTP registration owns the watcher for each approved project at a time.
-  Repeated registrations with other hashes do not create extra watchers.
+  Registration alone does not reserve a watcher. The first matching editor
+  state read claims it. Once released, a different connected editor can
+  claim it on the next matching read without reconnecting.
 - `UNITY_MCP_WATCH_PACKAGES` lists exact external package directories that
   may also be watched if referenced by the project manifest.
 
@@ -296,10 +297,13 @@ The local HTTP server stops a disconnected editor's watcher after 60 seconds.
 In stdio mode the server checks for missing TCP editors once a minute while
 watchers are active. In both modes the running server keeps pending changes
 and checks for edits made while disconnected on the next state read for that
-project. If Unity rejects a refresh before dispatch, pending edits remain
-dirty and the caller can retry. A refresh and its readiness checks target
-the same editor. If that
-editor disappears from TCP discovery, the server stops retrying its old port.
+project. While that reconnect check is running, tools that require an automatic
+refresh return `busy` with reason `checking_external_changes` and a retry delay.
+State reads remain available. If the server cannot finish sending a refresh,
+pending edits remain dirty and the caller can retry. Tools that require the
+refresh stop on failure. A refresh and its readiness checks target the same
+editor. If that editor disappears from TCP discovery, the server stops
+retrying its old port.
 Reconnection checks start at refresh dispatch so an edit made while Unity
 was refreshing can still be detected after a disconnect.
 

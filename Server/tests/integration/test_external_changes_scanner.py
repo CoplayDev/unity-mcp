@@ -412,7 +412,8 @@ def test_http_manual_launch_rejects_redirected_watch_roots(
     monkeypatch.chdir(project)
     monitor.configure_http_roots("::1", None)
     monitor.bind_http_project("abc", str(project))
-    assert monitor._http_bindings["abc"] == project
+    assert monitor._http_candidates["abc"] == project
+    assert not monitor._http_bindings
     other = project.parent / "Elsewhere"
     other.mkdir()
     link = project / "LinkedPackage"
@@ -425,6 +426,30 @@ def test_http_manual_launch_rejects_redirected_watch_roots(
     (project / "Packages" / "manifest.json").write_text(
         '{"dependencies":{"com.example":"file:../LinkedPackage"}}')
     assert other not in scanner._watch_roots(project)
+
+
+def test_http_registration_does_not_reserve_root_before_state_read(
+    project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scanner.config, "transport_mode", "http")
+    monkeypatch.setenv("UNITY_MCP_WATCH_PROJECTS", str(project))
+    monitor.configure_http_roots("localhost", None)
+    monitor.bind_http_project("first", str(project))
+    monitor.bind_http_project("second", str(project))
+    monitor.set_project_root("A@first", str(project.parent))
+    monitor.set_project_root("B@second", str(project))
+    assert monitor._http_bindings == {"second": project}
+    monitor.set_project_root("A@first", str(project))
+    assert monitor.revision("A@first") is None
+    worker = monitor._get_state("B@second").worker
+    monitor.release_http_project("second")
+    assert worker is not None
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    # A is still connected and can claim the released root on its next read.
+    monitor.set_project_root("A@first", str(project))
+    assert monitor._http_bindings == {"first": project}
+    assert len(monitor._states) == 1
 
 
 def test_http_watcher_skips_nested_links_and_tracks_new_directories(
