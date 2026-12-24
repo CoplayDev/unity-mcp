@@ -1,4 +1,6 @@
 using System;
+using System.Net;
+using System.Net.Sockets;
 using NUnit.Framework;
 using MCPForUnity.Editor.Services;
 using UnityEngine;
@@ -52,9 +54,9 @@ namespace MCPForUnityTests.Editor.Services
             // The probe must hit the server StopManagedLocalHttpServer stops (pidfile port), even if the
             // local URL preference has since been changed to another port.
             Assert.AreEqual("http://127.0.0.1:8080/api/instances",
-                McpEditorShutdownCleanup.BuildInstancesUrl("http://127.0.0.1:8081", 8080));
+                ServerManagementService.BuildInstancesUrl("http://127.0.0.1:8081", 8080));
             Assert.AreEqual("http://localhost:8080/api/instances",
-                McpEditorShutdownCleanup.BuildInstancesUrl("http://localhost:8080/", 8080));
+                ServerManagementService.BuildInstancesUrl("http://localhost:8080/", 8080));
         }
 
         [Test]
@@ -62,70 +64,73 @@ namespace MCPForUnityTests.Editor.Services
         {
             // With LAN bind the local URL can be 0.0.0.0 / ::, which are not valid connect targets.
             Assert.AreEqual("http://127.0.0.1:8080/api/instances",
-                McpEditorShutdownCleanup.BuildInstancesUrl("http://0.0.0.0:8080", 8080));
+                ServerManagementService.BuildInstancesUrl("http://0.0.0.0:8080", 8080));
             Assert.AreEqual("http://[::1]:8080/api/instances",
-                McpEditorShutdownCleanup.BuildInstancesUrl("http://[::]:8080", 8080));
+                ServerManagementService.BuildInstancesUrl("http://[::]:8080", 8080));
         }
 
         [Test]
         public void BuildInstancesUrl_Unusable_ReturnsNull()
         {
-            Assert.IsNull(McpEditorShutdownCleanup.BuildInstancesUrl("http://127.0.0.1:8080", 0));
-            Assert.IsNull(McpEditorShutdownCleanup.BuildInstancesUrl(null, 8080));
-            Assert.IsNull(McpEditorShutdownCleanup.BuildInstancesUrl("not a url", 8080));
+            Assert.IsNull(ServerManagementService.BuildInstancesUrl("http://127.0.0.1:8080", 0));
+            Assert.IsNull(ServerManagementService.BuildInstancesUrl(null, 8080));
+            Assert.IsNull(ServerManagementService.BuildInstancesUrl("not a url", 8080));
+        }
+
+        [TestCase("ftp://127.0.0.1:8080")]
+        [TestCase("https://example.org:8080")]
+        [TestCase("http://192.0.2.1:8080")]
+        public void BuildInstancesUrl_RejectsNonLocalOrNonHttpEndpoints(string url)
+        {
+            Assert.IsNull(ServerManagementService.BuildInstancesUrl(url, 8080));
+        }
+
+        [TestCase("[]", true)]
+        [TestCase("[{'hash':'AAAA'}]", true)]
+        [TestCase("[{'hash':'bbbb'}]", false)]
+        [TestCase("[{'hash':'aaaa'},{'hash':'bbbb'}]", false)]
+        [TestCase("[{'hash':'aaaa'},{'hash':'aaaa'}]", false)]
+        [TestCase("[{'project':'unknown'}]", false)]
+        [TestCase("[null]", false)]
+        public void OnlyEmptyOrSoleQuittingProjectAllowsShutdown(string instances, bool allowed)
+        {
+            Assert.AreEqual(allowed, ServerManagementService.IsLastEditor(
+                "{'success':true,'instances':" + instances + "}", "aaaa"));
         }
 
         [Test]
-        public void IsSameHandshake_Unchanged_AllowsStop()
+        public void PlaceholderProjectHashCannotIdentifyTheQuittingEditor()
         {
-            Assert.IsTrue(McpEditorShutdownCleanup.IsSameHandshake("a/mcp_http_8080.pid|token1", "a/mcp_http_8080.pid|token1"));
+            Assert.IsFalse(ServerManagementService.IsLastEditor(
+                "{'success':true,'instances':[{'hash':'default'}]}", "default"));
         }
 
         [Test]
-        public void IsSameHandshake_ReplacedOrMissing_SkipsStop()
+        public void UnresponsiveServerDoesNotAuthorizeShutdown()
         {
-            // Another editor launched a server while the probe ran: the stop would hit a server that was not checked.
-            Assert.IsFalse(McpEditorShutdownCleanup.IsSameHandshake("a/mcp_http_8080.pid|token1", "b/mcp_http_8080.pid|token2"));
-            Assert.IsFalse(McpEditorShutdownCleanup.IsSameHandshake("a/mcp_http_8080.pid|token1", null));
-            Assert.IsFalse(McpEditorShutdownCleanup.IsSameHandshake(null, null));
+            // Accept the TCP handshake but never send an HTTP response.
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                Assert.IsFalse(ServerManagementService.CanStopOnQuit("http://127.0.0.1", port));
+            }
+            finally
+            {
+                listener.Stop();
+            }
         }
 
-        [Test]
-        public void HasOtherConnectedInstance_OtherProjectConnected_ReturnsTrue()
+        [TestCase(null)]
+        [TestCase("not json")]
+        [TestCase("{'success':false,'instances':[]}")]
+        [TestCase("{'success':'true','instances':[]}")]
+        [TestCase("{'success':true}")]
+        [TestCase("{'instances':[]}")]
+        public void UnconfirmedServerStateNeverAllowsShutdown(string json)
         {
-            // Regression for #1299: another editor still uses the shared server, so quitting must not stop it.
-            const string json = "{\"success\": true, \"instances\": ["
-                + "{\"session_id\": \"a\", \"project\": \"Mine\", \"hash\": \"aaaa\"},"
-                + "{\"session_id\": \"b\", \"project\": \"Other\", \"hash\": \"bbbb\"}]}";
-            Assert.IsTrue(McpEditorShutdownCleanup.HasOtherConnectedInstance(json, "aaaa"));
-        }
-
-        [Test]
-        public void HasOtherConnectedInstance_OnlyOwnProject_ReturnsFalse()
-        {
-            // The quitting editor may still be listed if its session has not closed yet; hash compare is case-insensitive.
-            const string json = "{\"success\": true, \"instances\": [{\"session_id\": \"a\", \"project\": \"Mine\", \"hash\": \"AAAA\"}]}";
-            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance(json, "aaaa"));
-        }
-
-        [Test]
-        public void HasOtherConnectedInstance_NoInstances_ReturnsFalse()
-        {
-            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance("{\"success\": true, \"instances\": []}", "aaaa"));
-        }
-
-        [Test]
-        public void HasOtherConnectedInstance_UnusableResponse_ReturnsFalse()
-        {
-            // Anything unreadable keeps the original behavior (stop the server).
-            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance(null, "aaaa"));
-            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance("", "aaaa"));
-            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance("not json", "aaaa"));
-            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance("[]", "aaaa"));
-            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance(
-                "{\"success\": false, \"error\": \"boom\", \"instances\": [{\"hash\": \"bbbb\"}]}", "aaaa"));
-            Assert.IsFalse(McpEditorShutdownCleanup.HasOtherConnectedInstance(
-                "{\"success\": true, \"instances\": [{\"project\": \"NoHash\"}]}", "aaaa"));
+            Assert.IsFalse(ServerManagementService.IsLastEditor(json, "aaaa"));
         }
     }
 }

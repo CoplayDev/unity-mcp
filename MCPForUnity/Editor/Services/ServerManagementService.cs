@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Net.Sockets;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services.Server;
+using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -388,39 +390,66 @@ namespace MCPForUnity.Editor.Services
             return StopLocalHttpServerInternal(quiet: false);
         }
 
-        public bool StopManagedLocalHttpServer()
-        {
-            if (!TryGetManagedLocalHttpServerPort(out int port, out _))
-            {
-                return false;
-            }
+        public bool StopManagedLocalHttpServer() =>
+            StopLocalHttpServerInternal(quiet: true, managedOnly: true);
 
-            return StopLocalHttpServerInternal(quiet: true, portOverride: port, allowNonLocalUrl: true);
+        // The pidfile identifies the managed port even after the editor's preferred URL changes.
+        internal static string BuildInstancesUrl(string localBaseUrl, int port)
+        {
+            if (port <= 0 || port > 65535 || !IsLocalUrl(localBaseUrl))
+                return null;
+
+            var uri = new UriBuilder(localBaseUrl) { Port = port, Query = "", Fragment = "" };
+            if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+                return null;
+            if (HttpEndpointUtility.IsBindAllInterfacesHost(uri.Host))
+                uri.Host = uri.Host.Contains(":") ? "[::1]" : "127.0.0.1";
+            uri.Path = uri.Path.TrimEnd('/') + "/api/instances";
+            return uri.Uri.AbsoluteUri;
         }
 
-        public bool TryGetManagedLocalHttpServerPort(out int port, out string handshakeKey)
+        // Disconnecting our own transport may not have reached the server yet. Any other
+        // session, or an incomplete response, means we cannot safely stop the server.
+        internal static bool IsLastEditor(string json, string ownProjectHash)
         {
-            port = 0;
-            handshakeKey = null;
-            if (!TryGetLocalHttpServerHandshake(out var pidFilePath, out var instanceToken))
+            if (string.IsNullOrWhiteSpace(json)) return false;
+            try
+            {
+                var root = JObject.Parse(json);
+                if (root["success"]?.Type != JTokenType.Boolean || !(bool)root["success"]
+                    || root["instances"] is not JArray instances)
+                    return false;
+
+                if (instances.Count == 0) return true;
+                return instances.Count == 1 && instances[0] is JObject instance
+                    && instance["hash"]?.Type == JTokenType.String
+                    && !string.IsNullOrWhiteSpace(ownProjectHash) && ownProjectHash != "default"
+                    && string.Equals((string)instance["hash"], ownProjectHash, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Newtonsoft.Json.JsonException)
             {
                 return false;
             }
+        }
 
-            handshakeKey = pidFilePath + "|" + instanceToken;
-
-            if (!TryGetPortFromPidFilePath(pidFilePath, out port) || port <= 0)
+        internal static bool CanStopOnQuit(string localBaseUrl, int port)
+        {
+            try
             {
-                string baseUrl = HttpEndpointUtility.GetLocalBaseUrl();
-                if (IsLocalUrl(baseUrl)
-                    && Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)
-                    && uri.Port > 0)
-                {
-                    port = uri.Port;
-                }
-            }
+                string url = BuildInstancesUrl(localBaseUrl, port);
+                if (url == null) return false;
 
-            return port > 0;
+                // Only the managed local listener can answer this question. Never follow a redirect or proxy.
+                using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+                    { Timeout = TimeSpan.FromMilliseconds(500) };
+                string json = client.GetStringAsync(url).GetAwaiter().GetResult();
+                return IsLastEditor(json, ProjectIdentityUtility.GetProjectHash());
+            }
+            catch (Exception ex)
+            {
+                McpLog.Debug($"Cannot confirm local HTTP server is idle on quit; leaving it running: {ex.Message}");
+                return false;
+            }
         }
 
         public bool IsLocalHttpServerRunning()
@@ -601,10 +630,10 @@ namespace MCPForUnity.Editor.Services
             hosts.Add(candidate);
         }
 
-        private bool StopLocalHttpServerInternal(bool quiet, int? portOverride = null, bool allowNonLocalUrl = false)
+        private bool StopLocalHttpServerInternal(bool quiet, bool managedOnly = false)
         {
             string httpUrl = HttpEndpointUtility.GetLocalBaseUrl();
-            if (!allowNonLocalUrl && !IsLocalUrl(httpUrl))
+            if (!IsLocalUrl(httpUrl))
             {
                 if (!quiet)
                 {
@@ -615,16 +644,10 @@ namespace MCPForUnity.Editor.Services
 
             try
             {
-                int port = 0;
-                if (portOverride.HasValue)
-                {
-                    port = portOverride.Value;
-                }
-                else
-                {
-                    var uri = new Uri(httpUrl);
-                    port = uri.Port;
-                }
+                bool hasHandshake = TryGetLocalHttpServerHandshake(out var pidFilePath, out var instanceToken);
+                int port = new Uri(httpUrl).Port;
+                if (managedOnly && (!hasHandshake || !TryGetPortFromPidFilePath(pidFilePath, out port)))
+                    return false;
 
                 if (port <= 0)
                 {
@@ -644,33 +667,24 @@ namespace MCPForUnity.Editor.Services
 
                 // Preferred deterministic stop path: if we have a pidfile+token from a Unity-managed launch,
                 // validate and terminate exactly that PID.
-                if (TryGetLocalHttpServerHandshake(out var pidFilePath, out var instanceToken))
+                if (hasHandshake)
                 {
-                    // Prefer deterministic stop when Unity started the server (pidfile+token).
-                    // If the pidfile isn't available yet (fast quit after start), we can optionally fall back
-                    // to port-based heuristics when a port override was supplied (managed-stop path).
                     if (!TryReadPidFromPidFile(pidFilePath, out var pidFromFile) || pidFromFile <= 0)
                     {
-                        if (!portOverride.HasValue)
+                        if (!quiet)
                         {
-                            if (!quiet)
-                            {
-                                McpLog.Warn(
-                                    $"Cannot stop local HTTP server on port {port}: pidfile not available yet at '{pidFilePath}'. " +
-                                    "If you just started the server, wait a moment and try again.");
-                            }
-                            return false;
+                            McpLog.Warn(
+                                $"Cannot stop local HTTP server on port {port}: pidfile not available yet at '{pidFilePath}'. " +
+                                "If you just started the server, wait a moment and try again.");
                         }
-
-                        // Managed-stop fallback: proceed with port-based heuristics below.
-                        // We intentionally do NOT clear handshake state here; it will be cleared if we successfully
-                        // stop a server process and/or the port is freed.
+                        return false;
                     }
                     else
                     {
                         // Never kill Unity/Hub.
                         if (unityPid > 0 && pidFromFile == unityPid)
                         {
+                            if (managedOnly) return false;
                             if (!quiet)
                             {
                                 McpLog.Warn($"Refusing to stop port {port}: pidfile PID {pidFromFile} is the Unity Editor process.");
@@ -679,6 +693,11 @@ namespace MCPForUnity.Editor.Services
                         else
                         {
                             var listeners = GetListeningProcessIdsForPort(port);
+                            // Separate IPv4 and IPv6 listeners can share a port. The probe must
+                            // describe the exact process we are about to stop.
+                            if (managedOnly && (listeners.Count != 1 || listeners[0] != pidFromFile))
+                                return false;
+
                             if (listeners.Count == 0)
                             {
                                 // Nothing is listening anymore; clear stale handshake state.
@@ -706,6 +725,13 @@ namespace MCPForUnity.Editor.Services
 
                             if (pidIsListener && allowKill)
                             {
+                                // EditorPrefs is shared. Do not stop a replacement server launched during the probe.
+                                if (managedOnly && (!CanStopOnQuit(httpUrl, port)
+                                    || !TryGetLocalHttpServerHandshake(out var currentPath, out var currentToken)
+                                    || currentPath != pidFilePath || currentToken != instanceToken
+                                    || !TryReadPidFromPidFile(pidFilePath, out var currentPid) || currentPid != pidFromFile))
+                                    return false;
+
                                 if (TerminateProcess(pidFromFile))
                                 {
                                     stoppedAny = true;
