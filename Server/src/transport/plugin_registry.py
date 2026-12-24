@@ -44,6 +44,7 @@ class PluginRegistry:
         # In local mode: project_hash -> session_id
         # In remote mode: (user_id, project_hash) -> session_id
         self._hash_to_session: dict[str, str] = {}
+        self._watcher_cleanup: dict[str, asyncio.TimerHandle] = {}
         self._user_hash_to_session: dict[tuple[str, str], str] = {}
         self._lock = asyncio.Lock()
 
@@ -95,6 +96,11 @@ class PluginRegistry:
                 self._user_hash_to_session[composite_key] = session_id
             else:
                 # Local mode: use project_hash only
+                from services.state.external_changes_scanner import external_changes_scanner
+                external_changes_scanner.bind_http_project(project_hash, project_path)
+                pending = self._watcher_cleanup.pop(project_hash, None)
+                if pending is not None:
+                    pending.cancel()
                 previous_session_id = self._hash_to_session.get(project_hash)
                 if previous_session_id and previous_session_id != session_id:
                     self._sessions.pop(previous_session_id, None)
@@ -123,6 +129,10 @@ class PluginRegistry:
                     mapped = self._hash_to_session.get(session.project_hash)
                     if mapped == session_id:
                         del self._hash_to_session[session.project_hash]
+                        # Keep observing edits across a brief domain reload.
+                        loop = asyncio.get_running_loop()
+                        self._watcher_cleanup[session.project_hash] = loop.call_later(
+                            60, self._release_watcher, session.project_hash)
 
                 # Clean up user-scoped mappings
                 if session.user_id:
@@ -131,6 +141,12 @@ class PluginRegistry:
                         mapped = self._user_hash_to_session.get(composite_key)
                         if mapped == session_id:
                             del self._user_hash_to_session[composite_key]
+
+    def _release_watcher(self, project_hash: str) -> None:
+        self._watcher_cleanup.pop(project_hash, None)
+        if project_hash not in self._hash_to_session:
+            from services.state.external_changes_scanner import external_changes_scanner
+            external_changes_scanner.release_http_project(project_hash)
 
     async def register_tools_for_session(self, session_id: str, tools: list[ToolDefinitionModel]) -> None:
         """Register tools for a specific session."""

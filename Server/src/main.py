@@ -8,6 +8,7 @@ from transport.legacy.unity_connection import get_unity_connection_pool, UnityCo
 from services.tools import register_all_tools
 from core.telemetry import record_milestone, record_telemetry, MilestoneType, RecordType, get_package_version
 from services.resources import register_all_resources
+from services.state.external_changes_scanner import external_changes_scanner
 from transport.plugin_registry import PluginRegistry
 from transport.plugin_hub import PluginHub
 from transport.models import SessionDetails
@@ -166,6 +167,17 @@ def _recover_reset_self_pipe(loop: asyncio.AbstractEventLoop, context: dict[str,
     loop.default_exception_handler(context)
 
 
+async def _monitor_tcp_watchers() -> None:
+    # TCP has no WebSocket disconnect callback. Also cover idle servers
+    # that receive no more requests after an editor is closed.
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await external_changes_scanner.retire_missing_tcp()
+        except Exception:
+            logger.warning("Could not check TCP editor availability", exc_info=True)
+
+
 @asynccontextmanager
 async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
     """Handle server startup and shutdown."""
@@ -297,6 +309,9 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
             }
         )).start()
 
+    monitor = None
+    if (config.transport_mode or "stdio").lower() == "stdio":
+        monitor = asyncio.create_task(_monitor_tcp_watchers())
     try:
         # Yield shared state for lifespan consumers (e.g., middleware)
         yield {
@@ -304,6 +319,10 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
             "plugin_registry": _plugin_registry,
         }
     finally:
+        if monitor is not None:
+            monitor.cancel()
+            await asyncio.gather(monitor, return_exceptions=True)
+        external_changes_scanner.close_all()
         if _unity_connection_pool:
             _unity_connection_pool.disconnect_all()
         logger.info("MCP for Unity Server shut down")
@@ -919,6 +938,7 @@ Examples:
             "UNITY_MCP_HTTP_HOST") or parsed_url.hostname or "127.0.0.1"
         port = args.http_port or _env_port or parsed_url.port or 8080
         logger.info(f"Starting FastMCP with HTTP transport on {host}:{port}")
+        external_changes_scanner.configure_http_roots(host, args.pidfile)
         mcp.run(transport=transport, host=host, port=port)
     else:
         # Use stdio transport for traditional MCP

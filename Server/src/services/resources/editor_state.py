@@ -247,13 +247,15 @@ async def get_editor_state(ctx: Context) -> MCPResponse:
         unity_section = {}
         state_v2["unity"] = unity_section
     current_instance_id = unity_section.get("instance_id")
-    if current_instance_id in (None, ""):
-        if unity_instance:
-            unity_section["instance_id"] = unity_instance
-        else:
-            inferred = await infer_single_instance_id(ctx)
-            if inferred:
-                unity_section["instance_id"] = inferred
+    if current_instance_id in (None, "") or config.transport_mode == "http":
+        # Watcher history belongs to the routed editor. A bridge-supplied
+        # instance label must never select another connection's record.
+        routed = unity_instance or await infer_single_instance_id(ctx)
+        if (config.transport_mode == "http" and routed and current_instance_id
+                and str(current_instance_id).rpartition("@")[2] != routed.rpartition("@")[2]):
+            return MCPResponse(success=False, error="instance_mismatch",
+                               message="Editor state did not match the selected Unity instance.")
+        unity_section["instance_id"] = routed
 
     # External change detection (server-side): compute per instance based on project root path.
     try:
@@ -277,8 +279,7 @@ async def get_editor_state(ctx: Context) -> MCPResponse:
             if not isinstance(assets, dict):
                 assets = {}
                 state_v2["assets"] = assets
-            assets["external_changes_dirty"] = bool(
-                ext.get("external_changes_dirty", False))
+            assets["external_changes_dirty"] = ext.get("external_changes_dirty", False)
             assets["external_changes_last_seen_unix_ms"] = ext.get(
                 "external_changes_last_seen_unix_ms")
             assets["external_changes_dirty_since_unix_ms"] = ext.get(

@@ -251,6 +251,89 @@ Resources are accessed by their URI (not their name). Always use `ListMcpResourc
 - `mcpforunity://scene/gameobject/{instance_id}` - GameObject details by ID
 - `mcpforunity://prefab/{encoded_path}` - Prefab info by asset path
 
+### External changes
+
+The first editor state request for an eligible project starts a background
+watcher for `Assets`, `ProjectSettings` and `Packages`. In both stdio and HTTP
+mode, a local package outside these directories needs explicit approval
+before it can start a persistent watch.
+
+HTTP watching is limited to local servers bound to `localhost`, `127.0.0.1`
+or `::1`. The server uses the launching Unity project (identified by the
+project-local PID file) or, for manual launches, its working directory.
+For a shared server, set these environment variables before starting it.
+
+- `UNITY_MCP_WATCH_PROJECTS` replaces the default with exact project roots.
+  The registered project path and the path returned by the editor must match.
+  If Unity opens the project through a directory alias, list the spelling
+  used by Unity. The server recognizes both that alias and its resolved
+  directory. It also recognizes the launcher's alias for an approved root.
+  Matching connections share a watcher. Each has its own change and refresh
+  timestamps, starting when it joins. One editor cannot clear another's edits.
+- `UNITY_MCP_WATCH_PACKAGES` lists exact external package directories that
+  may also be watched if referenced by the project manifest.
+
+Nested directory links do not grant permission to watch their targets.
+On backends that follow links recursively, the server registers real
+directories individually and rebuilds that list when directories change.
+The backend registers paths, so use trusted local workspaces. Registration
+is not atomic with respect to concurrent directory replacements.
+Set `WATCHFILES_IGNORE_PERMISSION_DENIED=1` to skip unreadable directories
+and keep watching accessible ones. Files in skipped directories require
+an explicit refresh.
+
+Use absolute paths separated by `;` on Windows or `:` on macOS and Linux.
+For projects outside this scope, including remote-hosted connections,
+`assets.external_changes_dirty` is `null`. Use `refresh_unity` to import changes explicitly.
+
+Once the watcher starts, a one-time background scan checks for edits made
+during registration, including overwrites that restore the modification time.
+During setup, `assets.external_changes_dirty` is `null` (unknown) until the
+worker has a result. Pending edits stay visible as `true` during recovery.
+A refresh can clear them only after the watcher is ready again.
+State reads never wait for the scan. The worker periodically checks just the
+root directories so missing packages and recreated roots can be watched when
+they appear.
+
+The local HTTP server releases a disconnected editor's registration after
+60 seconds and stops the watcher when the last registration is released.
+After expiry, only a project checkpoint and the last confirmed importer
+are retained. An editor returning to a project with recorded changes may
+need one extra refresh if another editor last confirmed import.
+In stdio mode the server checks for missing TCP editors once a minute while
+watchers are active. It rechecks the original project path at each root
+check so a retargeted project alias can move the watch. HTTP approvals stay
+pinned to the directories resolved at server launch.
+In both modes the running server keeps pending changes
+and checks for edits made while disconnected on the next state read for that
+project. While that reconnect check is running, tools that require an automatic
+refresh return `busy` with reason `checking_external_changes` and a retry delay.
+If registration fails, those tools can request a conservative refresh while
+the worker retries. The dirty flag stays set until watching resumes.
+Only a confirmed refresh that imports assets (`assets` or `all`) can clear
+that flag. If the reply is lost during compilation, a recovered connection
+can report `import_confirmed=false`. Run `refresh_unity` with `compile="none"`
+to confirm import before retrying a dependent tool.
+State reads remain available. If the server cannot finish sending a refresh,
+pending edits remain dirty and the caller can retry. Tools that require the
+refresh stop on failure. A refresh and its readiness checks target the same
+editor. On each new pooled TCP socket, the server checks the project's
+Assets path with a read-only request before sending the caller's command.
+This guards against port reuse by another editor, not impersonation by a
+malicious server. If the editor disappears from discovery, the server stops
+retrying its old port.
+Reconnection checks start at refresh dispatch so an edit made while Unity
+was refreshing can still be detected after a disconnect.
+
+At startup, a directory timestamp may be the only evidence of a deleted asset.
+Creating or removing an ignored file during this window can therefore cause one
+extra refresh. Once registered, the watcher filters out Unity sync markers and MCP logs.
+
+File notifications are asynchronous. If you need an immediate import after writing
+files, call `refresh_unity` explicitly. On filesystems without native notifications,
+set `WATCHFILES_FORCE_POLLING=true` in the server environment. Polling can
+miss edits to a file whose modification time stays within the same second.
+
 **Important:** Resource names use underscores (e.g., `editor_state`) but URIs use slashes/hyphens (e.g., `mcpforunity://editor/state`). Always use the URI from `ListMcpResources()` when reading resources.
 
 **All resource descriptions now include their URI** for easy reference. List available resources to see the complete catalog with URIs.

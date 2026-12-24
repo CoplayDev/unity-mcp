@@ -35,6 +35,7 @@ class UnityConnection:
     sock: socket.socket = None  # Socket for Unity communication
     use_framing: bool = False  # Negotiated per-connection
     instance_id: str | None = None  # Instance identifier for reconnection
+    expected_assets_path: str | None = None  # Application.dataPath from the selected status file
 
     def __post_init__(self):
         """Set port from discovery if not explicitly provided"""
@@ -43,6 +44,7 @@ class UnityConnection:
         self._io_lock = threading.Lock()
         self._conn_lock = threading.Lock()
         self._needs_tool_resync = False  # Set True after reconnection
+        self._verified_socket: socket.socket | None = None
 
     def _prepare_socket(self, sock: socket.socket) -> None:
         try:
@@ -273,6 +275,27 @@ class UnityConnection:
             return timeout
         return max(floor, min(timeout, deadline - time.monotonic()))
 
+    def _verify_project(self, peer: socket.socket, deadline: float | None) -> None:
+        """Check the actual editor once per pooled socket, even on a cache hit."""
+        if self.expected_assets_path is None or self._verified_socket is peer:
+            return
+        # FRAMING=1 identifies the protocol, not the Unity project. Use a
+        # read-only request on the very socket that will carry the command.
+        payload = b'{"type":"get_project_info","params":{}}'
+        timeout = peer.gettimeout()
+        try:
+            peer.settimeout(self._cap_to_deadline(timeout or config.connection_timeout, deadline))
+            peer.sendall(struct.pack(">Q", len(payload)) + payload if self.use_framing else payload)
+            reply = json.loads(self.receive_full_response(peer))
+        finally:
+            peer.settimeout(timeout)
+        result = reply.get("result") or {}
+        actual = (result.get("data") or {}).get("assetsPath")
+        if (reply.get("status") != "success" or not result.get("success") or not actual
+                or Path(actual) != Path(self.expected_assets_path)):
+            raise ConnectionError("Unity socket does not match the selected project's Assets path")
+        self._verified_socket = peer
+
     def send_command(self, command_type: str, params: dict[str, Any] | None = None, max_attempts: int | None = None, deadline: float | None = None) -> dict[str, Any]:
         """Send a command with retry/backoff and port rediscovery. Pings only when requested.
 
@@ -352,6 +375,7 @@ class UnityConnection:
             logger.debug(f"Preflight status check failed: {exc}")
 
         for attempt in range(attempts + 1):
+            sent = False
             if deadline is not None and time.monotonic() >= deadline:
                 logger.warning(
                     "Command '%s' exceeded total deadline of %.1fs after %d attempt(s); giving up",
@@ -380,6 +404,10 @@ class UnityConnection:
 
                 # Send/receive are serialized to protect the shared socket
                 with self._io_lock:
+                    peer = self.sock
+                    self._verify_project(peer, deadline)
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise TimeoutError(f"Command '{command_type}' exceeded total deadline")
                     mode = 'framed' if self.use_framing else 'legacy'
                     with contextlib.suppress(Exception):
                         logger.debug(
@@ -387,33 +415,34 @@ class UnityConnection:
                     t_send_start = time.time()
                     if self.use_framing:
                         header = struct.pack('>Q', len(payload))
-                        self.sock.sendall(header)
-                        self.sock.sendall(payload)
+                        peer.sendall(header)
+                        peer.sendall(payload)
                     else:
-                        self.sock.sendall(payload)
+                        peer.sendall(payload)
+                    sent = True
                     logger.info("[TIMING-STDIO] sendall took %.3fs command=%s", time.time() - t_send_start, command_type)
 
                     # Cap the receive timeout to the remaining command budget (and use a
                     # short timeout during retry bursts) so a wedged socket can't block
                     # past the deadline.
                     restore_timeout = None
-                    recv_timeout = 1.0 if attempt > 0 else self.sock.gettimeout()
+                    recv_timeout = 1.0 if attempt > 0 else peer.gettimeout()
                     if deadline is not None:
                         recv_timeout = self._cap_to_deadline(
                             recv_timeout or config.connection_timeout, deadline)
-                    if recv_timeout is not None and recv_timeout != self.sock.gettimeout():
-                        restore_timeout = self.sock.gettimeout()
-                        self.sock.settimeout(recv_timeout)
+                    if recv_timeout is not None and recv_timeout != peer.gettimeout():
+                        restore_timeout = peer.gettimeout()
+                        peer.settimeout(recv_timeout)
                     try:
                         t_recv_start = time.time()
-                        response_data = self.receive_full_response(self.sock)
+                        response_data = self.receive_full_response(peer)
                         logger.info("[TIMING-STDIO] receive took %.3fs command=%s len=%d", time.time() - t_recv_start, command_type, len(response_data))
                         with contextlib.suppress(Exception):
                             logger.debug(
                                 f"recv {len(response_data)} bytes; mode={mode}")
                     finally:
                         if restore_timeout is not None:
-                            self.sock.settimeout(restore_timeout)
+                            peer.settimeout(restore_timeout)
 
                 # Parse
                 if command_type == 'ping':
@@ -437,36 +466,39 @@ class UnityConnection:
                 finally:
                     self.sock = None
 
+                if command_type == "refresh_unity" and not sent:
+                    return MCPResponse(success=False, error=str(e), hint="retry", data={"reason": "send_failed"})
+
                 # Re-discover the port for this specific instance
+                new_port: int | None = None
                 try:
-                    stdio_port_registry.get_instances(force_refresh=True)
-                    new_port: int | None = None
+                    discovered = stdio_port_registry.get_instances(force_refresh=True)
                     if self.instance_id:
-                        # Try to rediscover the specific instance via shared registry
-                        refreshed_instance = stdio_port_registry.get_instance(
-                            self.instance_id)
+                        refreshed_instance = next(
+                            (inst for inst in discovered if inst.id == self.instance_id), None)
                         if refreshed_instance and isinstance(refreshed_instance.port, int):
                             new_port = refreshed_instance.port
                             logger.debug(
                                 f"Rediscovered instance {self.instance_id} on port {new_port}")
-                        else:
-                            logger.warning(
-                                f"Instance {self.instance_id} not found during reconnection; falling back to port scan",
-                            )
-
-                    # Fallback to registry default if instance-specific discovery failed
-                    if new_port is None:
+                    else:
                         new_port = stdio_port_registry.get_port(
                             self.instance_id)
                         logger.info(
                             f"Using Unity port from stdio_port_registry: {new_port}")
 
-                    if new_port != self.port:
+                    if new_port is not None and new_port != self.port:
                         logger.info(
                             f"Unity port changed {self.port} -> {new_port}")
-                    self.port = new_port
+                        self.port = new_port
                 except Exception as de:
                     logger.debug(f"Port discovery failed: {de}")
+
+                # A different editor may already own the retained port. Never
+                # reconnect without a fresh registration for the pinned editor.
+                if self.instance_id and new_port is None:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise TimeoutError(f"Command '{command_type}' exceeded total deadline") from e
+                    raise
 
                 if attempt < attempts:
                     # Heartbeat-aware, jittered backoff
@@ -695,7 +727,7 @@ class UnityConnectionPool:
             if target.id not in self._connections:
                 logger.info(
                     f"Creating new connection to Unity instance: {target.id} (port {target.port})")
-                conn = UnityConnection(port=target.port, instance_id=target.id)
+                conn = UnityConnection(port=target.port, instance_id=target.id, expected_assets_path=target.path)
                 if not conn.connect():
                     raise ConnectionError(
                         f"Failed to connect to Unity instance '{target.id}' on port {target.port}. "
@@ -840,7 +872,12 @@ def send_command_with_retry(
     t_retry_start = time.time()
     logger.info("[TIMING-STDIO] send_command_with_retry START command=%s", command_type)
     t_get_conn = time.time()
-    conn = get_unity_connection(instance_id)
+    try:
+        conn = get_unity_connection(instance_id)
+    except OSError as exc:
+        if command_type == "refresh_unity":
+            return MCPResponse(success=False, error=str(exc), hint="retry", data={"reason": "send_failed"})
+        raise
     logger.info("[TIMING-STDIO] get_unity_connection took %.3fs command=%s", time.time() - t_get_conn, command_type)
     if max_retries is None:
         max_retries = getattr(config, "reload_max_retries", 40)
