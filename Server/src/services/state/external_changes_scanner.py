@@ -27,6 +27,12 @@ def _in_pytest() -> bool:
     return bool(os.environ.get("PYTEST_CURRENT_TEST"))
 
 
+@dataclass(frozen=True)
+class RefreshRevision:
+    token: object
+    captured_ns: int
+
+
 @dataclass
 class ExternalChangesState:
     project_root: Path | None = None
@@ -51,13 +57,23 @@ class ExternalChangesState:
                 self.dirty_since_unix_ms = self.external_changes_last_seen_unix_ms
 
 
+def _configured_paths(key: str) -> set[Path]:
+    paths = (Path(value) for value in os.environ.get(key, "").split(os.pathsep) if value)
+    return {p for p in paths if p.is_absolute() and p != p.parent and ".." not in p.parts}
+
+
 def _watch_roots(project: Path) -> list[Path]:
     """Resolve local package dependencies on startup and when the manifest changes."""
     packages = project / "Packages"
     paths = [project / "Assets", project / "ProjectSettings", packages]
+    approved = _configured_paths("UNITY_MCP_WATCH_PACKAGES") if config.transport_mode == "http" else None
+    manifest = packages / "manifest.json"
     try:
-        doc = json.loads((packages / "manifest.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        # Never expand a bridge's watch scope from the manifest alone.
+        if approved is not None and (not approved or manifest.resolve() != manifest):
+            return paths
+        doc = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, RuntimeError, ValueError):
         doc = {}
     deps = doc.get("dependencies") if isinstance(doc, dict) else None
     if isinstance(deps, dict):
@@ -68,7 +84,13 @@ def _watch_roots(project: Path) -> list[Path]:
             if suffix.startswith("///"):
                 suffix = "/" + suffix.lstrip("/")
             try:
-                path = (packages / suffix).resolve()
+                path = packages / suffix
+                if approved is not None:
+                    path = Path(os.path.normpath(path))
+                    if path not in approved or path.resolve() != path:
+                        continue
+                else:
+                    path = path.resolve()
             except (OSError, RuntimeError, ValueError):
                 continue
             # Never expand a recursive watch to the whole project or its ancestors.
@@ -84,8 +106,10 @@ def _root_ids(paths: list[Path]) -> dict[Path, tuple[int, int]]:
     roots = {}
     for path in paths:
         try:
+            if config.transport_mode == "http" and path.resolve() != path:
+                continue  # Do not follow a replaced root through a link or junction.
             info = path.stat()
-        except OSError:
+        except (OSError, RuntimeError):
             # An unavailable package should not disable the other roots.
             continue
         if stat.S_ISDIR(info.st_mode):
@@ -238,8 +262,50 @@ class ExternalChangesScanner:
 
     def __init__(self) -> None:
         self._states: dict[str, ExternalChangesState] = {}
+        self._http_projects: set[Path] = set()
+        self._http_bindings: dict[str, Path] = {}
+
+    def configure_http_roots(self, host: str, pidfile: str | None) -> None:
+        """Select trusted projects at server launch, before accepting any bridges."""
+        self.close_all()
+        self._http_projects.clear()
+        if config.http_remote_hosted or host.lower() not in {"localhost", "127.0.0.1", "::1"}:
+            return
+        if "UNITY_MCP_WATCH_PROJECTS" in os.environ:
+            projects = _configured_paths("UNITY_MCP_WATCH_PROJECTS")
+        else:
+            # Unity's PidFileManager puts its launch file under the project.
+            parent = Path(pidfile).absolute().parent if pidfile else None
+            if parent and parent.parts[-3:] == ("Library", "MCPForUnity", "RunState"):
+                projects = {parent.parents[2]}
+            else:
+                projects = {Path.cwd()}
+        for project in projects:
+            try:
+                root = project.resolve(strict=True)
+                if root != root.parent and root.is_dir():
+                    self._http_projects.add(root)
+            except (OSError, RuntimeError):
+                logger.warning("Cannot use configured Unity watch root %s", project)
+
+    def bind_http_project(self, project_hash: str, project_path: str | None) -> None:
+        if config.transport_mode != "http" or config.http_remote_hosted:
+            return
+        # Compare lexically before any filesystem access to a bridge-supplied path.
+        project = Path(project_path) if project_path else None
+        if project_hash in self._http_bindings and self._http_bindings[project_hash] != project:
+            self.retire(project_hash)
+        if project is not None and project in self._http_projects:
+            self._http_bindings[project_hash] = project
+
+    @staticmethod
+    def _key(instance_id: str) -> str:
+        # HTTP registration and disconnect cleanup are keyed by hash, even
+        # when the editor changes the display name on reconnect.
+        return instance_id.rpartition("@")[2] if config.transport_mode == "http" else instance_id
 
     def _get_state(self, instance_id: str) -> ExternalChangesState:
+        instance_id = self._key(instance_id)
         if instance_id not in self._states:
             self._states[instance_id] = ExternalChangesState()
         return self._states[instance_id]
@@ -249,6 +315,11 @@ class ExternalChangesScanner:
         if not project_root or config.http_remote_hosted or _in_pytest():
             return
         project = Path(project_root)
+        if config.transport_mode == "http":
+            registered = self._http_bindings.get(self._key(instance_id))
+            if registered is None or registered != project:
+                return
+            project = registered
         state = self._get_state(instance_id)
         if state.project_root == project and state.worker and state.worker.is_alive():
             return
@@ -266,6 +337,8 @@ class ExternalChangesScanner:
 
     def retire(self, instance_id: str) -> None:
         """Stop observing a disconnected editor without acknowledging its edits."""
+        instance_id = self._key(instance_id)
+        self._http_bindings.pop(instance_id, None)
         state = self._states.get(instance_id)
         if state is None:
             return
@@ -293,32 +366,42 @@ class ExternalChangesScanner:
                 self.retire(key)
 
     def close(self, instance_id: str) -> None:
-        state = self._states.pop(instance_id, None)
+        state = self._states.pop(self._key(instance_id), None)
         if state:
             state.stop.set()
 
     def close_all(self) -> None:
+        self._http_bindings.clear()
         for instance_id in list(self._states):
             self.close(instance_id)
 
-    def revision(self, instance_id: str) -> object | None:
+    def revision(self, instance_id: str) -> RefreshRevision | None:
+        if config.transport_mode == "http" and self._key(instance_id) not in self._http_bindings:
+            return None
         state = self._get_state(instance_id)
         with state.lock:
-            return None if state.registering else state.revision
+            return None if state.registering else RefreshRevision(state.revision, time.time_ns())
 
-    def clear_dirty(self, instance_id: str, revision: object) -> None:
-        state = self._states.get(instance_id)
-        if state is None:
+    def clear_dirty(self, instance_id: str, revision: RefreshRevision | None) -> None:
+        state = self._states.get(self._key(instance_id))
+        if state is None or revision is None:
             return
         with state.lock:
             # A later edit or a replacement project was not covered by this refresh.
-            if not state.registering and state.revision is revision:
+            if not state.registering and state.revision is revision.token:
                 state.dirty = False
                 state.dirty_since_unix_ms = None
-                state.baseline_ns = time.time_ns()
-                state.last_cleared_unix_ms = state.baseline_ns // 1_000_000
+                # A queued notification can still be lost at retirement. Recheck
+                # everything since dispatch, not just edits after the reply.
+                state.baseline_ns = revision.captured_ns
+                state.last_cleared_unix_ms = time.time_ns() // 1_000_000
 
     def update_and_get(self, instance_id: str) -> dict[str, int | bool | None]:
+        if config.transport_mode == "http":
+            key = self._key(instance_id)
+            state = self._states.get(key)
+            if state is None or state.project_root is None or state.project_root != self._http_bindings.get(key):
+                return {"external_changes_dirty": None}
         state = self._get_state(instance_id)
         with state.lock:
             return {

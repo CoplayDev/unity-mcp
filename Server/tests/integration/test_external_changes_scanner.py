@@ -22,6 +22,7 @@ def project(tmp_path: Path) -> Path:
 @pytest.fixture
 def monitor(monkeypatch: pytest.MonkeyPatch) -> Iterator[ExternalChangesScanner]:
     monkeypatch.setattr(scanner, "_in_pytest", lambda: False)
+    monkeypatch.setattr(scanner.config, "transport_mode", "stdio")
     monkeypatch.setattr(scanner.config, "http_remote_hosted", False)
     instance = ExternalChangesScanner()
     yield instance
@@ -159,8 +160,8 @@ def test_watch_failures_invalidate_each_refresh(
     monkeypatch.setattr(state.stop, "wait", lambda _: None)
     scanner._watch_project(project, state, time.time_ns())
     assert attempts == [None, True]
-    assert revisions[0] is not revisions[1]
-    assert state.revision is not revisions[1]
+    assert revisions[0].token is not revisions[1].token
+    assert state.revision is not revisions[1].token
     assert state.dirty
     assert monitor.revision("test") is None
 
@@ -176,6 +177,27 @@ def test_recovering_watcher_exposes_pending_edit_without_acknowledging_it(
     assert monitor.update_and_get("test")["external_changes_dirty"] is True
     assert monitor.revision("test") is None
     assert state.last_cleared_unix_ms is None
+
+
+def test_retirement_rechecks_edits_between_dispatch_and_acknowledgement(
+    project: Path, monitor: ExternalChangesScanner,
+) -> None:
+    target = project / "Assets" / "Example.cs"
+    target.write_text("// old")
+    state = monitor._get_state("test")
+    state.project_root = project
+    state.mark_dirty()
+    revision = monitor.revision("test")
+    # Hold back the notification until the original worker has been retired.
+    time.sleep(0.03)
+    target.write_text("// changed")
+    time.sleep(0.03)
+    monitor.clear_dirty("test", revision)
+    assert not state.dirty
+    monitor.retire("test")
+    state.mark_dirty()
+    monitor.set_project_root("test", str(project))
+    _wait_for_dirty(monitor, True)
 
 
 def test_startup_detects_overwrite_with_preserved_mtime(project: Path) -> None:
@@ -271,7 +293,92 @@ async def test_watcher_survives_reconnect_but_stops_after_disconnect(
     monitor.set_project_root("Example@123", str(project))
     monitor.clear_dirty("Example@123", revision)
     assert monitor.update_and_get("Example@123")["external_changes_dirty"] is True
-    assert monitor._states["Example@123"].revision is not revision
+    assert monitor._get_state("Example@123").revision is not revision.token
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during_grace", [False, True])
+async def test_http_rename_keeps_one_watcher_and_releases_it(
+    project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch, during_grace: bool,
+) -> None:
+    from transport.plugin_registry import PluginRegistry
+
+    monkeypatch.setattr(scanner.config, "transport_mode", "http")
+    monkeypatch.setattr(scanner, "external_changes_scanner", monitor)
+    monkeypatch.delenv("UNITY_MCP_WATCH_PROJECTS", raising=False)
+    pidfile = project / "Library" / "MCPForUnity" / "RunState" / "mcp_http_8080.pid"
+    monitor.configure_http_roots("127.0.0.1", str(pidfile))
+    registry = PluginRegistry()
+    await registry.register("a", "Before", "123", "2022", str(project))
+    monitor.set_project_root("Before@123", str(project))
+    state = monitor._get_state("Before@123")
+    assert state.worker is not None
+    if during_grace:
+        await registry.unregister("a")
+    await registry.register("b", "After", "123", "2022", str(project))
+    monitor.set_project_root("After@123", str(project))
+    assert monitor._get_state("After@123") is state
+    await registry.unregister("b")
+    registry._release_watcher("After", "123")
+    state.worker.join(timeout=5)
+    assert not state.worker.is_alive()
+
+
+def test_http_requires_local_authorization_for_projects_and_packages(
+    project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scanner.config, "transport_mode", "http")
+    monkeypatch.setenv("UNITY_MCP_WATCH_PROJECTS", str(project))
+    monkeypatch.delenv("UNITY_MCP_WATCH_PACKAGES", raising=False)
+    other = project.parent / "Package"
+    other.mkdir()
+    (project / "Packages" / "manifest.json").write_text(
+        '{"dependencies":{"com.example":"file:../../Package"}}')
+    monitor.configure_http_roots("0.0.0.0", None)
+    monitor.bind_http_project("123", str(project))
+    monitor.set_project_root("Test@123", str(project))
+    assert monitor.revision("Test@123") is None
+    assert monitor.update_and_get("Test@123")["external_changes_dirty"] is None
+    assert not monitor._states
+    monitor.configure_http_roots("localhost", None)
+    monitor.bind_http_project("123", str(other))
+    monitor.set_project_root("Test@123", str(other))
+    monitor.bind_http_project("123", str(project))
+    monitor.set_project_root("Test@123", str(other))
+    assert monitor.update_and_get("Test@123")["external_changes_dirty"] is None
+    assert not monitor._states
+    assert other not in scanner._watch_roots(project)
+    monkeypatch.setenv("UNITY_MCP_WATCH_PACKAGES", str(other))
+    assert other in scanner._watch_roots(project)
+    monitor.set_project_root("Test@123", str(project))
+    state = monitor._get_state("Test@123")
+    assert state.worker is not None
+    monitor.bind_http_project("123", str(other))
+    state.worker.join(timeout=5)
+    assert not state.worker.is_alive()
+
+
+def test_http_manual_launch_rejects_redirected_watch_roots(
+    project: Path, monitor: ExternalChangesScanner, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scanner.config, "transport_mode", "http")
+    monkeypatch.delenv("UNITY_MCP_WATCH_PROJECTS", raising=False)
+    monkeypatch.chdir(project)
+    monitor.configure_http_roots("::1", None)
+    monitor.bind_http_project("abc", str(project))
+    assert monitor._http_bindings["abc"] == project
+    other = project.parent / "Elsewhere"
+    other.mkdir()
+    link = project / "LinkedPackage"
+    try:
+        link.symlink_to(other, target_is_directory=True)
+    except OSError:
+        pytest.skip("Creating directory symlinks is unavailable")
+    assert scanner._root_ids([link]) == {}
+    monkeypatch.setenv("UNITY_MCP_WATCH_PACKAGES", str(link))
+    (project / "Packages" / "manifest.json").write_text(
+        '{"dependencies":{"com.example":"file:../LinkedPackage"}}')
+    assert other not in scanner._watch_roots(project)
 
 
 @pytest.mark.asyncio

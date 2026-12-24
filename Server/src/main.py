@@ -938,6 +938,7 @@ Examples:
             "UNITY_MCP_HTTP_HOST") or parsed_url.hostname or "127.0.0.1"
         port = args.http_port or _env_port or parsed_url.port or 8080
         logger.info(f"Starting FastMCP with HTTP transport on {host}:{port}")
+        external_changes_scanner.configure_http_roots(host, args.pidfile)
         mcp.run(transport=transport, host=host, port=port)
     else:
         # Use stdio transport for traditional MCP

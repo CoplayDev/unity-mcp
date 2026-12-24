@@ -112,15 +112,32 @@ def test_reload_signal_drops_socket_for_fresh_reconnect(silent_bridge, tmp_path)
     assert uc._extract_response_reason(response) == "reloading"
 
 
-def test_pinned_connection_does_not_retry_another_editors_port(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("discovery_error", [False, True])
+def test_pinned_connection_does_not_retry_another_editors_port(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, discovery_error: bool,
+) -> None:
     conn = UnityConnection(port=6400, instance_id="First@123")
-    monkeypatch.setattr(conn, "connect", lambda *args: False)
-    monkeypatch.setattr(uc.stdio_port_registry, "get_instances", lambda **kwargs: [])
+    attempts = []
+
+    def discover(*, force_refresh: bool) -> list[UnityInstanceInfo]:
+        if discovery_error:
+            raise OSError("registry unavailable")
+        return [UnityInstanceInfo(id="Second@456", name="Second", hash="456",
+                                  path="/second", port=6400, status="running")]
+
+    def fail_connect(*args) -> bool:
+        attempts.append(conn.port)
+        return False
+
+    monkeypatch.setattr(uc.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(uc.time, "sleep", lambda _: None)
+    monkeypatch.setattr(conn, "connect", fail_connect)
+    monkeypatch.setattr(uc.stdio_port_registry, "get_instances", discover)
     monkeypatch.setattr(uc.stdio_port_registry, "get_instance", lambda instance_id: None)
     monkeypatch.setattr(uc.stdio_port_registry, "get_port", lambda instance_id: 6401)
     with pytest.raises(ConnectionError):
-        conn.send_command("get_editor_state", {}, max_attempts=0)
-    assert conn.port == 6400
+        conn.send_command("get_editor_state", {}, max_attempts=2)
+    assert attempts == [6400]
 
 
 def test_connection_failure_refreshes_cached_port_before_backoff(monkeypatch) -> None:

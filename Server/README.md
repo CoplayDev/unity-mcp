@@ -251,8 +251,26 @@ Resources are accessed by their URI (not their name). Always use `ListMcpResourc
 - `mcpforunity://scene/gameobject/{instance_id}` - GameObject details by ID
 - `mcpforunity://prefab/{encoded_path}` - Prefab info by asset path
 
-On a local server, the first editor state request starts a background file watcher
-for `Assets`, `ProjectSettings`, `Packages` and local `file:` package dependencies.
+### External changes
+
+The first editor state request for an eligible project starts a background
+watcher for `Assets`, `ProjectSettings` and `Packages`. In stdio mode the watcher
+also follows local `file:` dependencies in the package manifest.
+
+HTTP watching is limited to local servers bound to `localhost`, `127.0.0.1`
+or `::1`. The server uses the launching Unity project (identified by the
+project-local PID file) or, for manual launches, its working directory.
+For a shared server, set these environment variables before starting it.
+
+- `UNITY_MCP_WATCH_PROJECTS` replaces the default with exact project roots.
+  The registered project path and the path returned by the editor must match.
+- `UNITY_MCP_WATCH_PACKAGES` lists exact external package directories that
+  may also be watched if referenced by the project manifest.
+
+Use absolute paths separated by `;` on Windows or `:` on macOS and Linux.
+For projects outside this scope, including remote-hosted connections,
+`assets.external_changes_dirty` is `null`. Use `refresh_unity` to import changes explicitly.
+
 Once the watcher starts, a one-time background scan checks for edits made
 during registration, including overwrites that restore the modification time.
 During setup, `assets.external_changes_dirty` is `null` (unknown) until the
@@ -266,7 +284,10 @@ The local HTTP server stops a disconnected editor's watcher after 60 seconds.
 In stdio mode the server checks for missing TCP editors once a minute while
 watchers are active. In both modes the running server keeps pending changes
 and checks for edits made while disconnected on the next state read for that
-project. A refresh and its readiness checks target the same editor.
+project. A refresh and its readiness checks target the same editor. If that
+editor disappears from TCP discovery, the server stops retrying its old port.
+Reconnection checks start at refresh dispatch so an edit made while Unity
+was refreshing can still be detected after a disconnect.
 
 At startup, a directory timestamp may be the only evidence of a deleted asset.
 Creating or removing an ignored file during this window can therefore cause one

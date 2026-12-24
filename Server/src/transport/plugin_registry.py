@@ -96,6 +96,8 @@ class PluginRegistry:
                 self._user_hash_to_session[composite_key] = session_id
             else:
                 # Local mode: use project_hash only
+                from services.state.external_changes_scanner import external_changes_scanner
+                external_changes_scanner.bind_http_project(project_hash, project_path)
                 pending = self._watcher_cleanup.pop(project_hash, None)
                 if pending is not None:
                     pending.cancel()

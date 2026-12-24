@@ -438,22 +438,17 @@ class UnityConnection:
                     self.sock = None
 
                 # Re-discover the port for this specific instance
+                new_port: int | None = None
                 try:
-                    stdio_port_registry.get_instances(force_refresh=True)
-                    new_port: int | None = None
+                    discovered = stdio_port_registry.get_instances(force_refresh=True)
                     if self.instance_id:
-                        # Try to rediscover the specific instance via shared registry
-                        refreshed_instance = stdio_port_registry.get_instance(
-                            self.instance_id)
+                        refreshed_instance = next(
+                            (inst for inst in discovered if inst.id == self.instance_id), None)
                         if refreshed_instance and isinstance(refreshed_instance.port, int):
                             new_port = refreshed_instance.port
                             logger.debug(
                                 f"Rediscovered instance {self.instance_id} on port {new_port}")
-                        else:
-                            logger.warning("Instance %s unavailable during reconnection", self.instance_id)
-
-                    # A pinned connection must never adopt another editor's port.
-                    if not self.instance_id:
+                    else:
                         new_port = stdio_port_registry.get_port(
                             self.instance_id)
                         logger.info(
@@ -465,6 +460,13 @@ class UnityConnection:
                         self.port = new_port
                 except Exception as de:
                     logger.debug(f"Port discovery failed: {de}")
+
+                # A different editor may already own the retained port. Never
+                # reconnect without a fresh registration for the pinned editor.
+                if self.instance_id and new_port is None:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise TimeoutError(f"Command '{command_type}' exceeded total deadline") from e
+                    raise
 
                 if attempt < attempts:
                     # Heartbeat-aware, jittered backoff
