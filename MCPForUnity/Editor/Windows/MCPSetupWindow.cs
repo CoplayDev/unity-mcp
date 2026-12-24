@@ -47,7 +47,7 @@ namespace MCPForUnity.Editor.Windows
         private VisualElement clientsList;
         private Button skipClientsButton;
         private Button configureSelectedButton;
-        private DropdownField languageDropdown;
+        private Button languageButton;
         private readonly List<(IMcpClientConfigurator client, Toggle toggle)> clientToggles = new();
 
         private DependencyCheckResult _dependencyResult;
@@ -87,7 +87,7 @@ namespace MCPForUnity.Editor.Windows
             }
 
             // Cache UI elements
-            languageDropdown = rootVisualElement.Q<DropdownField>("language-dropdown");
+            languageButton = rootVisualElement.Q<Button>("language-button");
             SetupLanguageSelector();
             pythonIndicator = rootVisualElement.Q<VisualElement>("python-indicator");
             pythonVersion = rootVisualElement.Q<Label>("python-version");
@@ -129,17 +129,28 @@ namespace MCPForUnity.Editor.Windows
 
         private void SetupLanguageSelector()
         {
-            if (languageDropdown == null)
+            if (languageButton == null)
                 return;
 
-            languageDropdown.choices = new List<string>(McpLocalization.DisplayNames);
-            languageDropdown.SetValueWithoutNotify(McpLocalization.CurrentDisplayName);
-            languageDropdown.RegisterValueChangedCallback(evt =>
+            languageButton.text = McpLocalization.CurrentDisplayName;
+            languageButton.clicked += () =>
             {
-                McpLocalization.SetLanguage(McpLocalization.GetLanguageForDisplayName(evt.newValue));
-                McpLocalization.Localize(rootVisualElement);
-                languageDropdown.SetValueWithoutNotify(McpLocalization.CurrentDisplayName);
-            });
+                string currentLanguage = McpLocalization.CurrentLanguage;
+                var menu = new GenericMenu();
+                foreach (string displayName in McpLocalization.DisplayNames)
+                {
+                    string language = McpLocalization.GetLanguageForDisplayName(displayName);
+                    string selectedLanguage = language;
+                    menu.AddItem(new GUIContent(displayName), language == currentLanguage, () =>
+                    {
+                        McpLocalization.SetLanguage(selectedLanguage);
+                        McpLocalization.Localize(rootVisualElement);
+                        languageButton.text = McpLocalization.CurrentDisplayName;
+                    });
+                }
+
+                menu.DropDown(languageButton.worldBound);
+            };
         }
 
         private void OnEnable()
