@@ -137,8 +137,8 @@ namespace MCPForUnity.Editor.Windows
             languageDropdown.RegisterValueChangedCallback(evt =>
             {
                 McpLocalization.SetLanguage(McpLocalization.GetLanguageForDisplayName(evt.newValue));
-                Close();
-                ShowWindow(_dependencyResult);
+                McpLocalization.Localize(rootVisualElement);
+                languageDropdown.SetValueWithoutNotify(McpLocalization.CurrentDisplayName);
             });
         }
 

@@ -49,6 +49,7 @@ namespace MCPForUnity.Editor.MenuItems
         private static void SetLanguage(string language)
         {
             McpLocalization.SetLanguage(language);
+            MCPForUnityEditorWindow.RefreshLocalization();
             MCPForUnityEditorWindow.ShowWindow();
         }
     }
