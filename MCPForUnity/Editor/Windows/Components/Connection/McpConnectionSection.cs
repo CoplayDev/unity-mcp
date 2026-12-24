@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Localization;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport;
@@ -407,10 +408,10 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                     ? System.IO.Path.GetFileName(projectDir)
                     : "Unity";
                 if (string.IsNullOrEmpty(instanceName)) instanceName = "Unity";
-                connectionStatusLabel.text = $"Session Active ({instanceName})";
+                connectionStatusLabel.text = string.Format(McpLocalization.T("Session Active ({0})"), instanceName);
                 statusIndicator.RemoveFromClassList("disconnected");
                 statusIndicator.AddToClassList("connected");
-                connectionToggleButton.text = stdioSelected ? "End Session" : "Disconnect";
+                connectionToggleButton.text = McpLocalization.T(stdioSelected ? "End Session" : "Disconnect");
                 connectionToggleButton.SetEnabled(true); // Re-enable in case it was disabled during resumption
 
                 // Force the UI to reflect the actual port being used
@@ -426,19 +427,19 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
                 if (isStdioResuming)
                 {
-                    connectionStatusLabel.text = "Resuming...";
+                    connectionStatusLabel.text = McpLocalization.T("Resuming...");
                     // Keep the indicator in a neutral/transitional state
                     statusIndicator.RemoveFromClassList("connected");
                     statusIndicator.RemoveFromClassList("disconnected");
-                    connectionToggleButton.text = stdioSelected ? "Start Session" : "Connect";
+                    connectionToggleButton.text = McpLocalization.T(stdioSelected ? "Start Session" : "Connect");
                     connectionToggleButton.SetEnabled(false);
                 }
                 else
                 {
-                    connectionStatusLabel.text = "No Session";
+                    connectionStatusLabel.text = McpLocalization.T("No Session");
                     statusIndicator.RemoveFromClassList("connected");
                     statusIndicator.AddToClassList("disconnected");
-                    connectionToggleButton.text = stdioSelected ? "Start Session" : "Connect";
+                    connectionToggleButton.text = McpLocalization.T(stdioSelected ? "Start Session" : "Connect");
 
                     bool httpRemoteSelected = transportDropdown != null
                         && (TransportProtocol)transportDropdown.value == TransportProtocol.HTTPRemote;
@@ -460,15 +461,15 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
                     if (httpRemoteNeedsKey)
                     {
-                        connectionToggleButton.tooltip = "An API key is required for HTTP Remote. Enter one above.";
+                        connectionToggleButton.tooltip = McpLocalization.T("An API key is required for HTTP Remote. Enter one above.");
                     }
                     else if (blockedByRemoteUrlPolicy)
                     {
-                        connectionToggleButton.tooltip = remoteUrlError ?? "HTTP Remote URL is blocked by current security settings.";
+                        connectionToggleButton.tooltip = remoteUrlError ?? McpLocalization.T("HTTP Remote URL is blocked by current security settings.");
                     }
                     else if (blockedByLocalUrlPolicy)
                     {
-                        connectionToggleButton.tooltip = localUrlError ?? "HTTP Local URL is blocked by current security settings.";
+                        connectionToggleButton.tooltip = localUrlError ?? McpLocalization.T("HTTP Local URL is blocked by current security settings.");
                     }
                     else
                     {
@@ -549,7 +550,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 httpServerCommandField.tooltip = command;
                 if (httpServerCommandHint != null)
                 {
-                    httpServerCommandHint.text = "Run this command in your shell if you prefer to start the server manually.";
+                    httpServerCommandHint.text = McpLocalization.T("Run this command in your shell if you prefer to start the server manually.");
                 }
                 if (copyHttpServerCommandButton != null)
                 {
@@ -562,7 +563,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 httpServerCommandField.tooltip = string.Empty;
                 if (httpServerCommandHint != null)
                 {
-                    httpServerCommandHint.text = error ?? "The command is not available with the current configuration.";
+                    httpServerCommandHint.text = error ?? McpLocalization.T("The command is not available with the current configuration.");
                 }
                 if (copyHttpServerCommandButton != null)
                 {
@@ -655,11 +656,11 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             // While we are launching+connecting and the server isn't up yet, show a transient "Starting…" label.
             if (httpServerToggleInProgress && !localServerRunning)
             {
-                startHttpServerButton.text = "Starting…";
+                startHttpServerButton.text = McpLocalization.T("Starting…");
             }
             else
             {
-                startHttpServerButton.text = shouldShowStop ? "Stop Server" : "Start Server";
+                startHttpServerButton.text = McpLocalization.T(shouldShowStop ? "Stop Server" : "Start Server");
             }
             // Note: Server logs may contain transient HTTP 400s on /mcp during startup probing and
             // CancelledError stack traces on shutdown when streaming requests are cancelled; this is expected.

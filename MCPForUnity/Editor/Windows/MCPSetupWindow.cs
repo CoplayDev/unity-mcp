@@ -288,8 +288,8 @@ namespace MCPForUnity.Editor.Windows
             if (!proceed) return;
 
             installUvButton.SetEnabled(false);
-            installUvButton.text = "Installing UV…";
-            statusMessage.text = "Installing uv… this can take a moment.";
+            installUvButton.text = McpLocalization.T("Installing UV…");
+            statusMessage.text = McpLocalization.T("Installing uv… this can take a moment.");
             statusMessage.style.color = new StyleColor(new Color(1f, 0.6f, 0f));
 
             _uvInstallTask = Task.Run(() => UvInstaller.Run());
@@ -312,7 +312,7 @@ namespace MCPForUnity.Editor.Windows
             _uvInstallTask = null;
 
             installUvButton.SetEnabled(true);
-            installUvButton.text = "Install UV Automatically";
+            installUvButton.text = McpLocalization.T("Install UV Automatically");
 
             // UvInstaller.Run catches its own exceptions, so the task always completes with a result.
             UvInstaller.UvInstallResult result = task.Result;
@@ -384,13 +384,13 @@ namespace MCPForUnity.Editor.Windows
             // Update overall status
             if (_dependencyResult.IsSystemReady)
             {
-                statusMessage.text = "✓ All requirements met! MCP for Unity is ready to use.";
+                statusMessage.text = McpLocalization.T("✓ All requirements met! MCP for Unity is ready to use.");
                 statusMessage.style.color = new StyleColor(Color.green);
                 installationSection.style.display = DisplayStyle.None;
             }
             else
             {
-                statusMessage.text = "⚠ Missing dependencies. MCP for Unity requires all dependencies to function.";
+                statusMessage.text = McpLocalization.T("⚠ Missing dependencies. MCP for Unity requires all dependencies to function.");
                 statusMessage.style.color = new StyleColor(new Color(1f, 0.6f, 0f)); // Orange
                 installationSection.style.display = DisplayStyle.Flex;
                 installationInstructions.text = DependencyManager.GetInstallationRecommendations();
@@ -404,15 +404,15 @@ namespace MCPForUnity.Editor.Windows
                 indicator.RemoveFromClassList("invalid");
                 indicator.AddToClassList("valid");
                 versionLabel.text = $"v{dep.Version}";
-                detailsLabel.text = dep.Details ?? "Available";
+                detailsLabel.text = dep.Details ?? McpLocalization.T("Available");
                 detailsLabel.style.color = new StyleColor(Color.gray);
             }
             else if (dep.IsRequired)
             {
                 indicator.RemoveFromClassList("valid");
                 indicator.AddToClassList("invalid");
-                versionLabel.text = "Not Found";
-                detailsLabel.text = dep.ErrorMessage ?? "Not available";
+                versionLabel.text = McpLocalization.T("Not Found");
+                detailsLabel.text = dep.ErrorMessage ?? McpLocalization.T("Not available");
                 detailsLabel.style.color = new StyleColor(Color.red);
             }
             else
@@ -422,8 +422,8 @@ namespace MCPForUnity.Editor.Windows
                 // the red .invalid reserved for required ones, and say what it is for.
                 indicator.RemoveFromClassList("valid");
                 indicator.RemoveFromClassList("invalid");
-                versionLabel.text = "Not Found";
-                detailsLabel.text = dep.Details ?? dep.ErrorMessage ?? "Not available";
+                versionLabel.text = McpLocalization.T("Not Found");
+                detailsLabel.text = dep.Details ?? dep.ErrorMessage ?? McpLocalization.T("Not available");
                 detailsLabel.style.color = new StyleColor(Color.gray);
             }
         }

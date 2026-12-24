@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Localization;
 using MCPForUnity.Editor.Services;
 using UnityEditor;
 using UnityEngine.UIElements;
@@ -225,12 +226,12 @@ namespace MCPForUnity.Editor.Windows.Components.Resources
 
             if (allResources.Count == 0)
             {
-                summaryLabel.text = "No MCP resources discovered.";
+                summaryLabel.text = McpLocalization.T("No MCP resources discovered.");
                 return;
             }
 
             int enabledCount = allResources.Count(r => MCPServiceLocator.ResourceDiscovery.IsResourceEnabled(r.Name));
-            summaryLabel.text = $"{enabledCount} of {allResources.Count} resources enabled.";
+            summaryLabel.text = string.Format(McpLocalization.T("{0} of {1} resources enabled."), enabledCount, allResources.Count);
         }
 
         private void AddInfoLabel(string message)

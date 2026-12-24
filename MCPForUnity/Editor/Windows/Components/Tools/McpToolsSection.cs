@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Localization;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport;
@@ -563,12 +564,12 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
 
             if (allTools.Count == 0)
             {
-                summaryLabel.text = "No MCP tools discovered.";
+                summaryLabel.text = McpLocalization.T("No MCP tools discovered.");
                 return;
             }
 
             int enabledCount = allTools.Count(tool => MCPServiceLocator.ToolDiscovery.IsToolEnabled(tool.Name));
-            summaryLabel.text = $"{enabledCount} of {allTools.Count} tools will register with connected clients.";
+            summaryLabel.text = string.Format(McpLocalization.T("{0} of {1} tools will register with connected clients."), enabledCount, allTools.Count);
         }
 
         private void UpdateFoldoutHeaders()
@@ -618,7 +619,7 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
             multiviewButton.style.marginLeft = 4;
             multiviewButton.tooltip = "Capture a 6-angle contact sheet around the scene centre. Default: Assets/Screenshots (configurable in Advanced).";
 
-            var captureLabel = new Label("Capture:");
+            var captureLabel = new Label(McpLocalization.T("Capture:"));
             captureLabel.style.marginTop = 6;
             captureLabel.style.unityFontStyleAndWeight = UnityEngine.FontStyle.Normal;
 
@@ -642,7 +643,7 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
             container.style.alignItems = Align.Center;
             container.style.marginTop = 4;
 
-            var label = new Label("Max commands per batch:");
+            var label = new Label(McpLocalization.T("Max commands per batch:"));
             label.style.marginRight = 8;
             label.style.unityFontStyleAndWeight = UnityEngine.FontStyle.Normal;
             container.Add(label);
