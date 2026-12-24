@@ -1,5 +1,7 @@
 using System;
+#if !NET5_0_OR_GREATER
 using System.CodeDom.Compiler;
+#endif
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -7,7 +9,9 @@ using System.Reflection;
 using System.Text;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Runtime.Helpers;
+#if !NET5_0_OR_GREATER
 using Microsoft.CSharp;
+#endif
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 
@@ -27,6 +31,19 @@ namespace MCPForUnity.Editor.Tools
         private const string ActionGetHistory = "get_history";
         private const string ActionClearHistory = "clear_history";
         private const string ActionReplay = "replay";
+
+        // On .NET (Core/5+), which Unity 7000 Editors run on, CSharpCodeProvider lives in
+        // System.CodeDom and CompileAssemblyFromSource throws PlatformNotSupportedException,
+        // so only the Roslyn backend can compile snippets there.
+#if NET5_0_OR_GREATER
+        internal static readonly bool CodeDomAvailable = false;
+#else
+        internal static readonly bool CodeDomAvailable = true;
+#endif
+        internal const string CodeDomUnavailableMessage =
+            "The CodeDom compiler (CSharpCodeProvider) does not work on .NET, which this Unity Editor runs on. " +
+            "execute_code needs Roslyn here: install it from the Deps tab of Window > MCP for Unity " +
+            "(or add Microsoft.CodeAnalysis.CSharp to the project), then use compiler='auto' or 'roslyn'.";
 
         private static readonly List<HistoryEntry> _history = new List<HistoryEntry>();
         private static string[] _cachedAssemblyPaths;
@@ -216,7 +233,9 @@ namespace MCPForUnity.Editor.Tools
             {
                 case "roslyn":
                     if (!RoslynCompiler.IsAvailable)
-                        return new ErrorResponse("Roslyn (Microsoft.CodeAnalysis) is not available. Install it via NuGet or use compiler='codedom'.");
+                        return new ErrorResponse(CodeDomAvailable
+                            ? "Roslyn (Microsoft.CodeAnalysis) is not available. Install it via NuGet or use compiler='codedom'."
+                            : CodeDomUnavailableMessage);
                     compiled = RoslynCompiler.Compile(wrappedSource, assemblyPaths, out var roslynErrors);
                     if (compiled == null)
                         return new ErrorResponse("Compilation failed", new { errors = OffsetErrors(roslynErrors), compiler = "roslyn" });
@@ -224,6 +243,8 @@ namespace MCPForUnity.Editor.Tools
                     break;
 
                 case "codedom":
+                    if (!CodeDomAvailable)
+                        return new ErrorResponse(CodeDomUnavailableMessage, new { compiler = "codedom" });
                     compiled = CodeDomCompile(wrappedSource, assemblyPaths, out var codedomErrors);
                     if (compiled == null)
                         return new ErrorResponse("Compilation failed", new { errors = OffsetErrors(codedomErrors), compiler = "codedom" });
@@ -237,6 +258,10 @@ namespace MCPForUnity.Editor.Tools
                         if (compiled == null)
                             return new ErrorResponse("Compilation failed", new { errors = OffsetErrors(autoErrors), compiler = "roslyn" });
                         usedCompiler = "roslyn";
+                    }
+                    else if (!CodeDomAvailable)
+                    {
+                        return new ErrorResponse(CodeDomUnavailableMessage, new { compiler = "codedom" });
                     }
                     else
                     {
@@ -304,6 +329,10 @@ namespace MCPForUnity.Editor.Tools
 
         private static Assembly CodeDomCompile(string source, string[] assemblyPaths, out List<string> errors)
         {
+#if NET5_0_OR_GREATER
+            errors = new List<string> { CodeDomUnavailableMessage };
+            return null;
+#else
             errors = new List<string>();
 
             // CodeDom needs the netstandard-aware filtered paths
@@ -387,6 +416,7 @@ namespace MCPForUnity.Editor.Tools
                 try { if (File.Exists(responseFilePath)) File.Delete(responseFilePath); }
                 catch { /* best effort */ }
             }
+#endif
         }
 
         // CSharpCodeProvider can't resolve type-forwarding, so when netstandard.dll is loaded
