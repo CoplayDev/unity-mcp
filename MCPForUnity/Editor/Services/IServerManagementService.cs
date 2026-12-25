@@ -13,7 +13,7 @@ namespace MCPForUnity.Editor.Services
 
         /// <summary>
         /// Start the local HTTP server headless (no terminal window), redirecting its output to a
-        /// per-port launch log. Stops any existing server on the port and clears stale artifacts first.
+        /// per-port launch log. Refuses to launch over an existing listener.
         /// </summary>
         /// <param name="quiet">When true, skip confirmation dialogs (used by auto-start).</param>
         /// <returns>True if server was started successfully, false otherwise</returns>
@@ -49,8 +49,7 @@ namespace MCPForUnity.Editor.Services
         bool StopLocalHttpServer();
 
         /// <summary>
-        /// Stop the Unity-managed local HTTP server if a handshake/pidfile exists,
-        /// even if the current transport selection has changed.
+        /// Notify the managed server of this editor's exit. True means notification accepted.
         /// </summary>
         bool StopManagedLocalHttpServer();
 

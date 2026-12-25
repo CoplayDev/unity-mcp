@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -39,13 +41,60 @@ class PluginRegistry:
     to ensure session isolation between users.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, managed: bool = False) -> None:
         self._sessions: dict[str, PluginSession] = {}
         # In local mode: project_hash -> session_id
         # In remote mode: (user_id, project_hash) -> session_id
         self._hash_to_session: dict[str, str] = {}
         self._user_hash_to_session: dict[tuple[str, str], str] = {}
         self._lock = asyncio.Lock()
+        # A socket can disappear for an entire domain reload. Only a matching editor
+        # quit retires the latest registration, even after the socket is gone.
+        self._editors: dict[str, str] | None = {} if managed else None
+        self._registering = 0
+        self._on_empty: Callable[[], None] | None = None
+        self._quit_timer: asyncio.TimerHandle | None = None
+        self.stopping = False
+
+    @contextmanager
+    def registering(self) -> Iterator[None]:
+        """Reserve the server while the hub sends the registration acknowledgement."""
+        self._registering += 1
+        try:
+            yield
+        finally:
+            self._registering -= 1
+            # A failed ACK leaves the previous editor's quit request in effect.
+            self._schedule_quit()
+
+    def request_quit(self, project_hash: str, session_id: str, stop: Callable[[], None]) -> bool:
+        """Record an explicit editor quit. The socket may close before or after this."""
+        if (self.stopping or self._editors is None or not session_id
+                or self._editors.get(project_hash) != session_id):
+            return False
+        del self._editors[project_hash]
+        if not self._editors:
+            self._on_empty = stop
+            self._schedule_quit()
+        return True
+
+    def cancel_quit(self) -> None:
+        self._on_empty = None
+        if self._quit_timer is not None:
+            self._quit_timer.cancel()
+            self._quit_timer = None
+
+    def _schedule_quit(self) -> None:
+        if self._on_empty and not (self._quit_timer or self._sessions or self._registering or self.stopping):
+            # Coalesce an immediate reconnect. Reload safety comes from _editors.
+            self._quit_timer = asyncio.get_running_loop().call_later(0.25, self._stop_if_idle)
+
+    def _stop_if_idle(self) -> None:
+        self._quit_timer = None
+        # Runs on the ASGI loop. No await between the final check and closing admission.
+        if self._on_empty and not (self._sessions or self._editors or self._registering or self.stopping):
+            self.stopping = True
+            self._on_empty()
 
     async def register(
         self,
@@ -101,6 +150,9 @@ class PluginRegistry:
                     evicted_session_id = previous_session_id
                 self._hash_to_session[project_hash] = session_id
 
+            if self._editors is not None:
+                self.cancel_quit()
+                self._editors[project_hash] = session_id
             self._sessions[session_id] = session
             return session, evicted_session_id
 
@@ -118,6 +170,7 @@ class PluginRegistry:
         async with self._lock:
             session = self._sessions.pop(session_id, None)
             if session:
+                self._schedule_quit()
                 # Clean up hash mappings
                 if session.project_hash in self._hash_to_session:
                     mapped = self._hash_to_session.get(session.project_hash)

@@ -140,6 +140,12 @@ These options apply to the `mcp-for-unity` command (whether run via `uvx`, Docke
 - `--unity-instance-token TOKEN` - Optional per-launch token set by Unity for deterministic lifecycle management
 - `--pidfile PATH` - Optional path where the server writes its PID on startup (used by Unity-managed terminal launches)
 
+### Shared local HTTP servers
+
+Editors can share the same local HTTP server. Closing one editor leaves other projects connected, including projects reloading scripts. The server exits after every project's latest session has reported an editor quit and all bridges have disconnected. **End Session** only disconnects the bridge. **Stop Server** explicitly stops the shared server for all projects.
+
+If an editor crashes, an older version cannot report its exit, or the launch identity cannot be verified, the server may keep running. Use **Stop Server** to stop a verified local server, or stop it from the terminal that launched it. Upgrade all editors sharing the server to get the same exit behavior.
+
 ### Environment variables
 
 - `UNITY_MCP_TRANSPORT` - Transport protocol: `stdio` or `http`

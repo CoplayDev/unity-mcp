@@ -1,3 +1,4 @@
+from starlette.background import BackgroundTask
 from starlette.requests import Request
 from transport.unity_instance_middleware import (
     UnityInstanceMiddleware,
@@ -27,6 +28,9 @@ import sys
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
+import ipaddress
+import secrets
+import signal
 import logging
 from contextlib import asynccontextmanager
 import os
@@ -139,6 +143,8 @@ except Exception:
 # Global connection pool
 _unity_connection_pool: UnityConnectionPool | None = None
 _plugin_registry: PluginRegistry | None = None
+_unity_instance_token = ""
+_managed_shutdown_complete = False
 
 # Cached server version (set at startup to avoid repeated I/O)
 _server_version: str | None = None
@@ -189,9 +195,10 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
         logger.info(
             f"HTTP tool registry will be available on http://{http_host}:{http_port}")
 
-    global _plugin_registry
+    global _plugin_registry, _managed_shutdown_complete
+    _managed_shutdown_complete = False
     if _plugin_registry is None:
-        _plugin_registry = PluginRegistry()
+        _plugin_registry = PluginRegistry(managed=bool(_managed_http_token()))
         loop = asyncio.get_running_loop()
         PluginHub.configure(_plugin_registry, loop, mcp=server)
 
@@ -304,8 +311,11 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
             "plugin_registry": _plugin_registry,
         }
     finally:
+        if _plugin_registry:
+            _plugin_registry.cancel_quit()
         if _unity_connection_pool:
             _unity_connection_pool.disconnect_all()
+        _managed_shutdown_complete = bool(_plugin_registry and _plugin_registry.stopping)
         logger.info("MCP for Unity Server shut down")
 
 
@@ -428,6 +438,62 @@ def _select_cli_session(
     }, status_code=409)
 
 
+def _managed_http_token() -> str:
+    if config.transport_mode != "http" or config.http_remote_hosted:
+        return ""
+    return _unity_instance_token
+
+
+def _register_shutdown_routes(mcp: FastMCP) -> None:
+    """Only the editor that knows this local server's launch token may request shutdown."""
+    signalled = False
+
+    def signal_once() -> None:
+        nonlocal signalled
+        if not signalled:
+            # A second SIGINT forces Uvicorn to abandon graceful shutdown.
+            signalled = True
+            signal.raise_signal(signal.SIGINT)
+
+    def rejection(request: Request) -> JSONResponse | None:
+        token = _managed_http_token()
+        try:
+            local = request.client is not None and ipaddress.ip_address(request.client.host).is_loopback
+        except ValueError:
+            local = False
+        supplied = request.headers.get("X-Unity-Instance-Token", "")
+        if not local or not token or not secrets.compare_digest(supplied.encode(), token.encode()):
+            return JSONResponse({"error": "Forbidden"}, status_code=403)
+        handler = signal.getsignal(signal.SIGINT)
+        if _plugin_registry is None or not callable(handler) or handler is signal.default_int_handler:
+            return JSONResponse({"error": "Shutdown unavailable"}, status_code=503)
+        return None
+
+    @mcp.custom_route("/_unity/editor-quit", methods=["POST"])
+    async def editor_quit(request: Request) -> JSONResponse:
+        if error := rejection(request):
+            return error
+        project = request.headers.get("X-Unity-Project-Hash")
+        session = request.headers.get("X-Unity-Session-Id")
+        if not project or project == "default" or not session:
+            return JSONResponse({"error": "Missing editor identity"}, status_code=400)
+        if not _plugin_registry.request_quit(project, session, signal_once):
+            return JSONResponse({"error": "Session no longer current"}, status_code=409)
+        return JSONResponse({"pid": os.getpid()}, status_code=202)
+
+    @mcp.custom_route("/_unity/shutdown", methods=["POST"])
+    async def shutdown(request: Request) -> JSONResponse:
+        if error := rejection(request):
+            return error
+
+        async def after_response() -> None:
+            _plugin_registry.stopping = True
+            _plugin_registry.cancel_quit()
+            signal_once()
+
+        return JSONResponse({"pid": os.getpid()}, status_code=202, background=BackgroundTask(after_response))
+
+
 def create_mcp_server(project_scoped_tools: bool) -> FastMCP:
     mcp = FastMCP(
         name="mcp-for-unity-server",
@@ -438,6 +504,9 @@ def create_mcp_server(project_scoped_tools: bool) -> FastMCP:
     global custom_tool_service
     custom_tool_service = CustomToolService(
         mcp, project_scoped_tools=project_scoped_tools)
+
+    if _managed_http_token():
+        _register_shutdown_routes(mcp)
 
     @mcp.custom_route("/health", methods=["GET"])
     async def health_http(_: Request) -> JSONResponse:
@@ -860,8 +929,8 @@ Examples:
     os.environ["UNITY_MCP_HTTP_PORT"] = str(http_port)
 
     # Optional lifecycle handshake for Unity-managed terminal launches
-    if args.unity_instance_token:
-        os.environ["UNITY_MCP_INSTANCE_TOKEN"] = args.unity_instance_token
+    global _unity_instance_token
+    _unity_instance_token = args.unity_instance_token or ""
     if args.pidfile:
         try:
             pid_dir = os.path.dirname(args.pidfile)
@@ -919,7 +988,16 @@ Examples:
             "UNITY_MCP_HTTP_HOST") or parsed_url.hostname or "127.0.0.1"
         port = args.http_port or _env_port or parsed_url.port or 8080
         logger.info(f"Starting FastMCP with HTTP transport on {host}:{port}")
-        mcp.run(transport=transport, host=host, port=port)
+        if not _managed_http_token():
+            mcp.run(transport=transport, host=host, port=port)
+            return
+        try:
+            # FastMCP defaults to cancelling pending WebSocket closes immediately.
+            mcp.run(transport=transport, host=host, port=port, uvicorn_config={"timeout_graceful_shutdown": 1})
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            # Uvicorn replays SIGINT after cleanup. Preserve external interrupts.
+            if not _managed_shutdown_complete:
+                raise
     else:
         # Use stdio transport for traditional MCP
         logger.info("Starting FastMCP with stdio transport")
