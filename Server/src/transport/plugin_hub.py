@@ -176,6 +176,10 @@ class PluginHub(WebSocketEndpoint):
         return cls._registry is not None and cls._lock is not None
 
     async def on_connect(self, websocket: WebSocket) -> None:
+        if self._registry is not None and self._registry.stopping:
+            await websocket.close(code=1013)
+            return
+
         # Validate API key in remote-hosted mode (fail closed)
         if config.http_remote_hosted:
             if not ApiKeyService.is_initialized():
@@ -534,11 +538,15 @@ class PluginHub(WebSocketEndpoint):
         user_id = getattr(websocket.state, "user_id", None)
 
         session_id = str(uuid.uuid4())
-        # Inform the plugin of its assigned session ID
-        response = RegisteredMessage(session_id=session_id)
-        await websocket.send_json(response.model_dump())
-
-        session, evicted_session_id = await registry.register(session_id, project_name, project_hash, unity_version, project_path, user_id=user_id)
+        # A connection may have been accepted just before the last editor quit.
+        if registry.stopping:
+            await websocket.close(code=1013)
+            return
+        with registry.registering():
+            await websocket.send_json(RegisteredMessage(session_id=session_id).model_dump())
+            session, evicted_session_id = await registry.register(
+                session_id, project_name, project_hash, unity_version, project_path, user_id=user_id
+            )
         # Hashes identify worktrees even if a project was renamed while offline.
         for key in list(cls._recent_disconnects):
             if key.rpartition("@")[2] == project_hash:
