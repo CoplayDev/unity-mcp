@@ -203,12 +203,7 @@ namespace MCPForUnity.Editor.Helpers
             RenderTexture previousActive = RenderTexture.active;
             try
             {
-                rt = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32)
-                {
-                    antiAliasing = 1,
-                    filterMode = FilterMode.Bilinear,
-                    hideFlags = HideFlags.HideAndDontSave,
-                };
+                rt = CreateGrabRenderTexture(width, height);
                 rt.Create();
 
                 grabPixels.Invoke(hostView, new object[] { rt, viewportRectPixels });
@@ -234,6 +229,23 @@ namespace MCPForUnity.Editor.Helpers
                     UnityEngine.Object.DestroyImmediate(rt);
                 }
             }
+        }
+
+        private static RenderTexture CreateGrabRenderTexture(int width, int height)
+        {
+            // GUIView.GrabPixels copies already sRGB-encoded backbuffer pixels directly into the
+            // destination RenderTexture without decoding sRGB on read. In a Linear-colorspace
+            // project, RenderTextureReadWrite.Default resolves to sRGB, causing the GPU to apply a
+            // second Linear->sRGB gamma curve on store and washing out both the 3D scene and Editor
+            // UI overlays. Explicitly use RenderTextureReadWrite.Linear (UNorm) so the sRGB bytes
+            // are preserved verbatim while the destination Texture2D remains sRGB for downstream
+            // processing such as ScreenshotUtility.DownscaleTexture.
+            return new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear)
+            {
+                antiAliasing = 1,
+                filterMode = FilterMode.Bilinear,
+                hideFlags = HideFlags.HideAndDontSave,
+            };
         }
 
         private static object GetHostView(EditorWindow window)

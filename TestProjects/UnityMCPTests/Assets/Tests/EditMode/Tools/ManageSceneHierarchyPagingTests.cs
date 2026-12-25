@@ -169,6 +169,34 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void EditorWindowScreenshotUtility_CreateGrabRenderTexture_DisablesSrgbWrite()
+        {
+            var helperType = typeof(ManageScene).Assembly.GetType("MCPForUnity.Editor.Helpers.EditorWindowScreenshotUtility");
+            Assert.IsNotNull(helperType, "Expected EditorWindowScreenshotUtility type.");
+
+            var createMethod = helperType.GetMethod("CreateGrabRenderTexture", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.IsNotNull(createMethod, "Expected CreateGrabRenderTexture helper.");
+
+            RenderTexture rt = null;
+            try
+            {
+                rt = (RenderTexture)createMethod.Invoke(null, new object[] { 64, 32 });
+                Assert.IsNotNull(rt);
+                Assert.AreEqual(64, rt.width);
+                Assert.AreEqual(32, rt.height);
+                Assert.IsFalse(rt.sRGB, "GrabPixels target RT must be Linear/UNorm so Linear-colorspace projects do not double-gamma-encode sRGB GUIView pixels.");
+            }
+            finally
+            {
+                if (rt != null)
+                {
+                    rt.Release();
+                    Object.DestroyImmediate(rt);
+                }
+            }
+        }
+
+        [Test]
         public void Screenshot_ViewTargetAcceptedForGameView()
         {
             // view_target should be accepted for game_view (positioned capture path).

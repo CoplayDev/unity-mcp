@@ -74,19 +74,41 @@ immediately rather than left to time out. That eviction is the domain-reload rec
 
 ## The routing rules
 
-Three mechanisms, checked in this order.
+The server checks these rules in order.
 
 **A per-call `unity_instance` argument wins.** The middleware pops it out of the tool arguments before
-validation, so no tool declares it in its own signature. This is stateless and needs no prior setup.
+validation. FastMCP keeps the resolved
+`unity_instance` and `unity_session_id` in request-local state, including an unresolved result.
 
 **Otherwise, the session pin applies.** `set_active_instance` stores a choice in session state keyed on
 `ctx.session_id`. The key must be the session and nothing else. #1023 was caused by keying on the
 client-supplied `client_id`, which let two clients presenting the same id share one pin. Any fallback
 chain ending in `client_id`, `user_id` or a literal `"global"` reintroduces that.
 
-**Otherwise, if exactly one Editor is connected, use it.** This is the ordinary single-project case and
-should not require configuration. It is disabled when `http_remote_hosted` is set, because on a shared
-server "the only instance" means only right now.
+**Stdio honors a configured default.** If you set `--default-instance` or
+`UNITY_MCP_DEFAULT_INSTANCE`, the selected Editor must be available. If it reloads, the server
+will refuse the call even when another Editor is the only one online.
+
+**A single local Editor can serve one call automatically.** This choice expires at the end of the
+request. Local HTTP pauses automatic selection when one of several connected Editors drops out.
+Reconnecting the same project clears its record. The default grace period is 600 seconds. Set
+`UNITY_MCP_DISCONNECT_GRACE_S` to a value from 0 to 3600 to tune it. Zero disables this protection.
+
+To survive server restarts, the local HTTP server saves project names, hashes and disconnect times
+in `~/.unity-mcp/recent-disconnects-PORT.json` for the default `127.0.0.1` listener.
+For other bind addresses the filename includes the host before the port, so listeners sharing
+a port keep separate records. Set `UNITY_MCP_STATE_DIR` to change the directory.
+The timestamps use the same monotonic clock across server processes on the same host.
+Changing the system date during a server restart cannot shorten the grace period.
+The clock can reset on a machine reboot. Use an explicit target after rebooting.
+Keep local HTTP on loopback or a trusted network. Any connected Editor can pause automatic
+selection when it disconnects. An explicit `Name@hash` still works during that pause.
+Hosted HTTP skips this file and requires explicit selection.
+
+The local CLI routes `/api/command` and `/api/custom-tools` through the same selection rules for
+untargeted calls. Both return HTTP 409 with the available instances when a choice is required.
+Use a full `Name@hash` or complete hash. For compatibility, the CLI also accepts a project name
+if it is unique even among recent disconnects. A missing full identifier returns HTTP 404.
 
 If none of those apply, the server raises rather than picking. With two Editors connected and nothing
 pinned, you get the available identifiers back and are asked to choose:
@@ -111,7 +133,7 @@ open routing PRs were trying to soften, and it is the one part of the design tha
 Port targeting is stdio-only because a port identifies an Editor only when each Editor owns its own
 listener. Under HTTP the same value is rejected explicitly rather than being reinterpreted.
 
-Three formats that are not supported, and should not be added:
+MCP tool calls do not accept the following three forms.
 
 Bare project-name matching does not help in the case that matters, which is two checkouts of the same
 project. Case-insensitive exact matching only widens the range of near-misses that resolve to
@@ -168,12 +190,6 @@ be a real constraint, it deserves its own design starting from profiling data.
 
 ## Known gaps
 
-**The REST route still guesses.** `/api/command`, which is what the CLI talks to, falls back to
-`next(iter(sessions.sessions.keys()))` when no instance is given. That is the coin flip removed from
-the MCP path, still present on this one. It also matches hashes by exact equality only, so an
-identifier that works as an MCP argument can 404 through the CLI, and it is not registered at all in
-remote-hosted mode.
-
 **A pin to a departed Editor costs 20 seconds and then reports the wrong thing.** When a target hash is
 set, the ambiguity checks in the resolve loop are skipped, so a pin to an Editor that has gone away
 waits out the full window and returns a generic "no Unity session available" rather than saying that
@@ -204,17 +220,10 @@ calls stay far below the 30 second budget, so this needs a genuinely long comman
 deletes them when an MCP session ends, so under HTTP every terminated session leaves entries behind
 for up to a day.
 
-**Two state keys, two lifetimes.** The pin is stored under `mcpforunity.active_instance`, but tools read
-`unity_instance`, which the middleware rewrites on every call. A per-call override written to the
-second key can therefore outlive the call that set it, which contradicts the documented promise that
-per-call routing does not change the session default.
-
 ## Contributing
 
-Work that implements these rules, closes the REST-route gap, or improves discovery and schema
-advertisement is wanted. Work that adds a fourth routing rule, widens the selector grammar, or
-introduces a brokering layer will be declined, and that is a statement about surface area rather than
-about code quality.
+Contributions that improve discovery and routing diagnostics are welcome. Keep the existing
+selector grammar and routing rules. Proposals for a broker need a separate design discussion.
 
 The routing logic lives in `Server/src/transport/unity_instance_middleware.py`. If a change needs to
 touch a dozen files to express itself, that usually means it is working against the contract rather
