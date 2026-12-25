@@ -68,9 +68,19 @@ namespace MCPForUnity.Editor.Services
             _pidFileManager.ClearTracking();
         }
 
-        private void StoreLocalHttpServerHandshake(string pidFilePath, string instanceToken)
+        private void StoreLocalHttpServerHandshake(string pidFilePath, string instanceToken, Uri launchUri)
         {
             _pidFileManager.StoreHandshake(pidFilePath, instanceToken);
+            // The next editor to quit may have a different local URL configured.
+            try
+            {
+                EditorPrefs.SetString(EditorPrefKeys.LastLocalHttpServerOrigin,
+                    launchUri.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped));
+            }
+            catch (Exception ex)
+            {
+                McpLog.Debug($"Could not remember the managed server origin: {ex.Message}");
+            }
         }
 
         private bool TryGetLocalHttpServerHandshake(out string pidFilePath, out string instanceToken)
@@ -364,7 +374,7 @@ namespace MCPForUnity.Editor.Services
                 _lastLaunchedProcess = System.Diagnostics.Process.Start(startInfo);
                 if (!string.IsNullOrEmpty(pidFilePath))
                 {
-                    StoreLocalHttpServerHandshake(pidFilePath, instanceToken);
+                    StoreLocalHttpServerHandshake(pidFilePath, instanceToken, uriForPid);
                 }
                 return true;
             }
@@ -440,10 +450,10 @@ namespace MCPForUnity.Editor.Services
                 if (url == null) return false;
 
                 // Only the managed local listener can answer this question. Never follow a redirect or proxy.
-                using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
-                    { Timeout = TimeSpan.FromMilliseconds(500) };
-                string json = client.GetStringAsync(url).GetAwaiter().GetResult();
-                return IsLastEditor(json, ProjectIdentityUtility.GetProjectHash());
+                using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
+                // Mono may ignore HttpClient.Timeout while connecting. Bound the editor thread's wait directly.
+                var request = client.GetStringAsync(url);
+                return request.Wait(500) && IsLastEditor(request.Result, ProjectIdentityUtility.GetProjectHash());
             }
             catch (Exception ex)
             {
@@ -633,6 +643,8 @@ namespace MCPForUnity.Editor.Services
         private bool StopLocalHttpServerInternal(bool quiet, bool managedOnly = false)
         {
             string httpUrl = HttpEndpointUtility.GetLocalBaseUrl();
+            if (managedOnly)
+                httpUrl = EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerOrigin, httpUrl);
             if (!IsLocalUrl(httpUrl))
             {
                 if (!quiet)

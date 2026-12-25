@@ -114,7 +114,9 @@ namespace MCPForUnityTests.Editor.Services
             try
             {
                 int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
                 Assert.IsFalse(ServerManagementService.CanStopOnQuit("http://127.0.0.1", port));
+                Assert.Less(elapsed.ElapsedMilliseconds, 3000, "Quit must not wait for the OS TCP timeout.");
             }
             finally
             {
