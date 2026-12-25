@@ -706,7 +706,11 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                     UpdateStartHttpButtonState();
                     HttpAutoStartHandler.CancelPendingReconnect();
                     // Capture the target before yielding control to another editor or a URL change.
-                    var stopServer = MCPServiceLocator.Server.StopLocalHttpServerAsync();
+                    // Keep the original synchronous contract for custom service implementations.
+                    var server = MCPServiceLocator.Server;
+                    var stopServer = server is ServerManagementService local
+                        ? local.StopLocalHttpServerAsync()
+                        : Task.FromResult(server.StopLocalHttpServer());
                     if (bridgeService.IsRunning)
                     {
                         await bridgeService.StopAsync();

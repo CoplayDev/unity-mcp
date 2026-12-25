@@ -49,11 +49,6 @@ namespace MCPForUnity.Editor.Services
         bool StopLocalHttpServer();
 
         /// <summary>
-        /// Request a manual shutdown and wait for the original server process to exit.
-        /// </summary>
-        System.Threading.Tasks.Task<bool> StopLocalHttpServerAsync();
-
-        /// <summary>
         /// Notify the managed server of this editor's exit. True means notification accepted.
         /// </summary>
         bool StopManagedLocalHttpServer();

@@ -166,7 +166,6 @@ namespace MCPForUnityTests.Editor.Services
             public bool LaunchResult;
             public int Attempts;
 
-            Task<bool> IServerManagementService.StopLocalHttpServerAsync() => Task.FromResult(false);
             bool IServerManagementService.IsLocalHttpServerReachable() => Reachable.Dequeue();
             bool IServerManagementService.StartLocalHttpServer(bool quiet)
             {
