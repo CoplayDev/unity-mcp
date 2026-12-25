@@ -57,6 +57,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
         private bool connectionToggleInProgress;
         private bool httpServerToggleInProgress;
+        private bool stoppingHttpServer;
         private Task verificationTask;
         private string lastHealthStatus;
         private int consecutiveVerifyFailures;
@@ -653,7 +654,11 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             // Session lifecycle is handled by the separate connectionToggleButton.
             bool shouldShowStop = localServerRunning;
             // While we are launching+connecting and the server isn't up yet, show a transient "Starting…" label.
-            if (httpServerToggleInProgress && !localServerRunning)
+            if (stoppingHttpServer)
+            {
+                startHttpServerButton.text = "Stopping…";
+            }
+            else if (httpServerToggleInProgress && !localServerRunning)
             {
                 startHttpServerButton.text = "Starting…";
             }
@@ -697,12 +702,16 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
                 if (serverRunning)
                 {
-                    // Stop Server: end session first (if active), then stop the server.
+                    stoppingHttpServer = true;
+                    UpdateStartHttpButtonState();
+                    HttpAutoStartHandler.CancelPendingReconnect();
+                    // Capture the target before yielding control to another editor or a URL change.
+                    var stopServer = MCPServiceLocator.Server.StopLocalHttpServerAsync();
                     if (bridgeService.IsRunning)
                     {
                         await bridgeService.StopAsync();
                     }
-                    bool stopped = MCPServiceLocator.Server.StopLocalHttpServer();
+                    bool stopped = await stopServer;
                     if (stopped)
                     {
                         McpLog.Info("Server stopped");
@@ -746,6 +755,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             }
             finally
             {
+                stoppingHttpServer = false;
                 httpServerToggleInProgress = false;
                 RefreshHttpUi();
                 UpdateConnectionStatus();

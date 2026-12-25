@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services.Server;
@@ -58,11 +59,6 @@ namespace MCPForUnity.Editor.Services
             return _commandBuilder.QuoteIfNeeded(s);
         }
 
-        private string NormalizeForMatch(string s)
-        {
-            return _processDetector.NormalizeForMatch(s);
-        }
-
         private void ClearLocalServerPidTracking()
         {
             _pidFileManager.ClearTracking();
@@ -98,53 +94,9 @@ namespace MCPForUnity.Editor.Services
             return _pidFileManager.TryReadPid(pidFilePath, out pid);
         }
 
-        private bool TryProcessCommandLineContainsInstanceToken(int pid, string instanceToken, out bool containsToken)
-        {
-            containsToken = false;
-            if (pid <= 0 || string.IsNullOrEmpty(instanceToken))
-            {
-                return false;
-            }
-
-            try
-            {
-                string tokenNeedle = instanceToken.ToLowerInvariant();
-
-                if (Application.platform == RuntimePlatform.WindowsEditor)
-                {
-                    // Query full command line so we can validate token (reduces PID reuse risk).
-                    // Use CIM via PowerShell (wmic is deprecated).
-                    string ps = $"(Get-CimInstance Win32_Process -Filter \\\"ProcessId={pid}\\\").CommandLine";
-                    bool ok = ExecPath.TryRun("powershell", $"-NoProfile -Command \"{ps}\"", Application.dataPath, out var stdout, out var stderr, 5000);
-                    string combined = ((stdout ?? string.Empty) + "\n" + (stderr ?? string.Empty)).ToLowerInvariant();
-                    containsToken = combined.Contains(tokenNeedle);
-                    return ok;
-                }
-
-                if (TryGetUnixProcessArgs(pid, out var argsLowerNow))
-                {
-                    containsToken = argsLowerNow.Contains(NormalizeForMatch(tokenNeedle));
-                    return true;
-                }
-            }
-            catch { }
-
-            return false;
-        }
-
-        private string ComputeShortHash(string input)
-        {
-            return _pidFileManager.ComputeShortHash(input);
-        }
-
         private bool TryGetStoredLocalServerPid(int expectedPort, out int pid)
         {
             return _pidFileManager.TryGetStoredPid(expectedPort, out pid);
-        }
-
-        private string GetStoredArgsHash()
-        {
-            return _pidFileManager.GetStoredArgsHash();
         }
 
         /// <summary>
@@ -246,7 +198,7 @@ namespace MCPForUnity.Editor.Services
         /// <summary>
         /// Start the local HTTP server headless (no terminal window), redirecting its
         /// stdout/stderr to Library/MCPForUnity/Logs/server-launch-{port}.log.
-        /// Stops any existing server on the port and clears stale build artifacts first.
+        /// Refuses to launch over an existing listener.
         /// </summary>
         public bool StartLocalHttpServer(bool quiet = false)
         {
@@ -265,10 +217,7 @@ namespace MCPForUnity.Editor.Services
                 return false;
             }
 
-            // First, try to stop any existing server (quietly; we'll only warn if the port remains occupied).
-            StopLocalHttpServerInternal(quiet: true);
-
-            // If the port is still occupied, don't start and explain why (avoid confusing "refusing to stop" warnings).
+            // A transient probe failure does not authorize stopping another editor's listener.
             try
             {
                 string httpUrl = HttpEndpointUtility.GetLocalBaseUrl();
@@ -392,74 +341,152 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        /// <summary>
-        /// Stop the local HTTP server by finding the process listening on the configured port
-        /// </summary>
+        // The synchronous API is retained for callers that explicitly stop a local server.
         public bool StopLocalHttpServer()
         {
-            return StopLocalHttpServerInternal(quiet: false);
-        }
-
-        public bool StopManagedLocalHttpServer() =>
-            StopLocalHttpServerInternal(quiet: true, managedOnly: true);
-
-        // The pidfile identifies the managed port even after the editor's preferred URL changes.
-        internal static string BuildInstancesUrl(string localBaseUrl, int port)
-        {
-            if (port <= 0 || port > 65535 || !IsLocalUrl(localBaseUrl))
-                return null;
-
-            var uri = new UriBuilder(localBaseUrl) { Port = port, Query = "", Fragment = "" };
-            if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
-                return null;
-            if (HttpEndpointUtility.IsBindAllInterfacesHost(uri.Host))
-                uri.Host = uri.Host.Contains(":") ? "[::1]" : "127.0.0.1";
-            uri.Path = uri.Path.TrimEnd('/') + "/api/instances";
-            return uri.Uri.AbsoluteUri;
-        }
-
-        // Disconnecting our own transport may not have reached the server yet. Any other
-        // session, or an incomplete response, means we cannot safely stop the server.
-        internal static bool IsLastEditor(string json, string ownProjectHash)
-        {
-            if (string.IsNullOrWhiteSpace(json)) return false;
-            try
-            {
-                var root = JObject.Parse(json);
-                if (root["success"]?.Type != JTokenType.Boolean || !(bool)root["success"]
-                    || root["instances"] is not JArray instances)
-                    return false;
-
-                if (instances.Count == 0) return true;
-                return instances.Count == 1 && instances[0] is JObject instance
-                    && instance["hash"]?.Type == JTokenType.String
-                    && !string.IsNullOrWhiteSpace(ownProjectHash) && ownProjectHash != "default"
-                    && string.Equals((string)instance["hash"], ownProjectHash, StringComparison.OrdinalIgnoreCase);
-            }
-            catch (Newtonsoft.Json.JsonException)
-            {
+            var origin = HttpEndpointUtility.GetLocalOrigin(HttpEndpointUtility.GetLocalBaseUrl());
+            if (origin == null) return false;
+            if (!TryGetLocalHttpServerHandshake(out _, out _))
+                return StopUntrackedServerAsync(origin, synchronous: true).GetAwaiter().GetResult();
+            if (!TryVerifyLaunch(origin, out var launch) || !TerminateProcess(launch.pid)
+                || _processDetector.ProcessExists(launch.pid))
                 return false;
+
+            ClearStoppedLaunch(launch);
+            return true;
+        }
+
+        public async Task<bool> StopLocalHttpServerAsync()
+        {
+            var origin = HttpEndpointUtility.GetLocalOrigin(HttpEndpointUtility.GetLocalBaseUrl());
+            if (origin == null) return false;
+            if (!TryGetLocalHttpServerHandshake(out _, out _))
+                return await StopUntrackedServerAsync(origin);
+            if (!TryVerifyLaunch(origin, out var launch)) return false;
+
+            var result = await RequestShutdownAsync(origin, launch.pid, launch.token);
+            if (result == ShutdownResult.Legacy)
+            {
+                // The original server might have been replaced while awaiting its response.
+                if (HttpEndpointUtility.GetLocalOrigin(HttpEndpointUtility.GetLocalBaseUrl()) != origin
+                    || !TryVerifyLaunch(origin, out var current) || current != launch
+                    || !TerminateProcess(launch.pid))
+                    return false;
+            }
+            else if (result != ShutdownResult.Accepted) return false;
+
+            var wait = System.Diagnostics.Stopwatch.StartNew();
+            while (_processDetector.ProcessExists(launch.pid))
+            {
+                if (wait.Elapsed >= TimeSpan.FromSeconds(8)) return false;
+                await Task.Delay(100);
+            }
+
+            ClearStoppedLaunch(launch);
+            return true;
+        }
+
+        private void ClearStoppedLaunch((string path, string token, int pid) launch)
+        {
+            if (TryGetLocalHttpServerHandshake(out var path, out var token)
+                && path == launch.path && token == launch.token
+                && TryReadPidFromPidFile(path, out int pid) && pid == launch.pid)
+            {
+                DeletePidFile(path);
+                ClearLocalServerPidTracking();
             }
         }
 
-        internal static bool CanStopOnQuit(string localBaseUrl, int port)
+        private bool TryVerifyLaunch(Uri origin, out (string path, string token, int pid) launch)
+        {
+            launch = default;
+            var saved = EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerOrigin, "");
+            if (origin == null || (saved.Length > 0 && HttpEndpointUtility.GetLocalOrigin(saved) != origin)
+                || !TryGetLocalHttpServerHandshake(out var path, out var token) || string.IsNullOrEmpty(token)
+                || !TryGetPortFromPidFilePath(path, out int port) || origin.Port != port
+                || !TryReadPidFromPidFile(path, out int pid) || pid <= 1 || pid == GetCurrentProcessIdSafe())
+                return false;
+
+            var listeners = GetListeningProcessIdsForPort(port);
+            if (listeners.Count != 1 || listeners[0] != pid
+                || !_processDetector.TryGetProcessCommandLine(pid, out var args)
+                || !args.EndsWith("--unity-instance-token" + token.ToLowerInvariant(), StringComparison.Ordinal))
+                return false;
+
+            launch = (path, token, pid);
+            return true;
+        }
+
+        // Disconnects also happen during a domain reload. Only the actual quit callback
+        // sends the server-assigned registration ID, never a process termination request.
+        public bool StopManagedLocalHttpServer()
+        {
+            var origin = HttpEndpointUtility.GetLocalOrigin(
+                EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerOrigin, ""));
+            if (origin == null) return false;
+            string session = ProjectIdentityUtility.GetLocalSessionId(origin);
+            string project = ProjectIdentityUtility.GetProjectHash();
+            return !string.IsNullOrEmpty(session) && !string.IsNullOrEmpty(project) && project != "default"
+                && TryVerifyLaunch(origin, out var launch) && NotifyQuit(origin, launch.token, project, session);
+        }
+
+        private static HttpClient LocalClient() =>
+            new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+            {
+                Timeout = TimeSpan.FromSeconds(2),
+                MaxResponseContentBufferSize = 16384
+            };
+
+        internal static bool NotifyQuit(Uri origin, string token, string project, string session)
         {
             try
             {
-                string url = BuildInstancesUrl(localBaseUrl, port);
-                if (url == null) return false;
-
-                // Only the managed local listener can answer this question. Never follow a redirect or proxy.
-                using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
-                // Mono may ignore HttpClient.Timeout while connecting. Bound the editor thread's wait directly.
-                var request = client.GetStringAsync(url);
-                return request.Wait(500) && IsLastEditor(request.Result, ProjectIdentityUtility.GetProjectHash());
+                using var client = LocalClient();
+                using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, "/_unity/editor-quit"));
+                request.Headers.Add("X-Unity-Instance-Token", token);
+                request.Headers.Add("X-Unity-Project-Hash", project);
+                request.Headers.Add("X-Unity-Session-Id", session);
+                var send = client.SendAsync(request);
+                // Bound the editor wait even on Mono versions that ignore the connect timeout.
+                if (!send.Wait(500)) return false;
+                using var response = send.Result;
+                return response.StatusCode == System.Net.HttpStatusCode.Accepted;
             }
             catch (Exception ex)
             {
-                McpLog.Debug($"Cannot confirm local HTTP server is idle on quit; leaving it running: {ex.Message}");
+                McpLog.Debug($"Could not report editor quit: {ex.Message}");
                 return false;
             }
+        }
+
+        internal enum ShutdownResult { Refused, Accepted, Legacy }
+
+        internal virtual async Task<ShutdownResult> RequestShutdownAsync(Uri origin, int pid, string token)
+        {
+            try
+            {
+                using var client = LocalClient();
+                using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, "/_unity/shutdown"));
+                request.Headers.Add("X-Unity-Instance-Token", token);
+                using var response = await client.SendAsync(request);
+                if (response.StatusCode == System.Net.HttpStatusCode.Accepted)
+                {
+                    var reply = JObject.Parse(await response.Content.ReadAsStringAsync());
+                    if (reply["pid"]?.Type == JTokenType.Integer && (int)reply["pid"] == pid)
+                        return ShutdownResult.Accepted;
+                }
+                else if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    // Older Unity servers have /health but no cooperative shutdown route.
+                    if (await IsUnityServerAsync(client, origin))
+                        return ShutdownResult.Legacy;
+                }
+            }
+            catch (Exception ex)
+            {
+                McpLog.Debug($"Local server shutdown request failed: {ex.Message}");
+            }
+            return ShutdownResult.Refused;
         }
 
         public bool IsLocalHttpServerRunning()
@@ -640,303 +667,39 @@ namespace MCPForUnity.Editor.Services
             hosts.Add(candidate);
         }
 
-        private bool StopLocalHttpServerInternal(bool quiet, bool managedOnly = false)
+        private static async Task<bool> IsUnityServerAsync(HttpClient client, Uri origin)
         {
-            string httpUrl = HttpEndpointUtility.GetLocalBaseUrl();
-            if (managedOnly)
-                httpUrl = EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerOrigin, httpUrl);
-            if (!IsLocalUrl(httpUrl))
-            {
-                if (!quiet)
-                {
-                    McpLog.Warn("Cannot stop server: URL is not local.");
-                }
-                return false;
-            }
-
-            try
-            {
-                bool hasHandshake = TryGetLocalHttpServerHandshake(out var pidFilePath, out var instanceToken);
-                int port = new Uri(httpUrl).Port;
-                if (managedOnly && (!hasHandshake || !TryGetPortFromPidFilePath(pidFilePath, out port)))
-                    return false;
-
-                if (port <= 0)
-                {
-                    if (!quiet)
-                    {
-                        McpLog.Warn("Cannot stop server: Invalid port.");
-                    }
-                    return false;
-                }
-
-                // Guardrails:
-                // - Never terminate the Unity Editor process.
-                // - Only terminate processes that look like the MCP server (uv/uvx/python running mcp-for-unity).
-                // This prevents accidental termination of unrelated services (including Unity itself).
-                int unityPid = GetCurrentProcessIdSafe();
-                bool stoppedAny = false;
-
-                // Preferred deterministic stop path: if we have a pidfile+token from a Unity-managed launch,
-                // validate and terminate exactly that PID.
-                if (hasHandshake)
-                {
-                    if (!TryReadPidFromPidFile(pidFilePath, out var pidFromFile) || pidFromFile <= 0)
-                    {
-                        if (!quiet)
-                        {
-                            McpLog.Warn(
-                                $"Cannot stop local HTTP server on port {port}: pidfile not available yet at '{pidFilePath}'. " +
-                                "If you just started the server, wait a moment and try again.");
-                        }
-                        return false;
-                    }
-                    else
-                    {
-                        // Never kill Unity/Hub.
-                        if (unityPid > 0 && pidFromFile == unityPid)
-                        {
-                            if (managedOnly) return false;
-                            if (!quiet)
-                            {
-                                McpLog.Warn($"Refusing to stop port {port}: pidfile PID {pidFromFile} is the Unity Editor process.");
-                            }
-                        }
-                        else
-                        {
-                            var listeners = GetListeningProcessIdsForPort(port);
-                            // Separate IPv4 and IPv6 listeners can share a port. The probe must
-                            // describe the exact process we are about to stop.
-                            if (managedOnly && (listeners.Count != 1 || listeners[0] != pidFromFile))
-                                return false;
-
-                            if (listeners.Count == 0)
-                            {
-                                // Nothing is listening anymore; clear stale handshake state.
-                                try { DeletePidFile(pidFilePath); } catch { }
-                                ClearLocalServerPidTracking();
-                                if (!quiet)
-                                {
-                                    McpLog.Info($"No process found listening on port {port}");
-                                }
-                                return false;
-                            }
-                            bool pidIsListener = listeners.Contains(pidFromFile);
-                            bool tokenQueryOk = TryProcessCommandLineContainsInstanceToken(pidFromFile, instanceToken, out bool tokenMatches);
-                            bool allowKill;
-                            if (tokenQueryOk)
-                            {
-                                allowKill = tokenMatches;
-                            }
-                            else
-                            {
-                                // If token validation is unavailable (e.g. Windows CIM permission issues),
-                                // fall back to a stricter heuristic: only allow stop if the PID still looks like our server.
-                                allowKill = LooksLikeMcpServerProcess(pidFromFile);
-                            }
-
-                            if (pidIsListener && allowKill)
-                            {
-                                // EditorPrefs is shared. Do not stop a replacement server launched during the probe.
-                                if (managedOnly && (!CanStopOnQuit(httpUrl, port)
-                                    || !TryGetLocalHttpServerHandshake(out var currentPath, out var currentToken)
-                                    || currentPath != pidFilePath || currentToken != instanceToken
-                                    || !TryReadPidFromPidFile(pidFilePath, out var currentPid) || currentPid != pidFromFile))
-                                    return false;
-
-                                if (TerminateProcess(pidFromFile))
-                                {
-                                    stoppedAny = true;
-                                    try { DeletePidFile(pidFilePath); } catch { }
-                                    ClearLocalServerPidTracking();
-                                    if (!quiet)
-                                    {
-                                        McpLog.Info($"Stopped local HTTP server on port {port} (PID: {pidFromFile})");
-                                    }
-                                    return true;
-                                }
-                                if (!quiet)
-                                {
-                                    McpLog.Warn($"Failed to terminate local HTTP server on port {port} (PID: {pidFromFile}).");
-                                }
-                                return false;
-                            }
-
-                            // If the pidfile PID is no longer the active listener, treat handshake state as stale
-                            // and continue with guarded port-based heuristics below.
-                            if (!pidIsListener)
-                            {
-                                if (!quiet)
-                                {
-                                    McpLog.Warn(
-                                        $"Stale pidfile for port {port}: pidfile PID {pidFromFile} is not the current listener " +
-                                        $"(tokenMatch={tokenMatches}, tokenQueryOk={tokenQueryOk}). Falling back to guarded port heuristics.");
-                                }
-                                try { DeletePidFile(pidFilePath); } catch { }
-                                ClearLocalServerPidTracking();
-                            }
-                            else
-                            {
-                                // PID still owns the listener, but identity validation failed.
-                                // Fail closed to avoid terminating unrelated processes.
-                                if (!quiet)
-                                {
-                                    McpLog.Warn(
-                                        $"Refusing to stop port {port}: pidfile PID {pidFromFile} failed validation " +
-                                        $"(listener={pidIsListener}, tokenMatch={tokenMatches}, tokenQueryOk={tokenQueryOk}).");
-                                }
-                                return false;
-                            }
-                        }
-                    }
-                }
-
-                var pids = GetListeningProcessIdsForPort(port);
-                if (pids.Count == 0)
-                {
-                    if (stoppedAny)
-                    {
-                        // We stopped what Unity started; the port is now free.
-                        if (!quiet)
-                        {
-                            McpLog.Info($"Stopped local HTTP server on port {port}");
-                        }
-                        ClearLocalServerPidTracking();
-                        return true;
-                    }
-
-                    if (!quiet)
-                    {
-                        McpLog.Info($"No process found listening on port {port}");
-                    }
-                    ClearLocalServerPidTracking();
-                    return false;
-                }
-
-                // Prefer killing the PID that we previously observed binding this port (if still valid).
-                if (TryGetStoredLocalServerPid(port, out int storedPid))
-                {
-                    if (pids.Contains(storedPid))
-                    {
-                        string expectedHash = string.Empty;
-                        expectedHash = GetStoredArgsHash();
-
-                        // Prefer a fingerprint match (reduces PID reuse risk). If missing (older installs),
-                        // fall back to a looser check to avoid leaving orphaned servers after domain reload.
-                        if (TryGetUnixProcessArgs(storedPid, out var storedArgsLowerNow))
-                        {
-                            // Never kill Unity/Hub.
-                            // Note: "mcp-for-unity" includes "unity", so detect MCP indicators first.
-                            bool storedMentionsMcp = storedArgsLowerNow.Contains("mcp-for-unity")
-                                                     || storedArgsLowerNow.Contains("mcp_for_unity")
-                                                     || storedArgsLowerNow.Contains("mcpforunity");
-                            if (storedArgsLowerNow.Contains("unityhub")
-                                || storedArgsLowerNow.Contains("unity hub")
-                                || (storedArgsLowerNow.Contains("unity") && !storedMentionsMcp))
-                            {
-                                if (!quiet)
-                                {
-                                    McpLog.Warn($"Refusing to stop port {port}: stored PID {storedPid} appears to be a Unity process.");
-                                }
-                            }
-                            else
-                            {
-                                bool allowKill = false;
-                                if (!string.IsNullOrEmpty(expectedHash))
-                                {
-                                    allowKill = string.Equals(expectedHash, ComputeShortHash(storedArgsLowerNow), StringComparison.OrdinalIgnoreCase);
-                                }
-                                else
-                                {
-                                    // Older versions didn't store a fingerprint; accept common server indicators.
-                                    allowKill = storedArgsLowerNow.Contains("uvicorn")
-                                                || storedArgsLowerNow.Contains("fastmcp")
-                                                || storedArgsLowerNow.Contains("mcpforunity")
-                                                || storedArgsLowerNow.Contains("mcp-for-unity")
-                                                || storedArgsLowerNow.Contains("mcp_for_unity")
-                                                || storedArgsLowerNow.Contains("uvx")
-                                                || storedArgsLowerNow.Contains("python");
-                                }
-
-                                if (allowKill && TerminateProcess(storedPid))
-                                {
-                                    if (!quiet)
-                                    {
-                                        McpLog.Info($"Stopped local HTTP server on port {port} (PID: {storedPid})");
-                                    }
-                                    stoppedAny = true;
-                                    ClearLocalServerPidTracking();
-                                    // Refresh the PID list to avoid double-work.
-                                    pids = GetListeningProcessIdsForPort(port);
-                                }
-                                else if (!allowKill && !quiet)
-                                {
-                                    McpLog.Warn($"Refusing to stop port {port}: stored PID {storedPid} did not match expected server fingerprint.");
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        // Stale PID (no longer listening). Clear.
-                        ClearLocalServerPidTracking();
-                    }
-                }
-
-                foreach (var pid in pids)
-                {
-                    if (pid <= 0) continue;
-                    if (unityPid > 0 && pid == unityPid)
-                    {
-                        if (!quiet)
-                        {
-                            McpLog.Warn($"Refusing to stop port {port}: owning PID appears to be the Unity Editor process (PID {pid}).");
-                        }
-                        continue;
-                    }
-
-                    if (!LooksLikeMcpServerProcess(pid))
-                    {
-                        if (!quiet)
-                        {
-                            McpLog.Warn($"Refusing to stop port {port}: owning PID {pid} does not look like mcp-for-unity.");
-                        }
-                        continue;
-                    }
-
-                    if (TerminateProcess(pid))
-                    {
-                        McpLog.Info($"Stopped local HTTP server on port {port} (PID: {pid})");
-                        stoppedAny = true;
-                    }
-                    else
-                    {
-                        if (!quiet)
-                        {
-                            McpLog.Warn($"Failed to stop process PID {pid} on port {port}");
-                        }
-                    }
-                }
-
-                if (stoppedAny)
-                {
-                    ClearLocalServerPidTracking();
-                }
-                return stoppedAny;
-            }
-            catch (Exception ex)
-            {
-                if (!quiet)
-                {
-                    McpLog.Error($"Failed to stop server: {ex.Message}");
-                }
-                return false;
-            }
+            var json = await client.GetStringAsync(new Uri(origin, "/health")).ConfigureAwait(false);
+            var health = JObject.Parse(json);
+            return (string)health["status"] == "healthy" && (string)health["message"] == "MCP for Unity server is running";
         }
 
-        private bool TryGetUnixProcessArgs(int pid, out string argsLower)
+        // Explicit Stop also supports a command copied from the Manual Server Launch panel.
+        // Never select a new listener after a failed managed request, or on editor quit.
+        private bool TryGetManualListener(int port, out int pid)
         {
-            return _processDetector.TryGetProcessCommandLine(pid, out argsLower);
+            var listeners = GetListeningProcessIdsForPort(port);
+            pid = listeners.Count == 1 ? listeners[0] : 0;
+            return pid > 1 && pid != GetCurrentProcessIdSafe()
+                && _processDetector.TryGetProcessCommandLine(pid, out var args)
+                && args.Contains("--transporthttp") && !args.Contains("--unity-instance-token")
+                && (args.Contains("mcp-for-unity") || args.Contains("mcp_for_unity") || args.Contains("mcpforunity"));
+        }
+
+        private async Task<bool> StopUntrackedServerAsync(Uri origin, bool synchronous = false)
+        {
+            if (!TryGetManualListener(origin.Port, out int pid)) return false;
+            try
+            {
+                using var client = LocalClient();
+                var health = IsUnityServerAsync(client, origin);
+                if (!(synchronous ? health.GetAwaiter().GetResult() : await health)) return false;
+            }
+            catch (Exception) { return false; }
+            return HttpEndpointUtility.GetLocalOrigin(HttpEndpointUtility.GetLocalBaseUrl()) == origin
+                && !TryGetLocalHttpServerHandshake(out _, out _)
+                && TryGetManualListener(origin.Port, out int current) && current == pid
+                && TerminateProcess(pid) && !_processDetector.ProcessExists(pid);
         }
 
         private bool TryGetPortFromPidFilePath(string pidFilePath, out int port)

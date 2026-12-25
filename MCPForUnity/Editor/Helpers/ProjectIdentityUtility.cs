@@ -129,7 +129,7 @@ namespace MCPForUnity.Editor.Helpers
         /// Persists a server-assigned session id.
         /// Safe to call from background threads.
         /// </summary>
-        public static void SetSessionId(string sessionId)
+        public static void SetSessionId(string sessionId, Uri localOrigin = null)
         {
             if (string.IsNullOrEmpty(sessionId))
             {
@@ -143,6 +143,8 @@ namespace MCPForUnity.Editor.Helpers
                     string projectHash = GetProjectHash();
                     string projectSpecificKey = $"{SessionPrefKey}_{projectHash}";
                     EditorPrefs.SetString(projectSpecificKey, sessionId);
+                    if (localOrigin != null)
+                        SessionState.SetString(SessionPrefKey + "." + localOrigin.AbsoluteUri, sessionId);
                 }
                 catch (Exception ex)
                 {
@@ -150,6 +152,10 @@ namespace MCPForUnity.Editor.Helpers
                 }
             };
         }
+
+        // SessionState survives a domain reload but cannot leak into another editor process.
+        internal static string GetLocalSessionId(Uri origin) =>
+            SessionState.GetString(SessionPrefKey + "." + origin.AbsoluteUri, "");
 
         /// <summary>
         /// Retrieves a persistent session id for the plugin, creating one if absent.

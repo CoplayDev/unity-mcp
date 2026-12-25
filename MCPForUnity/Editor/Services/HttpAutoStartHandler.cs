@@ -21,7 +21,7 @@ namespace MCPForUnity.Editor.Services
 
         // Set while AutoStartAsync is in flight. A domain reload kills the in-flight task but
         // leaves this set, so the next domain load can finish the connect phase without
-        // re-spawning the server (StartLocalHttpServer would first stop a still-booting process).
+        // re-spawning a still-booting server.
         internal const string ConnectPendingKey = "HttpAutoStartHandler.ConnectPending";
 
         // Bounds the per-frame retry when editor services keep throwing on a fresh launch.
@@ -210,8 +210,6 @@ namespace MCPForUnity.Editor.Services
 
                 if (isLocal)
                 {
-                    // For HTTP Local: launch the server process first, then connect the bridge.
-                    // This mirrors what the UI "Start Server" button does.
                     if (!HttpEndpointUtility.IsHttpLocalUrlAllowedForLaunch(
                             HttpEndpointUtility.GetLocalBaseUrl(), out string policyError))
                     {
@@ -219,19 +217,7 @@ namespace MCPForUnity.Editor.Services
                         return;
                     }
 
-                    // Check if server is already reachable (e.g. user started it externally).
-                    if (!MCPServiceLocator.Server.IsLocalHttpServerReachable())
-                    {
-                        bool serverStarted = MCPServiceLocator.Server.StartLocalHttpServer(quiet: true);
-                        if (!serverStarted)
-                        {
-                            McpLog.Warn("[HTTP Auto-Start] Failed to start local HTTP server");
-                            return;
-                        }
-                    }
-
-                    // Wait for the server to become reachable, then connect.
-                    await WaitForServerAndConnectAsync();
+                    await WaitForServerAndConnectAsync(allowLaunch: true);
                 }
                 else
                 {
@@ -265,7 +251,7 @@ namespace MCPForUnity.Editor.Services
                     return;
                 }
 
-                await WaitForServerAndConnectAsync();
+                await WaitForServerAndConnectAsync(allowLaunch: false);
             }
             catch (Exception ex)
             {
@@ -284,17 +270,21 @@ namespace MCPForUnity.Editor.Services
         /// without the port coming up. Without a launch handle (post-reload reconnect, or a
         /// server started externally) there is nothing to watch die, so poll to the hard cap.
         /// </summary>
-        private static async Task WaitForServerAndConnectAsync()
+        internal static async Task WaitForServerAndConnectAsync(bool allowLaunch, int pollDelayMs = 500)
         {
             var server = MCPServiceLocator.Server;
             string url = HttpEndpointUtility.GetLocalBaseUrl();
-            var pollDelay = TimeSpan.FromMilliseconds(500);
+            // A quiet launch can refuse a busy port just as another editor's server exits.
+            // Re-probe on the next tick before one retry. Never spawn twice or on reload.
+            int launchAttemptsLeft = allowLaunch ? 2 : 0;
             var hardCap = TimeSpan.FromMinutes(5);
             double startTime = EditorApplication.timeSinceStartup;
 
             while (true)
             {
-                // Abort if user changed settings while we were waiting.
+                // Manual stop, transport change or URL change cancels any pending launch.
+                if (!SessionState.GetBool(ConnectPendingKey, false)) return;
+                if (HttpEndpointUtility.IsRemoteScope() || HttpEndpointUtility.GetLocalBaseUrl() != url) return;
                 if (!EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false)) return;
                 if (!EditorConfigurationCache.Instance.UseHttpTransport) return;
                 if (MCPServiceLocator.TransportManager.IsRunning(TransportMode.Http)) return;
@@ -307,6 +297,21 @@ namespace MCPForUnity.Editor.Services
                     {
                         McpLog.Info("Session connected");
                         MCPForUnityEditorWindow.RequestHealthVerification();
+                        return;
+                    }
+                }
+                else if (launchAttemptsLeft > 0)
+                {
+                    // A successful TCP probe is not a reservation. A shared server can exit
+                    // before the bridge connects, so launch only on a failed probe here.
+                    if (server.IsManagedServerLaunchProcessAlive() || server.StartLocalHttpServer(quiet: true))
+                    {
+                        launchAttemptsLeft = 0;
+                        startTime = EditorApplication.timeSinceStartup;
+                    }
+                    else if (--launchAttemptsLeft == 0)
+                    {
+                        McpLog.Warn("[HTTP Auto-Start] Failed to start local HTTP server");
                         return;
                     }
                 }
@@ -330,7 +335,7 @@ namespace MCPForUnity.Editor.Services
                     return;
                 }
 
-                try { await Task.Delay(pollDelay); }
+                try { await Task.Delay(pollDelayMs); }
                 catch { return; }
             }
         }

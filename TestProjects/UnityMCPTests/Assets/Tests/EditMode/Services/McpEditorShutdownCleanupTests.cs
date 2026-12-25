@@ -1,5 +1,6 @@
 using System;
 using System.Net;
+using MCPForUnity.Editor.Helpers;
 using System.Net.Sockets;
 using NUnit.Framework;
 using MCPForUnity.Editor.Services;
@@ -48,91 +49,38 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(expected, McpEditorShutdownCleanup.ShouldRunCleanup());
         }
 
-        [Test]
-        public void BuildInstancesUrl_UsesManagedServerPort()
+        [TestCase("http://0.0.0.0:8080", "http://127.0.0.1:8080/")]
+        [TestCase("http://[::]:8080", "http://[::1]:8080/")]
+        [TestCase("http://localhost:8080/mcp?q=foo#bar", "http://localhost:8080/")]
+        [TestCase("https://127.0.0.1:8080", "https://127.0.0.1:8080/")]
+        [TestCase("ftp://127.0.0.1:8080", null)]
+        [TestCase("https://example.org:8080", null)]
+        [TestCase("http://192.0.2.1:8080", null)]
+        [TestCase("http://user@localhost:8080", null)]
+        [TestCase("not a url", null)]
+        [TestCase(null, null)]
+        public void LifecycleRequestsOnlyUseLocalOrigins(string url, string expected)
         {
-            // The probe must hit the server StopManagedLocalHttpServer stops (pidfile port), even if the
-            // local URL preference has since been changed to another port.
-            Assert.AreEqual("http://127.0.0.1:8080/api/instances",
-                ServerManagementService.BuildInstancesUrl("http://127.0.0.1:8081", 8080));
-            Assert.AreEqual("http://localhost:8080/api/instances",
-                ServerManagementService.BuildInstancesUrl("http://localhost:8080/", 8080));
+            Assert.AreEqual(expected, HttpEndpointUtility.GetLocalOrigin(url)?.AbsoluteUri);
         }
 
         [Test]
-        public void BuildInstancesUrl_BindOnlyHost_UsesLoopback()
+        public void UnresponsiveServerCannotBlockEditorQuit()
         {
-            // With LAN bind the local URL can be 0.0.0.0 / ::, which are not valid connect targets.
-            Assert.AreEqual("http://127.0.0.1:8080/api/instances",
-                ServerManagementService.BuildInstancesUrl("http://0.0.0.0:8080", 8080));
-            Assert.AreEqual("http://[::1]:8080/api/instances",
-                ServerManagementService.BuildInstancesUrl("http://[::]:8080", 8080));
-        }
-
-        [Test]
-        public void BuildInstancesUrl_Unusable_ReturnsNull()
-        {
-            Assert.IsNull(ServerManagementService.BuildInstancesUrl("http://127.0.0.1:8080", 0));
-            Assert.IsNull(ServerManagementService.BuildInstancesUrl(null, 8080));
-            Assert.IsNull(ServerManagementService.BuildInstancesUrl("not a url", 8080));
-        }
-
-        [TestCase("ftp://127.0.0.1:8080")]
-        [TestCase("https://example.org:8080")]
-        [TestCase("http://192.0.2.1:8080")]
-        public void BuildInstancesUrl_RejectsNonLocalOrNonHttpEndpoints(string url)
-        {
-            Assert.IsNull(ServerManagementService.BuildInstancesUrl(url, 8080));
-        }
-
-        [TestCase("[]", true)]
-        [TestCase("[{'hash':'AAAA'}]", true)]
-        [TestCase("[{'hash':'bbbb'}]", false)]
-        [TestCase("[{'hash':'aaaa'},{'hash':'bbbb'}]", false)]
-        [TestCase("[{'hash':'aaaa'},{'hash':'aaaa'}]", false)]
-        [TestCase("[{'project':'unknown'}]", false)]
-        [TestCase("[null]", false)]
-        public void OnlyEmptyOrSoleQuittingProjectAllowsShutdown(string instances, bool allowed)
-        {
-            Assert.AreEqual(allowed, ServerManagementService.IsLastEditor(
-                "{'success':true,'instances':" + instances + "}", "aaaa"));
-        }
-
-        [Test]
-        public void PlaceholderProjectHashCannotIdentifyTheQuittingEditor()
-        {
-            Assert.IsFalse(ServerManagementService.IsLastEditor(
-                "{'success':true,'instances':[{'hash':'default'}]}", "default"));
-        }
-
-        [Test]
-        public void UnresponsiveServerDoesNotAuthorizeShutdown()
-        {
-            // Accept the TCP handshake but never send an HTTP response.
             var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
             try
             {
                 int port = ((IPEndPoint)listener.LocalEndpoint).Port;
                 var elapsed = System.Diagnostics.Stopwatch.StartNew();
-                Assert.IsFalse(ServerManagementService.CanStopOnQuit("http://127.0.0.1", port));
-                Assert.Less(elapsed.ElapsedMilliseconds, 3000, "Quit must not wait for the OS TCP timeout.");
+                Assert.IsFalse(ServerManagementService.NotifyQuit(
+                    new Uri($"http://127.0.0.1:{port}"), "token", "aaaa", "s1"));
+                Assert.Less(elapsed.ElapsedMilliseconds, 3000);
             }
             finally
             {
                 listener.Stop();
             }
-        }
-
-        [TestCase(null)]
-        [TestCase("not json")]
-        [TestCase("{'success':false,'instances':[]}")]
-        [TestCase("{'success':'true','instances':[]}")]
-        [TestCase("{'success':true}")]
-        [TestCase("{'instances':[]}")]
-        public void UnconfirmedServerStateNeverAllowsShutdown(string json)
-        {
-            Assert.IsFalse(ServerManagementService.IsLastEditor(json, "aaaa"));
         }
     }
 }

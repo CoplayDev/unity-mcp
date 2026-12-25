@@ -10,7 +10,7 @@ namespace MCPForUnity.Editor.Services
     /// <summary>
     /// Best-effort cleanup when the Unity Editor is quitting.
     /// - Stops active transports so clients don't see a "hung" session longer than necessary.
-    /// - Stops a managed local HTTP server only when no other editor needs it.
+    /// - Reports this editor's last local registration to the managed server.
     ///   This runs on quit only, never on domain reload.
     /// </summary>
     [InitializeOnLoad]
@@ -52,7 +52,7 @@ namespace MCPForUnity.Editor.Services
                 McpLog.Warn($"Shutdown cleanup: failed to stop transports: {ex.Message}");
             }
 
-            // The launch handshake is shared across projects. Only the last editor may stop the server.
+            // Let the server account for other projects, including those in domain reload.
             try
             {
                 MCPServiceLocator.Server.StopManagedLocalHttpServer();
