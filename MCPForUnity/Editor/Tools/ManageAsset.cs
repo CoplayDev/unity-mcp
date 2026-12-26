@@ -635,9 +635,12 @@ namespace MCPForUnity.Editor.Tools
             int pageNumber = @params["pageNumber"]?.ToObject<int?>() ?? 1; // Default page number (1-based)
             bool generatePreview = @params["generatePreview"]?.ToObject<bool>() ?? false;
 
-            if (string.IsNullOrWhiteSpace(pathScope))
+            string folder = string.IsNullOrWhiteSpace(pathScope?.TrimEnd('/', '\\'))
+                ? null
+                : AssetPathUtility.SanitizeAssetPath(pathScope);
+            if (string.IsNullOrEmpty(folder) || !AssetDatabase.IsValidFolder(folder))
                 return new ErrorResponse(
-                    "Search path is required. Use an existing folder such as 'Assets' for path, and put asset names or queries in searchPattern (search_pattern in MCP)."
+                    $"Invalid search path '{pathScope}'. Use an existing folder such as 'Assets' for path, and put asset names or queries in searchPattern (search_pattern in MCP)."
                 );
 
             if (pageSize <= 0 || pageNumber <= 0)
@@ -649,18 +652,6 @@ namespace MCPForUnity.Editor.Tools
                 searchFilters.Add(searchPattern);
             if (!string.IsNullOrEmpty(filterType))
                 searchFilters.Add($"t:{filterType}");
-
-            string[] folderScope = null;
-            if (!string.IsNullOrEmpty(pathScope))
-            {
-                folderScope = new string[] { AssetPathUtility.SanitizeAssetPath(pathScope) };
-                if (!AssetDatabase.IsValidFolder(folderScope[0]))
-                {
-                    return new ErrorResponse(
-                        $"Search path '{folderScope[0]}' is not a valid folder. Use an existing folder such as 'Assets' for path, and put asset names or queries in searchPattern (search_pattern in MCP)."
-                    );
-                }
-            }
 
             DateTime? filterDateAfter = null;
             if (!string.IsNullOrEmpty(filterDateAfterStr))
@@ -688,7 +679,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 string[] guids = AssetDatabase.FindAssets(
                     string.Join(" ", searchFilters),
-                    folderScope
+                    new[] { folder }
                 );
                 List<object> results = new List<object>();
                 int totalFound = 0;

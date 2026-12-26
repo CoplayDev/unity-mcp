@@ -104,10 +104,13 @@ namespace MCPForUnityTests.Editor
             Assert.AreEqual(0, _assetPaths.Count(AssetDatabase.IsMainAssetAtPathLoaded));
         }
 
+        [TestCase("../Assets")]
+        [TestCase("/")]
+        [TestCase("\\")]
         [TestCase("")]
         [TestCase(" \t\r\n")]
         [TestCase(null)]
-        public void Search_EmptyOrMissingScopeReturnsErrorWithoutLoadingAssets(string path)
+        public void Search_InvalidOrMissingScopeReturnsErrorWithoutLoadingAssets(string path)
         {
             var parameters = SearchParams(2, 1);
             if (path == null)
@@ -119,6 +122,17 @@ namespace MCPForUnityTests.Editor
             StringAssert.Contains("existing folder such as 'Assets'", ((ErrorResponse)response).Error);
             StringAssert.Contains("searchPattern (search_pattern in MCP)", ((ErrorResponse)response).Error);
             Assert.AreEqual(0, _assetPaths.Count(AssetDatabase.IsMainAssetAtPathLoaded));
+        }
+
+        [Test]
+        public void Search_RelativeFolderWithTrailingSlashKeepsItsScope()
+        {
+            var parameters = SearchParams(2, 1);
+            parameters["path"] = _folder.Substring("Assets/".Length) + "/";
+            var response = ManageAsset.HandleCommand(parameters);
+            Assert.IsInstanceOf<SuccessResponse>(response);
+            var data = JObject.FromObject(((SuccessResponse)response).Data);
+            Assert.AreEqual(_assetPaths.Length, (int)data["totalAssets"]);
         }
 
         private JObject Search(int pageSize, int pageNumber, string filterDateAfter = null)
