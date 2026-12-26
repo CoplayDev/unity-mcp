@@ -48,6 +48,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         private readonly SemaphoreSlim _sendLock = new(1, 1);
 
         private Uri _endpointUri;
+        private Uri _localOrigin;
         private string _sessionId;
         private string _projectHash;
         private string _projectName;
@@ -114,7 +115,9 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             await StopAsync();
 
             _lifecycleCts = new CancellationTokenSource();
-            _endpointUri = BuildWebSocketUri(HttpEndpointUtility.GetBaseUrl());
+            string baseUrl = HttpEndpointUtility.GetBaseUrl();
+            _endpointUri = BuildWebSocketUri(baseUrl);
+            _localOrigin = HttpEndpointUtility.IsRemoteScope() ? null : HttpEndpointUtility.GetLocalOrigin(baseUrl);
             _sessionId = null;
 
             if (!await EstablishConnectionAsync(_lifecycleCts.Token))
@@ -527,7 +530,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             if (!string.IsNullOrEmpty(newSessionId))
             {
                 _sessionId = newSessionId;
-                ProjectIdentityUtility.SetSessionId(_sessionId);
+                ProjectIdentityUtility.SetSessionId(_sessionId, _localOrigin);
                 _state = TransportState.Connected(TransportDisplayName, sessionId: _sessionId, details: _endpointUri.ToString());
                 McpLog.Info($"[WebSocket] Registered with session ID: {_sessionId}", false);
 

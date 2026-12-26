@@ -176,6 +176,10 @@ class PluginHub(WebSocketEndpoint):
         return cls._registry is not None and cls._lock is not None
 
     async def on_connect(self, websocket: WebSocket) -> None:
+        if self._registry is not None and self._registry.stopping:
+            await websocket.close(code=1013)
+            return
+
         # Validate API key in remote-hosted mode (fail closed)
         if config.http_remote_hosted:
             if not ApiKeyService.is_initialized():
@@ -306,6 +310,15 @@ class PluginHub(WebSocketEndpoint):
             logger.debug("Could not persist Unity disconnects", exc_info=True)
 
     @classmethod
+    def clear_recent_disconnect(cls, project_hash: str) -> None:
+        """A reconnect or confirmed quit ends this project's reload grace period."""
+        keys = [key for key in cls._recent_disconnects if key.rpartition("@")[2] == project_hash]
+        if keys:
+            for key in keys:
+                del cls._recent_disconnects[key]
+            cls._save_recent_disconnects()
+
+    @classmethod
     async def _record_disconnect(cls, session_id: str) -> None:
         if config.http_remote_hosted or config.transport_mode != "http" or cls._registry is None:
             return
@@ -315,9 +328,11 @@ class PluginHub(WebSocketEndpoint):
             logger.debug("Could not read departing Unity session", exc_info=True)
             return
         session = sessions.get(session_id)
+        if not session or not cls._registry.may_reload(session):
+            return
         # Closing the only editor and then opening a different project is normal.
         # Keep tracking the last socket during a multi-editor server restart.
-        if session and (len(sessions) > 1 or cls.recently_disconnected_instances()):
+        if len(sessions) > 1 or cls.recently_disconnected_instances():
             cls._recent_disconnects[f"{session.project_name}@{session.project_hash}"] = time.monotonic()
             cls._save_recent_disconnects()
 
@@ -534,17 +549,16 @@ class PluginHub(WebSocketEndpoint):
         user_id = getattr(websocket.state, "user_id", None)
 
         session_id = str(uuid.uuid4())
-        # Inform the plugin of its assigned session ID
-        response = RegisteredMessage(session_id=session_id)
-        await websocket.send_json(response.model_dump())
-
-        session, evicted_session_id = await registry.register(session_id, project_name, project_hash, unity_version, project_path, user_id=user_id)
-        # Hashes identify worktrees even if a project was renamed while offline.
-        for key in list(cls._recent_disconnects):
-            if key.rpartition("@")[2] == project_hash:
-                del cls._recent_disconnects[key]
-                cls._save_recent_disconnects()
-                break
+        # A connection may have been accepted just before the last editor quit.
+        if registry.stopping:
+            await websocket.close(code=1013)
+            return
+        with registry.registering():
+            await websocket.send_json(RegisteredMessage(session_id=session_id).model_dump())
+            session, evicted_session_id = await registry.register(
+                session_id, project_name, project_hash, unity_version, project_path, user_id=user_id
+            )
+        cls.clear_recent_disconnect(project_hash)
         evicted_ws = None
         async with lock:
             # Clean up the evicted session's connection, ping loop, and pending commands
