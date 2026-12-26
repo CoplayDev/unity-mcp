@@ -4,6 +4,8 @@ using System.Threading.Tasks;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Server;
+using MCPForUnity.Editor.Services.Transport;
+using MCPForUnity.Editor.Windows.Components.Connection;
 using NUnit.Framework;
 using UnityEditor;
 
@@ -38,6 +40,50 @@ namespace MCPForUnityTests.Editor.Services.Server
         {
             if (value == null) EditorPrefs.DeleteKey(key);
             else EditorPrefs.SetString(key, value);
+        }
+
+        [TestCase(false, TransportMode.Http, false)]
+        [TestCase(true, TransportMode.Http, true)]
+        [TestCase(true, TransportMode.Stdio, false)]
+        public void StopButtonOnlyDisconnectsHttpAfterConfirmedExit(bool verified, TransportMode mode, bool disconnect)
+        {
+            var bridge = new Bridge { Mode = mode };
+            fixture.CanVerify = verified;
+            service.OnRequest = () => fixture.Alive = false;
+            Assert.AreEqual(verified, McpConnectionSection.StopHttpServerAsync(service, bridge).GetAwaiter().GetResult());
+            Assert.AreEqual(disconnect, bridge.Stopped);
+        }
+
+        [Test]
+        public void StopButtonLeavesAReplacementHttpSessionConnected()
+        {
+            var original = MCPServiceLocator.TransportManager;
+            var manager = new TransportManager();
+            var client = new FakeTransportClient();
+            manager.Configure(() => client, () => client);
+            var bridge = new Bridge { Mode = TransportMode.Http };
+            try
+            {
+                MCPServiceLocator.Register(manager);
+                manager.StartAsync(TransportMode.Http).GetAwaiter().GetResult();
+                service.OnRequest = () =>
+                {
+                    fixture.Alive = false;
+                    manager.StartAsync(TransportMode.Http).GetAwaiter().GetResult();
+                };
+                Assert.IsTrue(McpConnectionSection.StopHttpServerAsync(service, bridge).GetAwaiter().GetResult());
+                Assert.IsFalse(bridge.Stopped);
+            }
+            finally { MCPServiceLocator.Register(original); }
+        }
+
+        private sealed class Bridge : BridgeControlService, IBridgeControlService
+        {
+            internal TransportMode Mode;
+            internal bool Stopped;
+            bool IBridgeControlService.IsRunning => true;
+            TransportMode? IBridgeControlService.ActiveMode => Mode;
+            Task IBridgeControlService.StopAsync() { Stopped = true; return Task.CompletedTask; }
         }
 
         [Test]

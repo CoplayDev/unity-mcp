@@ -684,6 +684,20 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             UpdateHttpServerCommandDisplay();
         }
 
+        internal static async Task<bool> StopHttpServerAsync(IServerManagementService server, IBridgeControlService bridgeService)
+        {
+            // A refused stop must not disconnect a healthy bridge. The user can also
+            // switch transports or start another session while the original PID exits.
+            var session = MCPServiceLocator.TransportManager.GetState(TransportMode.Http);
+            bool stopped = server is ServerManagementService local
+                ? await local.StopLocalHttpServerAsync()
+                : server.StopLocalHttpServer();
+            if (stopped && bridgeService.ActiveMode == TransportMode.Http && bridgeService.IsRunning
+                && ReferenceEquals(session, MCPServiceLocator.TransportManager.GetState(TransportMode.Http)))
+                await bridgeService.StopAsync();
+            return stopped;
+        }
+
         private async void OnHttpServerToggleClicked()
         {
             if (httpServerToggleInProgress)
@@ -705,24 +719,14 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                     stoppingHttpServer = true;
                     UpdateStartHttpButtonState();
                     HttpAutoStartHandler.CancelPendingReconnect();
-                    // Capture the target before yielding control to another editor or a URL change.
-                    // Keep the original synchronous contract for custom service implementations.
-                    var server = MCPServiceLocator.Server;
-                    var stopServer = server is ServerManagementService local
-                        ? local.StopLocalHttpServerAsync()
-                        : Task.FromResult(server.StopLocalHttpServer());
-                    if (bridgeService.IsRunning)
-                    {
-                        await bridgeService.StopAsync();
-                    }
-                    bool stopped = await stopServer;
+                    bool stopped = await StopHttpServerAsync(MCPServiceLocator.Server, bridgeService);
                     if (stopped)
                     {
                         McpLog.Info("Server stopped");
                     }
                     else
                     {
-                        McpLog.Warn("Failed to stop HTTP server or no server was running");
+                        McpLog.Warn("Could not confirm HTTP server shutdown. If you started it manually, stop it in its terminal.");
                     }
                 }
                 else
