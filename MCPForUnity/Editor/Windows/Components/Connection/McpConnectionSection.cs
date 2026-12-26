@@ -689,8 +689,9 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             // A refused stop must not disconnect a healthy bridge. The user can also
             // switch transports or start another session while the original PID exits.
             var session = MCPServiceLocator.TransportManager.GetState(TransportMode.Http);
-            bool stopped = server is ServerManagementService local
-                ? await local.StopLocalHttpServerAsync()
+            // Derived services can reimplement the synchronous interface method.
+            bool stopped = server.GetType() == typeof(ServerManagementService)
+                ? await ((ServerManagementService)server).StopLocalHttpServerAsync()
                 : server.StopLocalHttpServer();
             if (stopped && bridgeService.ActiveMode == TransportMode.Http && bridgeService.IsRunning
                 && ReferenceEquals(session, MCPServiceLocator.TransportManager.GetState(TransportMode.Http)))

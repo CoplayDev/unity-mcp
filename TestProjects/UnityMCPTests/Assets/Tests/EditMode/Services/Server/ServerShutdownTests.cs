@@ -48,9 +48,10 @@ namespace MCPForUnityTests.Editor.Services.Server
         public void StopButtonOnlyDisconnectsHttpAfterConfirmedExit(bool verified, TransportMode mode, bool disconnect)
         {
             var bridge = new Bridge { Mode = mode };
-            fixture.CanVerify = verified;
-            service.OnRequest = () => fixture.Alive = false;
-            Assert.AreEqual(verified, McpConnectionSection.StopHttpServerAsync(service, bridge).GetAwaiter().GetResult());
+            bool called = false;
+            var custom = new ButtonServer(fixture) { Stop = () => { called = true; return verified; } };
+            Assert.AreEqual(verified, McpConnectionSection.StopHttpServerAsync(custom, bridge).GetAwaiter().GetResult());
+            Assert.IsTrue(called, "The derived server's interface implementation must handle Stop");
             Assert.AreEqual(disconnect, bridge.Stopped);
         }
 
@@ -66,15 +67,29 @@ namespace MCPForUnityTests.Editor.Services.Server
             {
                 MCPServiceLocator.Register(manager);
                 manager.StartAsync(TransportMode.Http).GetAwaiter().GetResult();
-                service.OnRequest = () =>
-                {
-                    fixture.Alive = false;
-                    manager.StartAsync(TransportMode.Http).GetAwaiter().GetResult();
-                };
-                Assert.IsTrue(McpConnectionSection.StopHttpServerAsync(service, bridge).GetAwaiter().GetResult());
+                var custom = new ButtonServer(fixture) { Stop = () => manager.StartAsync(TransportMode.Http).GetAwaiter().GetResult() };
+                Assert.IsTrue(McpConnectionSection.StopHttpServerAsync(custom, bridge).GetAwaiter().GetResult());
                 Assert.IsFalse(bridge.Stopped);
             }
             finally { MCPServiceLocator.Register(original); }
+        }
+
+        [Test]
+        public void StopButtonKeepsBridgeWhenLaunchCannotBeVerified()
+        {
+            var bridge = new Bridge { Mode = TransportMode.Http };
+            var server = new ServerManagementService(fixture, fixture, fixture);
+            fixture.CanVerify = false;
+            Assert.IsFalse(McpConnectionSection.StopHttpServerAsync(server, bridge).GetAwaiter().GetResult());
+            Assert.IsFalse(bridge.Stopped);
+            Assert.Zero(fixture.Terminations);
+        }
+
+        private sealed class ButtonServer : ServerManagementService, IServerManagementService
+        {
+            internal ButtonServer(Fixture f) : base(f, f, f) { }
+            internal Func<bool> Stop;
+            bool IServerManagementService.StopLocalHttpServer() => Stop();
         }
 
         private sealed class Bridge : BridgeControlService, IBridgeControlService
@@ -93,6 +108,42 @@ namespace MCPForUnityTests.Editor.Services.Server
             Assert.IsTrue(service.StopLocalHttpServerAsync().GetAwaiter().GetResult());
             Assert.Zero(fixture.Terminations);
             Assert.IsFalse(fixture.Cleared || fixture.Deleted);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ManualStopIgnoresADeadLaunchWithoutClearingTracking(bool synchronous)
+        {
+            fixture.RecordedPid = 23456;
+            fixture.Args = "mcp-for-unity--transporthttp";
+            Assert.IsTrue(synchronous ? service.StopLocalHttpServer()
+                : service.StopLocalHttpServerAsync().GetAwaiter().GetResult());
+            Assert.IsFalse(service.Requested);
+            Assert.AreEqual(1, fixture.Terminations);
+            Assert.IsFalse(fixture.Deleted || fixture.Cleared);
+        }
+
+        [TestCase("token")]
+        [TestCase("pid")]
+        [TestCase("listener")]
+        [TestCase("removed")]
+        [TestCase("created")]
+        public void ManualStopRechecksTheSameLaunchRecordAndListener(string change)
+        {
+            fixture.HasHandshake = change != "created";
+            fixture.RecordedPid = 23456;
+            fixture.Args = "mcp-for-unity--transporthttp";
+            service.OnHealth = () =>
+            {
+                if (change == "token") fixture.Token = "new-launch";
+                if (change == "pid") fixture.RecordedPid++;
+                if (change == "listener") fixture.Pid++;
+                if (change == "removed") fixture.HasHandshake = false;
+                if (change == "created") fixture.HasHandshake = true;
+            };
+            Assert.IsFalse(service.StopLocalHttpServerAsync().GetAwaiter().GetResult());
+            Assert.Zero(fixture.Terminations);
+            Assert.IsFalse(fixture.Deleted || fixture.Cleared);
         }
 
         [TestCase("pid")]
@@ -168,7 +219,12 @@ namespace MCPForUnityTests.Editor.Services.Server
 
         private class Service : ServerManagementService
         {
-            internal Action OnRequest;
+            internal Action OnRequest, OnHealth;
+            internal override Task<bool> IsUnityServerAsync(System.Net.Http.HttpClient client, Uri origin)
+            {
+                OnHealth?.Invoke();
+                return Task.FromResult(true);
+            }
             internal bool Requested;
             internal ShutdownResult Result = ShutdownResult.Accepted;
 
@@ -190,9 +246,10 @@ namespace MCPForUnityTests.Editor.Services.Server
             internal bool Alive = true, CanVerify = true, HasHandshake = true;
             internal bool Multiple, Deleted, Cleared;
             internal int Terminations, Pid = 12345;
+            internal int? RecordedPid;
             internal string Token = "launch-token", Args = "--unity-instance-tokenlaunch-token";
             public bool Terminate(int pid) { Terminations++; Alive = false; return true; }
-            public bool ProcessExists(int pid) => Alive;
+            public bool ProcessExists(int pid) => pid == Pid && Alive;
             public int GetCurrentProcessId() => 42;
             public bool LooksLikeMcpServerProcess(int pid) => true;
             public List<int> GetListeningProcessIdsForPort(int port) => Multiple
@@ -202,7 +259,7 @@ namespace MCPForUnityTests.Editor.Services.Server
             { args = Args; return CanVerify; }
             public string GetPidFilePath(int port) => "fixture.pid";
             public string GetPidDirectory() => "fixture";
-            public bool TryReadPid(string file, out int pid) { pid = Pid; return true; }
+            public bool TryReadPid(string file, out int pid) { pid = RecordedPid ?? Pid; return true; }
             public bool TryGetPortFromPidFilePath(string file, out int port) { port = 59997; return true; }
             public void DeletePidFile(string file) { Deleted = true; }
             public void StoreHandshake(string file, string token) { }

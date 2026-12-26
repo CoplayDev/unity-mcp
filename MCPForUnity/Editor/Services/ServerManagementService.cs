@@ -346,8 +346,8 @@ namespace MCPForUnity.Editor.Services
         {
             var origin = HttpEndpointUtility.GetLocalOrigin(HttpEndpointUtility.GetLocalBaseUrl());
             if (origin == null) return false;
-            if (!TryGetLocalHttpServerHandshake(out _, out _))
-                return StopUntrackedServerAsync(origin, synchronous: true).GetAwaiter().GetResult();
+            if (CanStopManualServer(out var stale))
+                return StopUntrackedServerAsync(origin, stale, synchronous: true).GetAwaiter().GetResult();
             if (!TryVerifyLaunch(origin, out var launch) || !TerminateProcess(launch.pid)
                 || _processDetector.ProcessExists(launch.pid))
                 return false;
@@ -360,8 +360,8 @@ namespace MCPForUnity.Editor.Services
         {
             var origin = HttpEndpointUtility.GetLocalOrigin(HttpEndpointUtility.GetLocalBaseUrl());
             if (origin == null) return false;
-            if (!TryGetLocalHttpServerHandshake(out _, out _))
-                return await StopUntrackedServerAsync(origin);
+            if (CanStopManualServer(out var stale))
+                return await StopUntrackedServerAsync(origin, stale);
             if (!TryVerifyLaunch(origin, out var launch)) return false;
 
             var result = await RequestShutdownAsync(origin, launch.pid, launch.token);
@@ -667,7 +667,7 @@ namespace MCPForUnity.Editor.Services
             hosts.Add(candidate);
         }
 
-        private static async Task<bool> IsUnityServerAsync(HttpClient client, Uri origin)
+        internal virtual async Task<bool> IsUnityServerAsync(HttpClient client, Uri origin)
         {
             var json = await client.GetStringAsync(new Uri(origin, "/health")).ConfigureAwait(false);
             var health = JObject.Parse(json);
@@ -686,7 +686,21 @@ namespace MCPForUnity.Editor.Services
                 && (args.Contains("mcp-for-unity") || args.Contains("mcp_for_unity") || args.Contains("mcpforunity"));
         }
 
-        private async Task<bool> StopUntrackedServerAsync(Uri origin, bool synchronous = false)
+        // A normal final quit can leave the old launch record behind. Ignore it only
+        // while its exact PID is known to be gone, and never clear a different launch.
+        private bool CanStopManualServer(out (string path, string token, int pid) stale)
+        {
+            stale = default;
+            if (!TryGetLocalHttpServerHandshake(out var path, out var token)) return true;
+            if (!TryReadPidFromPidFile(path, out int pid) || pid <= 1 || _processDetector.ProcessExists(pid))
+                return false;
+
+            stale = (path, token, pid);
+            return true;
+        }
+
+        private async Task<bool> StopUntrackedServerAsync(Uri origin,
+            (string path, string token, int pid) stale, bool synchronous = false)
         {
             if (!TryGetManualListener(origin.Port, out int pid)) return false;
             try
@@ -697,7 +711,7 @@ namespace MCPForUnity.Editor.Services
             }
             catch (Exception) { return false; }
             return HttpEndpointUtility.GetLocalOrigin(HttpEndpointUtility.GetLocalBaseUrl()) == origin
-                && !TryGetLocalHttpServerHandshake(out _, out _)
+                && CanStopManualServer(out var record) && record == stale
                 && TryGetManualListener(origin.Port, out int current) && current == pid
                 && TerminateProcess(pid) && !_processDetector.ProcessExists(pid);
         }
