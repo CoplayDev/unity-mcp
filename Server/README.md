@@ -142,9 +142,18 @@ These options apply to the `mcp-for-unity` command (whether run via `uvx`, Docke
 
 ### Shared local HTTP servers
 
-Editors can share the same local HTTP server. Closing one editor leaves other projects connected, including projects reloading scripts. The server exits after every project's latest session has reported an editor quit and all bridges have disconnected. **End Session** only disconnects the bridge. **Stop Server** explicitly stops the shared server for all projects.
+Editors can share a local HTTP server started by Unity. Closing one editor leaves
+the other projects connected, including projects reloading scripts. After a confirmed
+quit, the remaining project can receive commands without an explicit instance ID.
+During a temporary disconnect, select the intended project explicitly.
 
-If an editor crashes, an older version cannot report its exit, or the launch identity cannot be verified, the server may keep running. Use **Stop Server** to stop a verified local server, or stop it from the terminal that launched it. Upgrade all editors sharing the server to get the same exit behavior.
+The server exits once every project's latest session has reported a quit and all
+bridges have disconnected. **End Session** only disconnects the bridge.
+**Stop Server** explicitly stops the shared server for all projects.
+
+A crash, a lost quit notification, or a client that never reports its exit can leave
+the server running. Upgrade all editors sharing the server together. Use **Stop Server**
+to stop a verified local server, or stop it from the terminal that launched it.
 
 ### Environment variables
 

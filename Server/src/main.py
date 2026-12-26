@@ -479,6 +479,7 @@ def _register_shutdown_routes(mcp: FastMCP) -> None:
             return JSONResponse({"error": "Missing editor identity"}, status_code=400)
         if not _plugin_registry.request_quit(project, session, signal_once):
             return JSONResponse({"error": "Session no longer current"}, status_code=409)
+        PluginHub.clear_recent_disconnect(project)
         return JSONResponse({"pid": os.getpid()}, status_code=202)
 
     @mcp.custom_route("/_unity/shutdown", methods=["POST"])

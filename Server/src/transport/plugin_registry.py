@@ -78,6 +78,10 @@ class PluginRegistry:
             self._schedule_quit()
         return True
 
+    def may_reload(self, session: PluginSession) -> bool:
+        """A socket closing after a confirmed editor quit is not a potential reload."""
+        return self._editors is None or self._editors.get(session.project_hash) == session.session_id
+
     def cancel_quit(self) -> None:
         self._on_empty = None
         if self._quit_timer is not None:

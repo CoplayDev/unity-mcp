@@ -15,7 +15,7 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture
-def registry(monkeypatch):
+def registry(monkeypatch: pytest.MonkeyPatch) -> PluginRegistry:
     monkeypatch.setattr(config, "http_remote_hosted", False)
     registry = PluginRegistry(managed=True)
     monkeypatch.setattr(PluginHub, "_registry", registry)
@@ -26,7 +26,7 @@ def registry(monkeypatch):
     return registry
 
 
-async def test_reload_and_stale_quit_cannot_stop_another_editor(registry):
+async def test_reload_and_stale_quit_cannot_stop_another_editor(registry: PluginRegistry) -> None:
     stop = Mock()
     await registry.register("a1", "A", "a", "6000")
     await registry.register("b1", "B", "b", "6000")
@@ -48,7 +48,7 @@ async def test_reload_and_stale_quit_cannot_stop_another_editor(registry):
     stop.assert_called_once_with()
 
 
-async def test_quit_before_disconnect_waits_for_all_sockets(registry):
+async def test_quit_before_disconnect_waits_for_all_sockets(registry: PluginRegistry) -> None:
     stopped = asyncio.Event()
     await registry.register("a1", "A", "a", "6000")
     await registry.register("b1", "B", "b", "6000")
@@ -72,7 +72,7 @@ async def test_quit_before_disconnect_waits_for_all_sockets(registry):
 
 
 @pytest.mark.parametrize("ack_fails", [False, True])
-async def test_registration_reserves_server_before_ack(registry, ack_fails):
+async def test_registration_reserves_server_before_ack(registry: PluginRegistry, ack_fails: bool) -> None:
     stop = Mock()
     await registry.register("a1", "A", "a", "6000")
     await registry.unregister("a1")
@@ -80,7 +80,7 @@ async def test_registration_reserves_server_before_ack(registry, ack_fails):
         assert registry.request_quit("a", "a1", stop)
         deadline = later.call_args.args[1]
 
-    async def ack(_message):
+    async def ack(_message: dict) -> None:
         # The old deadline falls inside send_json, while the registry is still empty.
         assert not await registry.list_sessions()
         deadline()
@@ -114,7 +114,7 @@ async def test_registration_reserves_server_before_ack(registry, ack_fails):
     stop.assert_not_called()
 
 
-async def test_quit_arriving_during_registration_cannot_arm_a_timer(registry):
+async def test_quit_arriving_during_registration_cannot_arm_a_timer(registry: PluginRegistry) -> None:
     stop = Mock()
     await registry.register("a1", "A", "a", "6000")
     await registry.unregister("a1")
@@ -134,7 +134,7 @@ async def test_quit_arriving_during_registration_cannot_arm_a_timer(registry):
     stop.assert_not_called()
 
 
-async def test_unmanaged_server_ignores_editor_quit():
+async def test_unmanaged_server_ignores_editor_quit() -> None:
     registry = PluginRegistry()
     await registry.register("a1", "A", "a", "6000")
     await registry.unregister("a1")
