@@ -42,7 +42,7 @@ Manages Unity Prefab assets and scene-instance overrides. Actions: get_info, get
 | `property_path` | `str \| None` | — | Exact serialized property path to list/apply/revert (e.g. m_AnchorMin.x). Ambiguous paths require component_type or override_index. |
 | `property_prefix` | `str \| None` | — | Serialized property prefix filter for list_overrides only (e.g. m_Anchor). |
 | `override_type` | `Literal['property', 'added_component', 'removed_component', 'added_gameobject', 'removed_gameobject'] \| None` | — | Override kind for writes; defaults to property. Omit for listing all kinds. |
-| `override_index` | `int \| None` | — | Index within an override kind returned by list_overrides; selects one entry. |
+| `override_index` | `int \| None` | — | Index within an override kind returned by list_overrides; selects one entry. A write can change the indices: list again before the next write, and before retrying a write that returned no result. |
 | `include_default_overrides` | `bool \| None` | — | Include Unity's default overrides, such as instance-root placement; defaults to false. |
 
 ## Returns

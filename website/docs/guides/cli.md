@@ -308,6 +308,8 @@ Applying changes the source prefab asset and can affect other instances.
 `--include-defaults` includes instance-root placement; writes also require an exact
 `--property-path`. Removed GameObject overrides require a Unity version with that API.
 The three override commands exit with status 1 if Unity refuses them or stops partway.
+If a write times out or loses the connection, Unity may still have run it: list the
+overrides again before retrying.
 
 ### Asset Operations
 

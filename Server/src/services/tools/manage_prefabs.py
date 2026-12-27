@@ -96,7 +96,7 @@ async def manage_prefabs(
     property_path: Annotated[str, "Exact serialized property path to list/apply/revert (e.g. m_AnchorMin.x). Ambiguous paths require component_type or override_index."] | None = None,
     property_prefix: Annotated[str, "Serialized property prefix filter for list_overrides only (e.g. m_Anchor)."] | None = None,
     override_type: Annotated[Literal["property", "added_component", "removed_component", "added_gameobject", "removed_gameobject"], "Override kind for writes; defaults to property. Omit for listing all kinds."] | None = None,
-    override_index: Annotated[int, "Index within an override kind returned by list_overrides; selects one entry."] | None = None,
+    override_index: Annotated[int, "Index within an override kind returned by list_overrides; selects one entry. A write can change the indices: list again before the next write, and before retrying a write that returned no result."] | None = None,
     include_default_overrides: Annotated[bool, "Include Unity's default overrides, such as instance-root placement; defaults to false."] | None = None,
 ) -> dict[str, Any]:
     # Back-compat: map 'name' → 'target' for create_from_gameobject (Unity accepts both)
