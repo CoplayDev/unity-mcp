@@ -307,7 +307,7 @@ Applying changes the source prefab asset and can affect other instances.
 `--prefab-path` can select an ancestor prefab as the apply destination.
 `--include-defaults` includes instance-root placement; writes also require an exact
 `--property-path`. Removed GameObject overrides require a Unity version with that API.
-Both write commands exit with status 1 unless Unity completed the write.
+The three override commands exit with status 1 if Unity refuses them or stops partway.
 
 ### Asset Operations
 

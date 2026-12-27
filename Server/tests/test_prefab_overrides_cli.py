@@ -118,9 +118,11 @@ def test_json_listing_is_the_reply_as_it_came(monkeypatch):
     assert json.loads(result.output) == _wrapped(LISTED)
 
 
-def test_refused_listing_shows_the_reason(monkeypatch):
+def test_refused_listing_shows_the_reason_and_exits_with_an_error(monkeypatch):
     refused = _wrapped({"success": False, "error": "Target is not a prefab instance."})
-    assert "Error: Target is not a prefab instance." in _run(monkeypatch, refused, "overrides", "Player").output
+    result = _run(monkeypatch, refused, "overrides", "Player")
+    assert result.exit_code == 1, result.output
+    assert "Error: Target is not a prefab instance." in result.output
 
 
 @pytest.mark.parametrize("command", ["apply-overrides", "revert-overrides"])
