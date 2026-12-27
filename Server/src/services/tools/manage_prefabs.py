@@ -41,7 +41,7 @@ REQUIRED_PARAMS = {
         "Use component_properties with modify_contents to set serialized fields on existing components "
         "(e.g. component_properties={\"Rigidbody\": {\"mass\": 5.0}, \"MyScript\": {\"health\": 100}}). "
         "Supports object references via {\"guid\": \"...\"}, {\"path\": \"Assets/...\"}, or {\"instanceID\": 123}. "
-        "Use manage_asset action=search filterType=Prefab to list prefabs."
+        "Use manage_asset(action='search', path='Assets', filter_type='Prefab') to list prefabs."
         " Use list_overrides with a scene instance target to inspect property values and added/removed components/GameObjects. "
         "Filter with child_path, component_type or property_prefix. "
         "Use revert_overrides/apply_overrides to change only the selected scene object (and its components), "
