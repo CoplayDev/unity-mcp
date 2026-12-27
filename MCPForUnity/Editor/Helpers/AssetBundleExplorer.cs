@@ -52,7 +52,7 @@ namespace MCPForUnity.Editor.Helpers
             return false;
         }
 
-        private static string Relative(string root, string path) => path.Substring(root.Length).TrimStart(Path.DirectorySeparatorChar).Replace('\\', '/');
+        private static string Relative(string root, string path) => path.Substring(root.Length).TrimStart(Path.DirectorySeparatorChar).Replace(Path.DirectorySeparatorChar, '/');
 
         private static bool HasBundleHeader(string path)
         {

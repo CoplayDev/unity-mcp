@@ -76,6 +76,22 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void ListAssetBundles_PreservesLiteralBackslashesOnUnix()
+        {
+            if (Path.DirectorySeparatorChar != '/') Assert.Ignore("Requires Unix filenames.");
+            const string name = @"characters\hero";
+            string child = Directory.CreateDirectory(Path.Combine(directory, name)).FullName;
+            File.WriteAllBytes(Path.Combine(child, "contents"), Encoding.ASCII.GetBytes("UnityFS\0fixture"));
+
+            var listing = Call("list_asset_bundles", relativeDirectory);
+            string listed = listing["data"]["entries"][0].Value<string>("path");
+            Assert.That(listed, Is.EqualTo(relativeDirectory + "/" + name));
+            var nested = Call("list_asset_bundles", listed);
+            Assert.That(nested.Value<bool>("success"), Is.True, nested.ToString());
+            Assert.That(nested["data"]["entries"][0].Value<string>("path"), Is.EqualTo(listed + "/contents"));
+        }
+
+        [Test]
         public void ListAssetBundles_ReadsHeadersWithoutLoadingOrImportingFiles()
         {
             File.WriteAllBytes(Path.Combine(directory, "characters"), Encoding.ASCII.GetBytes("UnityFS\0fixture"));
