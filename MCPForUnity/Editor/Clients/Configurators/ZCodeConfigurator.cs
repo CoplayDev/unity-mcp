@@ -47,21 +47,12 @@ namespace MCPForUnity.Editor.Clients.Configurators
             }
         }
 
-        // Configure() rewrites an unreadable native file or a non-object container as a fresh
-        // object, so only a parseable `mcp.servers` object with entries counts as defining servers.
-        private static bool NativeDefinesServers(string nativeConfigPath)
-        {
-            try
-            {
-                return File.Exists(nativeConfigPath)
-                    && (JObject.Parse(File.ReadAllText(nativeConfigPath))["mcp"] as JObject)?["servers"] is JObject servers
-                    && servers.HasValues;
-            }
-            catch
-            {
-                return false;
-            }
-        }
+        // Configure() replaces a non-object container, so only an `mcp.servers` object with entries
+        // counts. On a malformed file it fails without writing; the exception here skips the warning.
+        private static bool NativeDefinesServers(string nativeConfigPath) =>
+            File.Exists(nativeConfigPath)
+            && (McpConfigurationHelper.ParseJsonConfig(File.ReadAllText(nativeConfigPath))["mcp"] as JObject)?["servers"]
+                is JObject { HasValues: true };
 
         public override void Configure()
         {

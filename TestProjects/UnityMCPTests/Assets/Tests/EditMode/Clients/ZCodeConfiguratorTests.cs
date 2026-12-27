@@ -140,6 +140,30 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.IsTrue((bool)root["mcp"]["setting"]);
         }
 
+        [Test]
+        public void PackageUpdate_RefreshesOnlyTheNestedStdioLaunch()
+        {
+            EditorConfigurationCache.Instance.SetUseHttpTransport(false);
+            var configurator = new TempZCodeConfigurator(Path.Combine(_tempDir, "config.json"));
+            File.WriteAllText(configurator.GetConfigPath(), "{\"theme\":\"dark\",\"mcp\":{\"setting\":true,\"servers\":{\"other\":{\"command\":\"other-server\"},"
+                + "\"unityMCP\":{\"type\":\"stdio\",\"command\":\"uvx\",\"args\":[\"--from\",\"mcpforunityserver==0.0.1\",\"mcp-for-unity\",\"--transport\",\"stdio\"],\"enabled\":false}}}}");
+            Assert.AreEqual(McpStatus.VersionMismatch, configurator.CheckStatus(attemptAutoRewrite: false));
+
+            Assert.IsTrue(configurator.RefreshStdioIfNeeded());
+
+            Assert.AreEqual(McpStatus.Configured, configurator.CheckStatus(attemptAutoRewrite: false));
+            var root = JObject.Parse(File.ReadAllText(configurator.GetConfigPath()));
+            var unity = root["mcp"]["servers"]["unityMCP"];
+            Assert.AreEqual(AssetPathUtility.GetMcpServerPackageSource(),
+                McpConfigurationHelper.ExtractUvxUrl(unity["args"].ToObject<string[]>()));
+            Assert.IsFalse((bool)unity["enabled"]);
+            Assert.AreEqual("other-server", (string)root["mcp"]["servers"]["other"]["command"]);
+            Assert.IsTrue((bool)root["mcp"]["setting"]);
+            Assert.AreEqual("dark", (string)root["theme"]);
+            Assert.IsNull(root["mcpServers"]);
+            Assert.IsNull(root["mcp.servers"]);
+        }
+
         [TestCase("Cursor", "mcpServers")]
         [TestCase("Kilo", "mcp")]
         [TestCase("VSCode", "servers")]
@@ -183,8 +207,7 @@ namespace MCPForUnityTests.Editor.Clients
         [TestCase("{\"mcp\":{}}")]
         [TestCase("{\"mcp\":{\"servers\":{}}}")]
         [TestCase("{\"mcp\":{\"servers\":null}}")]
-        // Configure() rewrites the next three as a fresh object, so they hide the .agents servers too.
-        [TestCase("invalid JSON")]
+        // Configure() replaces these containers with a fresh object, so they hide the .agents servers too.
         [TestCase("{\"mcp\":[]}")]
         [TestCase("{\"mcp\":{\"servers\":[]}}")]
         public void ShadowedServers_WhenNativeHasNoServers_ReturnsOnlyOtherServerNames(string nativeJson)
@@ -245,6 +268,28 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(McpStatus.Configured, configurator.Status);
             CollectionAssert.AreEqual(original, File.ReadAllBytes(configurator.AgentsConfigPath));
             Assert.IsEmpty(ZCodeConfigurator.GetShadowedServerNames(configurator.GetConfigPath(), configurator.AgentsConfigPath));
+        }
+
+        [TestCase("invalid JSON")]
+        [TestCase("[]")]
+        public void Configure_MalformedNativeConfigIsLeftUnchangedWithoutAWarning(string nativeJson)
+        {
+            EditorConfigurationCache.Instance.SetUseHttpTransport(true);
+            var configurator = new TempZCodeConfigurator(Path.Combine(_tempDir, "config.json"));
+            File.WriteAllText(configurator.GetConfigPath(), nativeJson);
+            File.WriteAllText(configurator.AgentsConfigPath, "{\"mcpServers\":{\"other\":{}}}");
+            var warnings = new List<string>();
+            void Record(string message, string stackTrace, LogType type)
+            {
+                if (type == LogType.Warning) warnings.Add(message);
+            }
+
+            Application.logMessageReceived += Record;
+            try { Assert.Throws<InvalidOperationException>(() => configurator.Configure()); }
+            finally { Application.logMessageReceived -= Record; }
+
+            Assert.AreEqual(nativeJson, File.ReadAllText(configurator.GetConfigPath()));
+            Assert.IsEmpty(warnings);
         }
 
         private sealed class TempZCodeConfigurator : ZCodeConfigurator
