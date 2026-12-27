@@ -135,3 +135,17 @@ def test_write_commands_exit_with_an_error_unless_the_write_completed(monkeypatc
     result = _run(monkeypatch, response, command, "Player")
     assert result.exit_code == exit_code, result.output
     assert shown in result.output
+
+
+@pytest.mark.parametrize("command", ["apply-overrides", "revert-overrides"])
+def test_partial_write_shows_its_details_in_full(monkeypatch, command):
+    path = "Assets/Characters/Heroes/Seasonal/WinterFestival/Warriors/Armored/PlayerWithShieldAndLance.prefab"
+    partial = {"success": False, "error": "1 of 2 overrides were applied before failure.", "data": {
+        "changed": 1, "total": 2, "failedIndex": 1, "overrideType": "property", "childPath": "Arm", "overrideIndex": 4,
+        "prefabPaths": [path, "Assets/Base.prefab"]}}
+    result = _run(monkeypatch, _wrapped(partial), command, "Player")
+    assert result.exit_code == 1, result.output
+    assert result.output.splitlines() == [
+        "❌ Error: 1 of 2 overrides were applied before failure.",
+        "changed: 1", "total: 2", "failedIndex: 1", "overrideType: property", "childPath: Arm", "overrideIndex: 4",
+        f"prefabPaths: {path}, Assets/Base.prefab"]

@@ -66,6 +66,17 @@ def _format_overrides(result: dict[str, Any], format_type: str) -> str:
     return "\n".join(lines)
 
 
+def _format_override_write(result: dict[str, Any], format_type: str) -> str:
+    """Show what was written, also after a partial write, where the generic text output shows only the error."""
+    reply = _reply(result)
+    data = reply.get("data")
+    if format_type != "text" or not isinstance(data, dict):
+        return format_output(result, format_type)
+    lines = [] if reply.get("success") else [format_output(reply, format_type)]
+    lines.extend(f"{key}: {', '.join(value) if isinstance(value, list) else value}" for key, value in data.items())
+    return "\n".join(lines)
+
+
 def _finish_override_command(result: dict[str, Any], output: str) -> None:
     """Print the output. Exit with 1 unless Unity completed the command, so that a script notices."""
     click.echo(output)
@@ -115,7 +126,7 @@ def revert_overrides(target: str, **options: Any) -> None:
     """
     config = get_config()
     result = run_command("manage_prefabs", _override_params("revert_overrides", target, **options), config)
-    _finish_override_command(result, format_output(result, config.format))
+    _finish_override_command(result, _format_override_write(result, config.format))
 
 
 @prefab.command("apply-overrides")
@@ -137,7 +148,7 @@ def apply_overrides(target: str, **options: Any) -> None:
     """
     config = get_config()
     result = run_command("manage_prefabs", _override_params("apply_overrides", target, **options), config)
-    _finish_override_command(result, format_output(result, config.format))
+    _finish_override_command(result, _format_override_write(result, config.format))
 
 
 @prefab.command("open")
