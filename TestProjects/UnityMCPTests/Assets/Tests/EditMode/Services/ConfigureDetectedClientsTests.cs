@@ -2,6 +2,7 @@ using MCPForUnity.Editor.Clients.Configurators;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Windows;
 using NUnit.Framework;
 using UnityEditor;
 
@@ -35,6 +36,23 @@ namespace MCPForUnityTests.Editor.Services
             public override void Unregister() => Unregistered = true;
         }
 
+        private string _previousSource;
+
+        [SetUp]
+        public void SetUp()
+        {
+            // Prevent build cleanup in a developer's local server checkout.
+            var key = EditorPrefKeys.GitUrlOverride;
+            _previousSource = EditorPrefs.HasKey(key) ? EditorPrefs.GetString(key) : null;
+            EditorPrefs.DeleteKey(key);
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            if (_previousSource != null) EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, _previousSource);
+        }
+
         [TestCase(true)]
         [TestCase(false)]
         public void BatchConfiguration_PreservesConfiguredClaudeAndRepairsMismatches(bool legacyMigration)
@@ -43,27 +61,29 @@ namespace MCPForUnityTests.Editor.Services
             var mismatch = new TestClaude { ReportedStatus = McpStatus.VersionMismatch };
             var missing = new TestClaude { Installed = false };
 
-            // Prevent build cleanup in a developer's local server checkout.
-            var key = EditorPrefKeys.GitUrlOverride;
-            var source = EditorPrefs.HasKey(key) ? EditorPrefs.GetString(key) : null;
-            try
-            {
-                EditorPrefs.DeleteKey(key);
-                var summary = ClientConfigurationService.ConfigureDetectedClients(
-                    new[] { configured, mismatch, missing }, legacyMigration);
+            var summary = ClientConfigurationService.ConfigureDetectedClients(
+                new[] { configured, mismatch, missing }, legacyMigration);
 
-                Assert.IsFalse(configured.Unregistered);
-                Assert.AreEqual(0, configured.ConfigureCalls);
-                Assert.AreEqual(1, mismatch.ConfigureCalls);
-                Assert.AreEqual(0, missing.ConfigureCalls);
-                Assert.AreEqual(1, summary.SuccessCount);
-                Assert.AreEqual(2, summary.SkippedCount);
-                Assert.AreEqual(0, summary.FailureCount);
-            }
-            finally
-            {
-                if (source != null) EditorPrefs.SetString(key, source);
-            }
+            Assert.IsFalse(configured.Unregistered);
+            Assert.AreEqual(0, configured.ConfigureCalls);
+            Assert.AreEqual(1, mismatch.ConfigureCalls);
+            Assert.AreEqual(0, missing.ConfigureCalls);
+            Assert.AreEqual(1, summary.SuccessCount);
+            Assert.AreEqual(2, summary.SkippedCount);
+            Assert.AreEqual(0, summary.FailureCount);
+        }
+
+        [TestCase(McpStatus.Configured, 0)]
+        [TestCase(McpStatus.Error, 1)]
+        public void SetupWizard_RechecksCachedClaudeBeforeConfiguring(McpStatus current, int expectedCalls)
+        {
+            var claude = new TestClaude { ReportedStatus = current };
+            claude.Client.SetStatus(McpStatus.Configured);
+
+            MCPSetupWindow.ConfigureSelectedClient(claude);
+
+            Assert.IsFalse(claude.Unregistered);
+            Assert.AreEqual(expectedCalls, claude.ConfigureCalls);
         }
 
         [Test]
