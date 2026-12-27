@@ -43,12 +43,19 @@ namespace MCPForUnity.Editor.Security
                 {
                     string outp = p.StandardOutput.ReadToEnd();
                     p.WaitForExit(5000);
+                    if (providerId == "rodin" && p.ExitCode != 0 &&
+                        (p.ExitCode != 1 || !string.IsNullOrWhiteSpace(p.StandardError.ReadToEnd())))
+                        throw new InvalidOperationException();
                     if (p.ExitCode != 0) return false;
                     apiKey = (outp ?? string.Empty).TrimEnd('\n', '\r');
                     return !string.IsNullOrEmpty(apiKey);
                 }
             }
-            catch { return false; }
+            catch
+            {
+                if (providerId == "rodin") throw new InvalidOperationException("Cannot read Rodin credentials from Secret Service.");
+                return false;
+            }
         }
 
         public void Set(string providerId, string apiKey)
