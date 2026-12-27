@@ -233,7 +233,15 @@ namespace MCPForUnity.Editor.Services.AssetGen
                         string id = (string)model["endpoint_id"];
                         if (!wanted.Contains(id, StringComparer.Ordinal)) throw new InvalidOperationException("Unexpected model in schema response. Previous catalog retained.");
                         if ((string)model["metadata"]?["status"] == "active" && (!(model["openapi"] is JObject api) || api["error"] != null))
-                            throw new InvalidOperationException("Model schema expansion failed. Previous catalog retained.");
+                        {
+                            if (batch.Length == 1)
+                                throw new InvalidOperationException("Model schema expansion failed. Previous catalog retained.");
+
+                            // Retry the failed expansion on its own before giving up on the catalog.
+                            foreach (var item in await Details(new[] { id }, http, ct, apiKey, foreground))
+                                result[item.Key] = item.Value;
+                            continue;
+                        }
                         result[id] = model;
                     }
                     if ((bool?)json["has_more"] != true && string.IsNullOrEmpty((string)json["next_cursor"])) break;
