@@ -227,6 +227,21 @@ namespace MCPForUnityTests.Editor.Windows
         public void ClientFromAnotherPackage_IsCheckedOnTheMainThread()
             => AssertCheckedOnTheMainThread(new PackageClient(), "package.json");
 
+        [UnityTest]
+        public IEnumerator CliClientFromAnotherPackage_DescribesItselfOnTheMainThread_WithoutALookupThere()
+        {
+            UseStdio();
+            var paths = new SlowPathResolver(delay: 0);
+            MCPServiceLocator.Register<IPathResolverService>(paths);
+            ShowClient(new PackageCliClient(), out var root);
+            yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<Button>("copy-json-button").enabledSelf);
+            Assert.AreEqual("Not Configured", root.Q<Label>("client-status").text);
+            Assert.AreEqual("package-cli.json", root.Q<TextField>("config-path").value);
+            StringAssert.Contains("\"fixture-uvx\"", root.Q<TextField>("config-json").value);
+            StringAssert.Contains("Use the package CLI.", root.Q<Label>("installation-steps").text);
+            Assert.AreEqual(0, paths.synchronousPathCalls);
+        }
+
         private void AssertCheckedOnTheMainThread(IMcpClientConfigurator client, string path)
         {
             ShowClient(client, out var root);
@@ -326,7 +341,7 @@ namespace MCPForUnityTests.Editor.Windows
             var second = WithConfig(new FixtureJsonClient("Second"), "{}");
             MCPServiceLocator.Register<IClientConfigurationService>(new FixtureClientService(first, second));
             var root = CreateRoot("ClientConfig", "McpClientConfigSection");
-            _ = new McpClientConfigSection(root);
+            var section = new McpClientConfigSection(root);
             var path = root.Q<TextField>("config-path");
             Button open = root.Q<Button>("open-file-button"), copy = root.Q<Button>("copy-path-button");
             yield return EditorAsyncRefreshTests.WaitFor(() => path.value == first.GetConfigPath());
@@ -336,6 +351,13 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.IsFalse(open.enabledSelf || copy.enabledSelf);
             yield return EditorAsyncRefreshTests.WaitFor(() => path.value == second.GetConfigPath());
             Assert.IsTrue(open.enabledSelf && copy.enabledSelf);
+            var configuring = (HashSet<IMcpClientConfigurator>)typeof(McpClientConfigSection)
+                .GetField("statusRefreshInFlight", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(section);
+            configuring.Add(first);
+            root.Q<DropdownField>("client-dropdown").value = "First";
+            Assert.IsEmpty(path.value, "The other client's file was shown while this one is being configured.");
+            Assert.IsFalse(open.enabledSelf || copy.enabledSelf);
+            Assert.AreEqual("Checking...", root.Q<Label>("client-status").text);
         }
 
         [UnityTest]
@@ -373,6 +395,21 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [UnityTest]
+        public IEnumerator EndingTheSessionDuringACommandCheck_StillShowsTheCommand()
+        {
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver());
+            MCPServiceLocator.Register<IBridgeControlService>(new FixtureBridge { Running = true });
+            var root = CreateRoot("Connection", "McpConnectionSection");
+            var section = UninitializedSection<McpConnectionSection>(root);
+            InitializeLocalTransport(root);
+            section.LocalServerProbe = _ => false;
+            section.UpdateHttpServerCommandDisplay();
+            typeof(McpConnectionSection).GetMethod("OnConnectionToggleClicked", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(section, null);
+            yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<TextField>("http-server-command").value.Contains("8080"));
+        }
+
+        [UnityTest]
         public IEnumerator StoppingTheServer_DiscardsTheEarlierProbe()
         {
             var server = new ReplacedServer();
@@ -400,7 +437,8 @@ namespace MCPForUnityTests.Editor.Windows
             var section = UninitializedSection<McpConnectionSection>(root);
             InitializeLocalTransport(root);
             section.LocalServerProbe = _ => false;
-            section.UpdateConnectionStatus();
+            for (int i = 0; i < 5; i++) section.UpdateConnectionStatus();
+            Assert.AreEqual(1, server.Probes, "The replaced service was asked again before its first answer was shown.");
             yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<Button>("start-http-server-button").text == "Stop Server");
             Assert.AreEqual(Thread.CurrentThread.ManagedThreadId, server.ProbeThread);
             int probes = server.Probes;
@@ -673,6 +711,22 @@ namespace MCPForUnityTests.Editor.Windows
             }
             public override string GetManualSnippet() => "package.json snippet";
             public override IList<string> GetInstallationSteps() => new[] { "Use the package config." };
+        }
+
+        private sealed class PackageCliClient : ClaudeCliMcpConfigurator
+        {
+            private readonly int mainThread = Thread.CurrentThread.ManagedThreadId;
+            private T OnMainThread<T>(T value)
+            {
+                Assert.AreEqual(mainThread, Thread.CurrentThread.ManagedThreadId);
+                return value;
+            }
+            public PackageCliClient() : base(new McpClient { name = "Package CLI" }) { }
+            public override string GetConfigPath() => OnMainThread("package-cli.json");
+            public override McpStatus CheckStatus(bool attemptAutoRewrite = true) =>
+                throw new InvalidOperationException("The window reads the registration itself.");
+            public override string GetManualSnippet() => OnMainThread(base.GetManualSnippet());
+            public override IList<string> GetInstallationSteps() => OnMainThread(new[] { "Use the package CLI." });
         }
 
         // Another package can also register a client without the shared base class.

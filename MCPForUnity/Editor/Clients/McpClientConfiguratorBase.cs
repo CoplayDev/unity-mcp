@@ -22,10 +22,12 @@ namespace MCPForUnity.Editor.Clients
         internal WindowRefreshContext RefreshContext { get; private set; }
 
         /// <summary>
-        /// Another package's configurator may use main-thread APIs in the methods it overrides, so the window
-        /// checks it on the main thread.
+        /// False for another package's configurator. The methods it overrides may use main-thread APIs, so the
+        /// window calls them on the main thread.
         /// </summary>
-        internal virtual bool RefreshesOnWorker => GetType().Assembly == typeof(McpClientConfiguratorBase).Assembly;
+        private bool IsBuiltIn => GetType().Assembly == typeof(McpClientConfiguratorBase).Assembly;
+        internal virtual bool RefreshesOnWorker => IsBuiltIn;
+        internal virtual void CheckStatusForWindow() => CheckStatus(attemptAutoRewrite: false);
 
         internal Func<ClientRefreshResult> CaptureRefresh(WindowRefreshContext context)
         {
@@ -37,17 +39,23 @@ namespace MCPForUnity.Editor.Clients
             return () =>
             {
                 context.Resolve();
-                copy.CheckStatus(attemptAutoRewrite: false);
-                string snippet;
-                try { snippet = copy.GetManualSnippet(); }
-                catch { snippet = "# Configuration not available - check paths in Advanced Settings"; }
-                return new ClientRefreshResult
+                copy.CheckStatusForWindow();
+                var result = new ClientRefreshResult
                 {
                     Status = copy.client.status, Message = copy.client.configStatus,
-                    Transport = copy.client.configuredTransport, ConfigPath = copy.GetConfigPath(),
-                    Snippet = snippet, Steps = copy.GetInstallationSteps(), Context = context
+                    Transport = copy.client.configuredTransport, Context = context
                 };
+                if (IsBuiltIn) copy.DescribeTo(result);
+                return result;
             };
+        }
+
+        private void DescribeTo(ClientRefreshResult result)
+        {
+            try { result.Snippet = GetManualSnippet(); }
+            catch { result.Snippet = "# Configuration not available - check paths in Advanced Settings"; }
+            result.ConfigPath = GetConfigPath();
+            result.Steps = GetInstallationSteps();
         }
 
         /// <summary>
@@ -59,13 +67,18 @@ namespace MCPForUnity.Editor.Clients
             client.status = result.Status;
             client.configStatus = result.Message;
             client.configuredTransport = result.Transport;
-            // Claude Code is re-registered through its CLI, which only an explicit action may start.
-            if (!fresh || this is ClaudeCliMcpConfigurator
-                || result.Status is not (McpStatus.VersionMismatch or McpStatus.IncorrectPath))
-                return;
+            if (!fresh) return;
 
             RefreshContext = result.Context;
-            try { CheckStatus(attemptAutoRewrite: true); }
+            try
+            {
+                if (!IsBuiltIn) DescribeTo(result);
+                // Claude Code is re-registered through its CLI, which only an explicit action may start.
+                if (this is ClaudeCliMcpConfigurator
+                    || result.Status is not (McpStatus.VersionMismatch or McpStatus.IncorrectPath))
+                    return;
+                CheckStatus(attemptAutoRewrite: true);
+            }
             finally { RefreshContext = null; }
             // The section caches this result, so it must describe the file as it is now.
             result.Status = client.status;
@@ -722,8 +735,11 @@ namespace MCPForUnity.Editor.Clients
     {
         public ClaudeCliMcpConfigurator(McpClient client) : base(client) { }
 
-        // CLI checks have always run on a worker, for every subclass.
+        // This check calls nothing that a subclass can override, so it runs on a worker for every subclass.
         internal override bool RefreshesOnWorker => true;
+        internal override void CheckStatusForWindow() => CheckStatusWithProjectDir(RefreshContext.ProjectDir,
+            RefreshContext.UseHttp, RefreshContext.Paths.ClaudePath, RefreshContext.Platform, RefreshContext.Remote,
+            RefreshContext.PackageSource, false, RefreshContext.HasProjectDirOverride);
 
         public override bool SupportsAutoConfigure => true;
         public override string GetConfigureActionLabel() => client.status == McpStatus.Configured ? "Unregister" : "Configure";
@@ -764,12 +780,6 @@ namespace MCPForUnity.Editor.Clients
         /// </summary>
         public override McpStatus CheckStatus(bool attemptAutoRewrite = true)
         {
-            if (RefreshContext != null)
-            {
-                return CheckStatusWithProjectDir(RefreshContext.ProjectDir, RefreshContext.UseHttp,
-                    RefreshContext.Paths.ClaudePath, RefreshContext.Platform, RefreshContext.Remote,
-                    RefreshContext.PackageSource, false, RefreshContext.HasProjectDirOverride);
-            }
             // Capture main-thread-only values before delegating to thread-safe method
             string projectDir = GetClientProjectDir();
             bool useHttpTransport = UseHttpTransport;

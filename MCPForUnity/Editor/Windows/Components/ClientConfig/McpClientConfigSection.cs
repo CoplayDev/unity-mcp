@@ -557,7 +557,13 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         private void RefreshClientStatus(IMcpClientConfigurator client, bool forceImmediate = false)
         {
             // An explicitly requested configuration operation owns the client until it completes.
-            if (statusRefreshInFlight.Contains(client)) return;
+            if (statusRefreshInFlight.Contains(client))
+            {
+                if (ReferenceEquals(displayedClient, client)) return;
+                ClearClientDetails(string.Empty);
+                ApplyStatusToUi(client, showChecking: true);
+                return;
+            }
             if (client is not McpClientConfiguratorBase { RefreshesOnWorker: true } baseClient)
             {
                 MCPServiceLocator.Client.CheckClientStatus(client);

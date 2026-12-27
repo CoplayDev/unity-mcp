@@ -28,21 +28,26 @@ namespace MCPForUnity.Editor.Helpers
             {
                 attached = false;
                 Invalidate();
-                pendingWork = null;
                 EditorApplication.update -= Poll;
             });
             root.RegisterCallback<AttachToPanelEvent>(_ => attached = true);
         }
 
+        /// <summary>Discards the last result, the running check and the queued one.</summary>
         internal void Invalidate()
         {
             generation++;
             cachedKey = null;
+            pendingWork = null;
         }
 
-        /// <summary>True while a request for this key is answered from the last result.</summary>
-        internal bool HasResult(string key) =>
+        /// <summary>True while a request for this key starts no new work.</summary>
+        internal bool Covers(string key) => HasResult(key) || IsRunning(key);
+
+        private bool HasResult(string key) =>
             cachedKey == key && EditorApplication.timeSinceStartup - completedAt < ttlSeconds;
+
+        private bool IsRunning(string key) => task != null && runningKey == key && runningGeneration == generation;
 
         internal void Request(string key, Func<T> work, Action<T, bool> onResult,
             Func<bool> stillCurrent, bool force = false, Action<Exception> onFailure = null, Action onOutdated = null)
@@ -64,7 +69,7 @@ namespace MCPForUnity.Editor.Helpers
             else
             {
                 // A focus event with the same inputs joins the existing request.
-                if (runningKey == key && runningGeneration == generation) pendingWork = null;
+                if (IsRunning(key)) pendingWork = null;
                 EditorApplication.update -= Poll;
                 EditorApplication.update += Poll;
             }
@@ -87,8 +92,7 @@ namespace MCPForUnity.Editor.Helpers
             EditorApplication.update -= Poll;
             var completed = task;
             task = null;
-            bool latest = attached && runningGeneration == generation;
-            bool current = latest && isCurrent();
+            bool current = attached && runningGeneration == generation && isCurrent();
             try
             {
                 T result = completed.GetAwaiter().GetResult();
@@ -113,8 +117,8 @@ namespace MCPForUnity.Editor.Helpers
                     }
                 }
             }
-            // Nothing else may ask again after a setting changed, so the display would keep waiting.
-            if (latest && !current) onOutdated?.Invoke();
+            // Nothing else may ask again after this check was discarded, so the display would keep waiting.
+            if (attached && !current && pendingWork == null) onOutdated?.Invoke();
             if (attached && pendingWork != null) Start();
         }
     }

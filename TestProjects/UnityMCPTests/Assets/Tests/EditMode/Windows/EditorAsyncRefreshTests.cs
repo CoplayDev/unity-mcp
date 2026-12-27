@@ -66,7 +66,8 @@ namespace MCPForUnityTests.Editor.Windows
             refresh.Request("middle", () => { Interlocked.Increment(ref started); return 2; },
                 (value, _) => applied.Add(value), () => true);
             refresh.Request("latest", () => { Interlocked.Increment(ref started); return 3; },
-                (value, _) => applied.Add(value), () => true);
+                (value, _) => applied.Add(value), () => true,
+                onOutdated: () => Assert.Fail("The queued request already asks again."));
             release.Set();
             yield return WaitFor(() => applied.Count > 0);
             CollectionAssert.AreEqual(new[] { 3 }, applied);
@@ -135,6 +136,23 @@ namespace MCPForUnityTests.Editor.Windows
             yield return WaitFor(() => applied != 0);
             Assert.AreEqual(2, applied, "The result for the earlier settings was applied.");
             Assert.AreEqual(1, outdated, "The display must ask again exactly once.");
+        }
+
+        [UnityTest]
+        public IEnumerator Invalidate_DropsTheQueuedCheck_AndTheDisplayAsksAgain()
+        {
+            var refresh = new EditorAsyncRefresh<int>(window.rootVisualElement, 30);
+            int started = 0, queued = 0, applied = 0;
+            Action<int, bool> apply = (value, _) => applied = value;
+            refresh.Request("first", () => { Interlocked.Increment(ref started); release.Wait(5000); return 1; }, apply, () => true);
+            yield return WaitFor(() => Volatile.Read(ref started) == 1);
+            refresh.Request("second", () => { Interlocked.Increment(ref queued); return 2; }, apply, () => true,
+                onOutdated: () => refresh.Request("second", () => 3, apply, () => true));
+            refresh.Invalidate();
+            release.Set();
+            yield return WaitFor(() => applied != 0);
+            Assert.AreEqual(3, applied, "A check that was queued before the change was applied.");
+            Assert.AreEqual(0, queued);
         }
 
         [UnityTest]

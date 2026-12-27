@@ -689,7 +689,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 {
                     // Only the built-in probe is known to be safe on a worker. Ask a replaced service on this
                     // thread, at the same interval.
-                    bool reachable = localServerRefresh.HasResult(key) ? lastLocalServerRunning : server.IsLocalHttpServerReachable();
+                    bool reachable = localServerRefresh.Covers(key) ? lastLocalServerRunning : server.IsLocalHttpServerReachable();
                     probe = _ => reachable;
                 }
                 localServerRefresh.Request(key, () => probe(url), (running, fresh) =>
