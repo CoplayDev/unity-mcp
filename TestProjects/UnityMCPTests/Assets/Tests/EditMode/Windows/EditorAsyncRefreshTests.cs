@@ -20,8 +20,7 @@ namespace MCPForUnityTests.Editor.Windows
         [SetUp]
         public void Setup()
         {
-            window = ScriptableObject.CreateInstance<FocusRefreshTestWindow>();
-            window.Show();
+            window = FocusRefreshTestWindow.Open();
             release = new ManualResetEventSlim(false);
         }
 
@@ -29,7 +28,7 @@ namespace MCPForUnityTests.Editor.Windows
         public void Cleanup()
         {
             release.Set();
-            window.Close();
+            window.DisposeWindow();
         }
 
         [UnityTest]
@@ -77,6 +76,8 @@ namespace MCPForUnityTests.Editor.Windows
         [UnityTest]
         public IEnumerator Detach_DiscardsCompletion_AndReattachCanRefresh()
         {
+            if (window.rootVisualElement.panel == null)
+                Assert.Ignore("Attach and detach events require a live Editor panel.");
             var root = new VisualElement();
             window.rootVisualElement.Add(root);
             var refresh = new EditorAsyncRefresh<int>(root, 30);

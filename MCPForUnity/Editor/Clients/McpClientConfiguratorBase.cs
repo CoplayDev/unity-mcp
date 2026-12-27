@@ -201,11 +201,9 @@ namespace MCPForUnity.Editor.Clients
         /// This should match what Configure() would actually use for the --from argument.
         /// MUST be called from the main thread due to EditorPrefs access.
         /// </summary>
-        protected string GetExpectedPackageSourceForValidation()
-        {
-            // Includes explicit override, stable pin, or prerelease range depending on package version.
-            return RefreshContext?.PackageSource ?? AssetPathUtility.GetMcpServerPackageSource();
-        }
+        protected static string GetExpectedPackageSourceForValidation() => AssetPathUtility.GetMcpServerPackageSource();
+
+        internal string ExpectedPackageSource => RefreshContext?.PackageSource ?? GetExpectedPackageSourceForValidation();
 
         /// <summary>
         /// Checks if a package source string represents a beta/prerelease version.
@@ -362,7 +360,7 @@ namespace MCPForUnity.Editor.Clients
                     // A local source may be a deliberate pin. Offer a switch without taking ownership.
                     if (Uri.TryCreate(source, UriKind.Absolute, out var uri) && uri.IsFile
                         && McpConfigurationHelper.MatchesStdioArgs(args, source)
-                        && !McpConfigurationHelper.PathsEqual(source, GetExpectedPackageSourceForValidation()))
+                        && !McpConfigurationHelper.PathsEqual(source, ExpectedPackageSource))
                         warning = "This client uses a different local server source. Click Configure to switch to the current source.";
                     return false;
                 }
@@ -435,7 +433,7 @@ namespace MCPForUnity.Editor.Clients
         {
             client.configuredTransport = ConfiguredTransport.Stdio;
             string current = McpConfigurationHelper.ExtractUvxUrl(args);
-            string expected = GetExpectedPackageSourceForValidation();
+            string expected = ExpectedPackageSource;
             bool matches = McpConfigurationHelper.PathsEqual(current, expected);
             if (attemptAutoRewrite && (forceRefresh || !matches) && CanRefresh(original))
             {
@@ -660,7 +658,7 @@ namespace MCPForUnity.Editor.Clients
 
                 client.configuredTransport = ConfiguredTransport.Stdio;
                 string configured = McpConfigurationHelper.ExtractUvxUrl(args);
-                string expected = GetExpectedPackageSourceForValidation();
+                string expected = ExpectedPackageSource;
                 // A custom stdio command may have no args or package pin.
                 if (string.IsNullOrEmpty(configured) || McpConfigurationHelper.PathsEqual(configured, expected))
                 {
@@ -788,7 +786,7 @@ namespace MCPForUnity.Editor.Clients
             RuntimePlatform platform = Application.platform;
             bool isRemoteScope = RemoteScope;
             // Get expected package source for the installed package version (matches what Register() would use)
-            string expectedPackageSource = GetExpectedPackageSourceForValidation();
+            string expectedPackageSource = ExpectedPackageSource;
             return CheckStatusWithProjectDir(projectDir, useHttpTransport, claudePath, platform, isRemoteScope, expectedPackageSource, attemptAutoRewrite, HasClientProjectDirOverride);
         }
 

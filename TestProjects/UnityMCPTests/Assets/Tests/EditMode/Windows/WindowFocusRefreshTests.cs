@@ -25,13 +25,29 @@ using MCPForUnity.Editor.Windows.Components.Connection;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.UIElements;
 using UnityEngine;
 using UnityEngine.TestTools;
 using UnityEngine.UIElements;
 
 namespace MCPForUnityTests.Editor.Windows
 {
-    public class FocusRefreshTestWindow : EditorWindow { }
+    public class FocusRefreshTestWindow : EditorWindow
+    {
+        internal static FocusRefreshTestWindow Open()
+        {
+            var window = CreateInstance<FocusRefreshTestWindow>();
+            if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
+                window.Show();
+            return window;
+        }
+
+        internal void DisposeWindow()
+        {
+            if (rootVisualElement.panel == null) DestroyImmediate(this);
+            else Close();
+        }
+    }
 
     public class WindowFocusRefreshTests : TransportPreferenceTestBase
     {
@@ -73,7 +89,6 @@ namespace MCPForUnityTests.Editor.Windows
         [TearDown]
         public void Cleanup()
         {
-            if (window != null) window.Close();
             MCPServiceLocator.Reset();
             foreach (var pair in savedStrings)
             {
@@ -86,6 +101,7 @@ namespace MCPForUnityTests.Editor.Windows
             else EditorPrefs.DeleteKey(EditorPrefKeys.AllowLanHttpBind);
             if (hadLock) EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, savedLock);
             else EditorPrefs.DeleteKey(EditorPrefKeys.LockCursorConfig);
+            if (window != null) window.DisposeWindow();
             if (Directory.Exists(fixtureDir)) Directory.Delete(fixtureDir, true);
         }
 
@@ -94,18 +110,8 @@ namespace MCPForUnityTests.Editor.Windows
         {
             var paths = new SlowPathResolver();
             MCPServiceLocator.Register<IPathResolverService>(paths);
-            window = ScriptableObject.CreateInstance<FocusRefreshTestWindow>();
-            window.Show();
-            var asset = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(
-                "Packages/com.coplaydev.unity-mcp/Editor/Windows/Components/Advanced/McpAdvancedSection.uxml");
-            Assert.IsNotNull(asset);
-            var root = asset.CloneTree();
-            window.rootVisualElement.Add(root);
-            // Build only the controls needed by refresh, without setup/configuration callbacks.
-            var section = (McpAdvancedSection)FormatterServices.GetUninitializedObject(typeof(McpAdvancedSection));
-            const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic;
-            typeof(McpAdvancedSection).GetField("<Root>k__BackingField", Flags).SetValue(section, root);
-            typeof(McpAdvancedSection).GetMethod("CacheUIElements", Flags).Invoke(section, null);
+            var root = CreateRoot("Advanced", "McpAdvancedSection");
+            var section = UninitializedSection<McpAdvancedSection>(root);
             int mainThread = Thread.CurrentThread.ManagedThreadId;
             var watch = Stopwatch.StartNew();
             section.UpdatePathOverrides();
@@ -336,6 +342,8 @@ namespace MCPForUnityTests.Editor.Windows
         [UnityTest]
         public IEnumerator SwitchingClients_HidesTheEarlierPathUntilTheNewOneIsKnown()
         {
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
+                Assert.Ignore("Dropdown changes require a live Editor panel.");
             MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver());
             var first = WithConfig(new FixtureJsonClient("First"), "{}");
             var second = WithConfig(new FixtureJsonClient("Second"), "{}");
@@ -688,11 +696,7 @@ namespace MCPForUnityTests.Editor.Windows
 
         private VisualElement CreateRoot(string directory, string name)
         {
-            if (window == null)
-            {
-                window = ScriptableObject.CreateInstance<FocusRefreshTestWindow>();
-                window.Show();
-            }
+            if (window == null) window = FocusRefreshTestWindow.Open();
             var asset = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(
                 $"Packages/com.coplaydev.unity-mcp/Editor/Windows/Components/{directory}/{name}.uxml");
             Assert.IsNotNull(asset);
