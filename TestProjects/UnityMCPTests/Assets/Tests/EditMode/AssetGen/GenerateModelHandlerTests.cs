@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using MCPForUnity.Editor.Constants;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Security;
 using MCPForUnity.Editor.Services.AssetGen;
 using MCPForUnity.Editor.Services.AssetGen.Http;
@@ -7,6 +9,7 @@ using MCPForUnity.Editor.Tools.AssetGen;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEngine;
 
 namespace MCPForUnityTests.Editor.AssetGen
@@ -143,6 +146,74 @@ namespace MCPForUnityTests.Editor.AssetGen
             JObject resp = Call(new JObject { ["action"] = "generate", ["provider"] = "tripo", ["mode"] = "text" });
             Assert.AreEqual(false, (bool)resp["success"]);
             StringAssert.Contains("prompt", ((string)resp["error"]).ToLowerInvariant());
+        }
+
+        [TestCase(null)]
+        [TestCase("tripo")]
+        public void Rodin_TrialConfirmationCannotStartAnotherProvider(string provider)
+        {
+            _store.Set("tripo", "handlerkey123");
+            var request = new JObject { ["action"] = "generate", ["authMode"] = "public_trial", ["prompt"] = "a tree" };
+            if (provider != null) request["provider"] = provider;
+            var response = Call(request);
+            Assert.IsNull(response["data"]?["job_id"], response.ToString());
+            StringAssert.Contains("auth_mode", (string)response["error"]);
+        }
+
+        [Test]
+        public void Rodin_PreflightAndUnsupportedSize_AreLocalOnly()
+        {
+            var providers = Call(new JObject { ["action"] = "list_providers" });
+            const string mode = "data.providers[?(@.id=='rodin')].auth_mode";
+            Assert.AreEqual("public_trial", (string)providers.SelectToken(mode));
+            _store.Set("rodin", "private-value");
+            providers = Call(new JObject { ["action"] = "list_providers" });
+            Assert.AreEqual("personal", (string)providers.SelectToken(mode));
+            StringAssert.DoesNotContain("private-value", providers.ToString());
+            File.WriteAllText(Path.Combine(_dir, "key_rodin.bin"), "corrupt");
+            providers = Call(new JObject { ["action"] = "list_providers" });
+            Assert.AreEqual("unavailable", (string)providers.SelectToken(mode));
+            var error = Call(new JObject { ["action"] = "generate", ["provider"] = "rodin",
+                ["prompt"] = "stool", ["targetSize"] = 1.1 });
+            StringAssert.Contains("target_size", (string)error["error"]);
+            Assert.IsEmpty(((FakeHttpTransport)AssetGenJobManager.TransportOverrideForTests).RecordedRequests);
+        }
+
+        [TestCase(false, "Enable Rodin")]
+        [TestCase(true, "glTFast")]
+        public void Rodin_RequiresOptInAndImporterBeforeSubmission(bool enabled, string message)
+        {
+            // The test project has no optional glTFast dependency.
+            string key = EditorPrefKeys.AssetGenProviderEnabledPrefix + "rodin";
+            bool existed = EditorPrefs.HasKey(key);
+            bool previous = AssetGenPrefs.IsProviderEnabled("rodin");
+            try
+            {
+                AssetGenPrefs.SetProviderEnabled("rodin", enabled);
+                // No personal key required to reach the opt-in and importer checks.
+                JObject resp = Call(new JObject { ["action"] = "generate", ["provider"] = "rodin", ["prompt"] = "stool" });
+                Assert.IsFalse((bool)resp["success"]);
+                StringAssert.Contains(message, (string)resp["error"]);
+            }
+            finally
+            {
+                if (existed) AssetGenPrefs.SetProviderEnabled("rodin", previous);
+                else EditorPrefs.DeleteKey(key);
+            }
+        }
+
+        [Test]
+        public void Rodin_AdvertisesTextOnly_AndRejectsImageBeforeStarting()
+        {
+            _store.Set("rodin", "fake-key");
+            JObject models = Call(new JObject { ["action"] = "list_models", ["provider"] = "rodin" });
+            var model = models["data"]["models"][0];
+            Assert.AreEqual("Gen-2.5-Low", (string)model["id"]);
+            CollectionAssert.AreEqual(new[] { "text" }, model["capabilities"].ToObject<string[]>());
+            JObject resp = Call(new JObject { ["action"] = "generate", ["provider"] = "rodin",
+                ["mode"] = "image", ["imagePath"] = "Assets/ref.png" });
+            Assert.IsFalse((bool)resp["success"]);
+            StringAssert.Contains("Rodin", (string)resp["error"]);
         }
 
         [Test]

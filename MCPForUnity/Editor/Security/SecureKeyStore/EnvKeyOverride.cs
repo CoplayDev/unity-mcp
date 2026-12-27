@@ -18,7 +18,7 @@ namespace MCPForUnity.Editor.Security
             apiKey = null;
             if (string.IsNullOrEmpty(providerId)) return false;
             string v = Environment.GetEnvironmentVariable(EnvVarName(providerId));
-            if (string.IsNullOrEmpty(v)) return false;
+            if (string.IsNullOrEmpty(v) || (providerId == "rodin" && string.IsNullOrWhiteSpace(v))) return false;
             apiKey = v;
             return true;
         }

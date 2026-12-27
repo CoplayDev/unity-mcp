@@ -480,7 +480,8 @@ namespace MCPForUnity.Editor.Helpers
             try
             {
                 string uvxPath = MCPServiceLocator.Paths.GetUvxPath();
-                if (string.IsNullOrEmpty(uvxPath))
+                // A cache check must not run a different executable when an explicit override failed.
+                if (string.IsNullOrEmpty(uvxPath) || MCPServiceLocator.Paths.HasUvxPathFallback)
                     return false;
 
                 string fromArgs = GetBetaServerFromArgs(quoteFromPath: false);

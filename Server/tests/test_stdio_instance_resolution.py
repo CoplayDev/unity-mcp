@@ -98,3 +98,35 @@ def test_resolve_no_instances_raises_distinct_error():
 
     with pytest.raises(ConnectionError, match="No Unity Editor instances found"):
         pool._resolve_instance_id(None, [])
+
+
+@pytest.mark.asyncio
+async def test_stdio_default_is_not_overridden_by_a_surviving_editor(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastmcp import Client, Context, FastMCP
+    from core.config import config
+    from transport.legacy import unity_connection
+    from transport.unity_instance_middleware import UnityInstanceMiddleware
+
+    first = _instance("First", 6400, None)
+    other = _instance("Other", 6401, None)
+    visible = [first]
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", first.id)
+    pool = UnityConnectionPool()
+    monkeypatch.setattr(unity_connection, "get_unity_connection_pool", lambda: pool)
+    monkeypatch.setattr(pool, "discover_all_instances", lambda **kwargs: visible)
+    server = FastMCP("stdio-routing")
+    server.add_middleware(UnityInstanceMiddleware())
+
+    @server.tool
+    async def target(ctx: Context) -> str:
+        return pool._resolve_instance_id(await ctx.get_state("unity_instance"), visible).id
+
+    async with Client(server) as client:
+        assert (await client.call_tool("target", {})).data == first.id
+        visible.append(other)
+        assert (await client.call_tool("target", {})).data == first.id
+        visible.remove(first)
+        result = await client.call_tool("target", {}, raise_on_error=False)
+        assert result.is_error and first.id in result.content[0].text
+        assert (await client.call_tool("target", {"unity_instance": other.id})).data == other.id

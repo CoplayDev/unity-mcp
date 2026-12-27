@@ -1,12 +1,9 @@
 using System;
-using System.IO;
 using System.Linq;
 using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
-using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
-using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -70,31 +67,14 @@ namespace MCPForUnity.Editor.Migrations
                         continue;
                     }
 
-                    // Handle JSON file-based configurators
-                    if (!ConfigUsesStdIo(configurator.Client))
-                        continue;
-
-                    // Skip clients that don't support the current transport setting —
-                    // Configure() would throw (e.g., Claude Desktop when HTTP is enabled).
-                    bool useHttp = EditorConfigurationCache.Instance.UseHttpTransport;
-                    if (useHttp && !configurator.Client.SupportsHttpTransport)
-                        continue;
-
-                    MCPServiceLocator.Client.ConfigureClient(configurator);
-                    touchedAny = true;
+                    if (configurator is JsonFileMcpConfigurator json && json.RefreshStdioIfNeeded())
+                        touchedAny = true;
                 }
                 catch (Exception ex)
                 {
                     hadFailures = true;
                     McpLog.Warn($"Failed to refresh stdio config for {configurator.DisplayName}: {ex.Message}");
                 }
-            }
-
-            if (!touchedAny)
-            {
-                // Nothing needed refreshing; still record version so we don't rerun every launch
-                try { EditorPrefs.SetString(LastUpgradeKey, currentVersion); } catch { }
-                return;
             }
 
             if (hadFailures)
@@ -109,46 +89,7 @@ namespace MCPForUnity.Editor.Migrations
             }
             catch { }
 
-            McpLog.Info($"Updated stdio MCP configs to package version {currentVersion}.");
+            if (touchedAny) McpLog.Info($"Updated stdio MCP configs to package version {currentVersion}.");
         }
-
-        private static bool ConfigUsesStdIo(McpClient client)
-        {
-            return JsonConfigUsesStdIo(client);
-        }
-
-        private static bool JsonConfigUsesStdIo(McpClient client)
-        {
-            string configPath = McpConfigurationHelper.GetClientConfigPath(client);
-            if (string.IsNullOrEmpty(configPath) || !File.Exists(configPath))
-            {
-                return false;
-            }
-
-            try
-            {
-                var root = JObject.Parse(File.ReadAllText(configPath));
-
-                JToken unityNode = null;
-                if (client.IsVsCodeLayout)
-                {
-                    unityNode = root.SelectToken("servers.unityMCP")
-                               ?? root.SelectToken("mcp.servers.unityMCP");
-                }
-                else
-                {
-                    unityNode = root.SelectToken("mcpServers.unityMCP");
-                }
-
-                if (unityNode == null) return false;
-
-                return unityNode["command"] != null;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
     }
 }

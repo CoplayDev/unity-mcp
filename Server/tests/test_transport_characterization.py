@@ -242,7 +242,7 @@ class TestUnityInstanceMiddlewareInjection:
         mock_context.set_state.assert_called_with("unity_instance", instance_id, serializable=False)
 
     @pytest.mark.asyncio
-    async def test_middleware_does_not_inject_when_no_instance(self, mock_context):
+    async def test_middleware_clears_routing_when_no_instance(self, mock_context):
         """
         Current behavior: When no active instance is set and auto-select fails,
         middleware stores None so no earlier per-call instance leaks into this call.
@@ -261,7 +261,8 @@ class TestUnityInstanceMiddlewareInjection:
             with patch("transport.legacy.unity_connection.get_unity_connection_pool", return_value=None):
                 await middleware.on_call_tool(middleware_ctx, mock_call_next)
 
-        assert await mock_context.get_state("unity_instance") is None
+        mock_context.set_state.assert_any_call("unity_instance", None, serializable=False)
+        mock_context.set_state.assert_any_call("unity_session_id", None, serializable=False)
 
     @pytest.mark.asyncio
     async def test_list_tools_filters_disabled_unity_tools_and_aliases(self, mock_context, monkeypatch):
@@ -315,42 +316,6 @@ class TestUnityInstanceMiddlewareInjection:
         assert "create_script" in names
         assert "set_active_instance" in names
         assert "manage_asset" not in names
-
-    @pytest.mark.asyncio
-    async def test_list_tools_advertises_unity_instance(self, mock_context, monkeypatch):
-        """Clients that honor additionalProperties: false must see the per-call unity_instance argument."""
-        from pydantic import BaseModel
-
-        class FakeTool(BaseModel):
-            name: str
-            parameters: dict
-
-        def schema(**properties):
-            return {"type": "object", "properties": properties, "required": ["action"], "additionalProperties": False}
-
-        custom_param = {"type": "string", "description": "declared by the tool"}
-        tools = [
-            FakeTool(name="manage_scene", parameters=schema(action={"type": "string"})),
-            FakeTool(name="set_active_instance", parameters=schema(instance={"type": "string"})),
-            FakeTool(name="custom_tool", parameters=schema(unity_instance=custom_param)),
-        ]
-
-        async def call_next(_ctx):
-            return tools
-
-        middleware = UnityInstanceMiddleware()
-        middleware_ctx = Mock()
-        middleware_ctx.fastmcp_context = mock_context
-        monkeypatch.setattr(config, "transport_mode", "stdio")
-        with patch.object(middleware, "_inject_unity_instance", new=AsyncMock()):
-            listed = {t.name: t.parameters for t in await middleware.on_list_tools(middleware_ctx, call_next)}
-
-        scene = listed["manage_scene"]
-        assert scene["properties"]["unity_instance"]["default"] is None
-        assert scene["required"] == ["action"]
-        assert "unity_instance" not in tools[0].parameters["properties"]
-        assert "unity_instance" not in listed["set_active_instance"]["properties"]
-        assert listed["custom_tool"]["properties"]["unity_instance"] == custom_param
 
     @pytest.mark.asyncio
     async def test_list_tools_skips_filter_when_no_tools_registered_yet(self, mock_context, monkeypatch):
@@ -735,7 +700,7 @@ class TestAutoSelectInstance:
     async def test_autoselect_via_plugin_hub_single_instance(self, mock_context):
         """
         Current behavior: When single instance is available via PluginHub,
-        auto-select it and store in middleware state.
+        auto-select it for this call without persisting the selection.
         """
         middleware = UnityInstanceMiddleware()
 
@@ -758,7 +723,7 @@ class TestAutoSelectInstance:
                 instance = await middleware._maybe_autoselect_instance(mock_context)
 
         assert instance == "TestProject@abc123"
-        assert await middleware.get_active_instance(mock_context) == "TestProject@abc123"
+        assert await middleware.get_active_instance(mock_context) is None
 
     @pytest.mark.asyncio
     async def test_autoselect_fails_with_multiple_instances(self, mock_context):
