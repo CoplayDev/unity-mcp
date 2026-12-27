@@ -76,6 +76,23 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void ListAssetBundles_AcceptsWhitespaceOnlyDirectoryNamesOnUnix()
+        {
+            if (Path.DirectorySeparatorChar != '/') Assert.Ignore("Requires Unix filenames.");
+            const string name = "   ";
+            string child = Path.Combine(Path.GetDirectoryName(Application.dataPath), name);
+            if (Directory.Exists(child) || File.Exists(child)) Assert.Ignore("Fixture path already exists.");
+            Directory.CreateDirectory(child);
+            try
+            {
+                var listing = Call("list_asset_bundles", name);
+                Assert.That(listing.Value<bool>("success"), Is.True, listing.ToString());
+                Assert.That(listing["data"].Value<string>("path"), Is.EqualTo(name));
+            }
+            finally { Directory.Delete(child); }
+        }
+
+        [Test]
         public void ListAssetBundles_PreservesLiteralBackslashesOnUnix()
         {
             if (Path.DirectorySeparatorChar != '/') Assert.Ignore("Requires Unix filenames.");

@@ -18,7 +18,7 @@ namespace MCPForUnity.Editor.Helpers
             {
                 string root = Path.GetFullPath(Path.GetDirectoryName(Application.dataPath));
                 string requested = parameters["path"]?.ToString();
-                if (string.IsNullOrWhiteSpace(requested)) return new ErrorResponse("'path' is required for AssetBundle exploration.");
+                if (string.IsNullOrEmpty(requested)) return new ErrorResponse("'path' is required for AssetBundle exploration.");
                 string path = Path.GetFullPath(Path.IsPathRooted(requested) ? requested : Path.Combine(root, requested));
                 var comparison = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
                 if (!path.Equals(root, comparison) && !path.StartsWith(root + Path.DirectorySeparatorChar, comparison))

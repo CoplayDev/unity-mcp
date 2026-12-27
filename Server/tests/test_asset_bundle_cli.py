@@ -80,3 +80,20 @@ def test_text_output_lists_every_entry_of_the_page_in_full(monkeypatch, command,
 
     assert result.exit_code == 0, result.output
     assert result.output.splitlines() == expected
+
+
+@pytest.mark.parametrize("command,field", [("bundles", "path"), ("bundle-info", "name")])
+def test_bundle_names_stay_on_one_line_in_text_only(monkeypatch, command, field):
+    name = "雪\n[asset] extra\t\x1b"
+    reply = {"success": True, "data": {"path": name, "entries": [{"type": "asset", field: name}]}}
+    config = SimpleNamespace(format="text")
+    monkeypatch.setattr(module, "get_config", lambda: config)
+    monkeypatch.setattr(module, "run_command", lambda *_: reply)
+
+    result = CliRunner().invoke(module.asset, [command, "Builds"])
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == [f"path: {name!r}", f"[asset] {name!r}"]
+
+    config.format = "json"
+    result = CliRunner().invoke(module.asset, [command, "Builds"])
+    assert json.loads(result.output) == reply
