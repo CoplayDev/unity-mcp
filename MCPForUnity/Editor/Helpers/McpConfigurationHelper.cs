@@ -210,11 +210,18 @@ namespace MCPForUnity.Editor.Helpers
 
         public static void WriteAtomicFile(string path, string contents)
         {
-            string tmp = path + ".tmp";
-            string backup = path + ".backup";
+            string operationId = Guid.NewGuid().ToString("N");
+            string tmp = path + "." + operationId + ".tmp";
+            string backup = path + "." + operationId + ".backup";
             bool writeDone = false;
             try
             {
+                if (File.Exists(path))
+                {
+                    // This file takes the place of the original, so start from a copy that has its permissions.
+                    File.Copy(path, tmp);
+                    File.SetAttributes(tmp, FileAttributes.Normal);
+                }
                 File.WriteAllText(tmp, contents, new UTF8Encoding(false));
                 try
                 {

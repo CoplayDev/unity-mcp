@@ -160,6 +160,42 @@ namespace MCPForUnityTests.Editor.Clients
             CollectionAssert.AreEqual(new[] { configurator.GetConfigPath() }, Directory.GetFileSystemEntries(_tempDir));
         }
 
+        [TestCase("600")]
+        [TestCase("400")]
+        public void Saving_KeepsAPrivateFilePrivate(string mode)
+        {
+            if (Application.platform == RuntimePlatform.WindowsEditor) Assert.Ignore("Unix file permissions.");
+            var configurator = new TempZCodeConfigurator(Path.Combine(_tempDir, "config.json"));
+            string path = configurator.GetConfigPath();
+            File.WriteAllText(path, "{\"model\":{\"apiKey\":\"fixture\"}}");
+            Run("/bin/chmod", $"{mode} \"{path}\"");
+
+            configurator.Configure();
+            StringAssert.StartsWith("-rw-------", Run("/bin/ls", $"-l \"{path}\""));
+
+            configurator.Unregister();
+            StringAssert.StartsWith("-rw-------", Run("/bin/ls", $"-l \"{path}\""));
+            StringAssert.DoesNotContain("unityMCP", File.ReadAllText(path));
+        }
+
+        [Test]
+        public void Unregister_IgnoresFilesLeftByAnInterruptedSave()
+        {
+            var configurator = new TempZCodeConfigurator(Path.Combine(_tempDir, "config.json"));
+            string path = configurator.GetConfigPath();
+            File.WriteAllText(path,
+                "{\"theme\":\"current\",\"mcp\":{\"servers\":{\"unityMCP\":{\"url\":\"http://127.0.0.1:8080/mcp\"}}}}");
+            File.WriteAllText(path + ".backup", "{\"theme\":\"old\"}");
+            Directory.CreateDirectory(path + ".tmp");
+
+            configurator.Unregister();
+
+            string updated = File.ReadAllText(path);
+            StringAssert.Contains("current", updated);
+            StringAssert.DoesNotContain("unityMCP", updated);
+            Assert.AreEqual("{\"theme\":\"old\"}", File.ReadAllText(path + ".backup"));
+        }
+
         [Test]
         public void Unregister_LeavesAnUnreadableFileAlone()
         {
@@ -324,6 +360,12 @@ namespace MCPForUnityTests.Editor.Clients
 
             Assert.AreEqual(nativeJson, File.ReadAllText(configurator.GetConfigPath()));
             Assert.IsEmpty(warnings);
+        }
+
+        private static string Run(string file, string arguments)
+        {
+            Assert.IsTrue(ExecPath.TryRun(file, arguments, null, out string output, out string error), error);
+            return output;
         }
 
         private sealed class TempZCodeConfigurator : ZCodeConfigurator
