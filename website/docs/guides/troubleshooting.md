@@ -186,6 +186,19 @@ Git is only needed for this install path; the bridge itself does not use it, so 
 
 *Reported by [@Cherrymocha](https://github.com/CoplayDev/unity-mcp/issues/1216).*
 
+## Codex reports `url is not supported for stdio`
+
+Codex can combine the `unityMCP` settings in the project's `.codex/config.toml` and your
+`~/.codex/config.toml`. An HTTP `url` in one file and a stdio `command` in the other can
+prevent Codex from starting.
+
+1. Back up both files and inspect the `[mcp_servers.unityMCP]` table in each.
+2. Keep one registration for the transport you use. If the project supplies the correct HTTP
+   URL, remove only the duplicate user-level `unityMCP` table and its nested settings.
+   Preserve other servers and unrelated preferences. Check other projects that use the shared
+   user registration before removing it.
+3. Restart Codex and check the client status in Unity. Unity leaves conflicting files untouched.
+
 ## Codex: `resources/read failed: unknown MCP server`
 
 The `mcpforunity://` URI names the *resource*, not the server. Some clients take a separate server key on a resource read.

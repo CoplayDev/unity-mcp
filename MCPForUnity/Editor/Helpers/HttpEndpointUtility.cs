@@ -165,6 +165,19 @@ namespace MCPForUnity.Editor.Helpers
             return EditorPrefs.GetBool(EditorPrefKeys.AllowInsecureRemoteHttp, false);
         }
 
+        // Control requests must never follow a remote URL or include credentials from it.
+        internal static Uri GetLocalOrigin(string url)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Port <= 0
+                || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+                || uri.UserInfo.Length != 0)
+                return null;
+
+            if (IsBindAllInterfacesHost(uri.Host))
+                return new UriBuilder(uri.Scheme, uri.Host.Contains(":") ? "::1" : "127.0.0.1", uri.Port).Uri;
+            return IsLoopbackHost(uri.Host) ? new Uri(uri.GetLeftPart(UriPartial.Authority)) : null;
+        }
+
         /// <summary>
         /// Returns true if the host is loopback-only.
         /// </summary>
