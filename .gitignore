@@ -5,6 +5,9 @@
 .codeiumignore
 .kiro
 
+# Local worktrees for parallel feature work
+.worktrees/
+
 # Code-copy related files
 .clipignore
 
@@ -60,5 +63,19 @@ reports/
 scripts/local-test/
 .claude/settings.local.json
 
+# Per-version logs from tools/check-unity-versions.{sh,ps1}
+tools/.unity-check-logs/
+
 # Ignore the .claude directory, since it might contain local/project-level setting such as deny and allowlist.
-/.claude
+# Except .claude/skills: the Editor installs the unity-mcp skill from there, and while the whole
+# directory was ignored, `git add` skipped new skill files without a word.
+/.claude/*
+!/.claude/skills/
+.mcp.json
+
+# Superpowers skill working artifacts (specs, plans, SDD ledger)
+docs/superpowers/
+.superpowers/
+
+# Reference DLLs fetched by tools/compile-check.sh (not redistributable)
+.compile-refs/

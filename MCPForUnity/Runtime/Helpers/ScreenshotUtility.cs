@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 
 namespace MCPForUnity.Runtime.Helpers
 //The reason for having another Runtime Utilities in additional to Editor Utilities is to avoid Editor-only dependencies in this runtime code.
@@ -21,6 +24,13 @@ namespace MCPForUnity.Runtime.Helpers
 
         public ScreenshotCaptureResult(string fullPath, string projectRelativePath, int superSize, bool isAsync,
             string imageBase64, int imageWidth, int imageHeight)
+            : this(fullPath, projectRelativePath, superSize, isAsync, imageBase64, imageWidth, imageHeight,
+                fallbackReason: null, fallbackCameraName: null)
+        {
+        }
+
+        public ScreenshotCaptureResult(string fullPath, string projectRelativePath, int superSize, bool isAsync,
+            string imageBase64, int imageWidth, int imageHeight, string fallbackReason, string fallbackCameraName)
         {
             FullPath = fullPath;
             ProjectRelativePath = projectRelativePath;
@@ -29,6 +39,8 @@ namespace MCPForUnity.Runtime.Helpers
             ImageBase64 = imageBase64;
             ImageWidth = imageWidth;
             ImageHeight = imageHeight;
+            FallbackReason = fallbackReason;
+            FallbackCameraName = fallbackCameraName;
         }
 
         public string FullPath { get; }
@@ -40,6 +52,13 @@ namespace MCPForUnity.Runtime.Helpers
         public string ImageBase64 { get; }
         public int ImageWidth { get; }
         public int ImageHeight { get; }
+        /// <summary>
+        /// Set when a composited capture was replaced by a camera render, and says why. A camera
+        /// render has no Screen Space - Overlay canvases or UI Toolkit panels. Null otherwise.
+        /// </summary>
+        public string FallbackReason { get; }
+        /// <summary>The camera that rendered the image when <see cref="FallbackReason"/> is set; null otherwise.</summary>
+        public string FallbackCameraName { get; }
     }
 
     public static class ScreenshotUtility
@@ -50,42 +69,7 @@ namespace MCPForUnity.Runtime.Helpers
         /// or globally via <c>ScreenshotPreferences</c> in the Editor assembly.
         /// </summary>
         public const string DefaultFolder = "Assets/Screenshots";
-        private static bool s_loggedLegacyScreenCaptureFallback;
-        private static bool? s_screenCaptureModuleAvailable;
-        private static System.Reflection.MethodInfo s_captureScreenshotMethod;
-
-        /// <summary>
-        /// Checks if the Screen Capture module (com.unity.modules.screencapture) is enabled.
-        /// This module can be disabled in Package Manager > Built-in, which removes the ScreenCapture class.
-        /// </summary>
-        public static bool IsScreenCaptureModuleAvailable
-        {
-            get
-            {
-                if (!s_screenCaptureModuleAvailable.HasValue)
-                {
-                    // Check if ScreenCapture type exists (module might be disabled in Package Manager > Built-in)
-                    var screenCaptureType = Type.GetType("UnityEngine.ScreenCapture, UnityEngine.ScreenCaptureModule")
-                        ?? Type.GetType("UnityEngine.ScreenCapture, UnityEngine.CoreModule");
-                    s_screenCaptureModuleAvailable = screenCaptureType != null;
-                    if (screenCaptureType != null)
-                    {
-                        s_captureScreenshotMethod = screenCaptureType.GetMethod("CaptureScreenshot",
-                            new Type[] { typeof(string), typeof(int) });
-                    }
-                }
-                return s_screenCaptureModuleAvailable.Value;
-            }
-        }
-
-        /// <summary>
-        /// Error message to display when Screen Capture module is not available.
-        /// </summary>
-        public const string ScreenCaptureModuleNotAvailableError =
-            "The Screen Capture module (com.unity.modules.screencapture) is not enabled. " +
-            "To use screenshot capture with ScreenCapture API, please enable it in Unity: " +
-            "Window > Package Manager > Built-in > Screen Capture > Enable. " +
-            "Alternatively, MCP for Unity will use camera-based capture as a fallback if a Camera exists in the scene.";
+        private static readonly SemaphoreSlim CompositedCaptureGate = new SemaphoreSlim(1, 1);
 
         private static Camera FindAvailableCamera()
         {
@@ -112,44 +96,10 @@ namespace MCPForUnity.Runtime.Helpers
             bool ensureUniqueFileName = true,
             string folderOverride = null)
         {
-            // Use reflection to call ScreenCapture.CaptureScreenshot so the code compiles
-            // even when the Screen Capture module (com.unity.modules.screencapture) is disabled.
-            if (IsScreenCaptureModuleAvailable && s_captureScreenshotMethod != null)
-            {
-                ScreenshotCaptureResult result = PrepareCaptureResult(fileName, superSize, ensureUniqueFileName, folderOverride, isAsync: true);
-                // ScreenCapture.CaptureScreenshot accepts paths relative to the project root.
-                s_captureScreenshotMethod.Invoke(null, new object[] { result.ProjectRelativePath, result.SuperSize });
-                return result;
-            }
-            else
-            {
-                // Module disabled or unavailable - try camera fallback
-                Debug.LogWarning("[MCP for Unity] " + ScreenCaptureModuleNotAvailableError);
-                return CaptureWithCameraFallback(fileName, superSize, ensureUniqueFileName, folderOverride);
-            }
-        }
-
-        private static ScreenshotCaptureResult CaptureWithCameraFallback(string fileName, int superSize, bool ensureUniqueFileName, string folderOverride)
-        {
-            if (!s_loggedLegacyScreenCaptureFallback)
-            {
-                Debug.Log("[MCP for Unity] Using camera-based screenshot capture. " +
-                    "This requires a Camera in the scene. For best results on Unity 2022.1+, ensure the Screen Capture module is enabled: " +
-                    "Window > Package Manager > Built-in > Screen Capture > Enable.");
-                s_loggedLegacyScreenCaptureFallback = true;
-            }
-
-            var cam = FindAvailableCamera();
-            if (cam == null)
-            {
-                throw new InvalidOperationException(
-                    "No camera found to capture screenshot. Camera-based capture requires a Camera in the scene. " +
-                    "Either add a Camera to your scene, or enable the Screen Capture module: " +
-                    "Window > Package Manager > Built-in > Screen Capture > Enable."
-                );
-            }
-
-            return CaptureFromCameraToProjectFolder(cam, fileName, superSize, ensureUniqueFileName, folderOverride: folderOverride);
+            ScreenshotCaptureResult result = PrepareCaptureResult(fileName, superSize, ensureUniqueFileName, folderOverride, isAsync: true);
+            // ScreenCapture.CaptureScreenshot accepts paths relative to the project root.
+            ScreenCapture.CaptureScreenshot(result.ProjectRelativePath, result.SuperSize);
+            return result;
         }
 
         /// <summary>
@@ -237,11 +187,14 @@ namespace MCPForUnity.Runtime.Helpers
         }
 
         /// <summary>
-        /// Captures a screenshot using ScreenCapture.CaptureScreenshotAsTexture, which captures the
-        /// final composited frame including UI Toolkit overlays, post-processing, etc.
-        /// Falls back to camera-based capture if ScreenCapture is unavailable.
+        /// Play-mode composited capture that waits for end-of-frame without pumping
+        /// <c>EditorApplication.Step</c>. MCP commands run inside
+        /// <c>UnitySynchronizationContext.ExecuteTasks</c>, so a synchronous Step()
+        /// re-enters the PlayerLoop and can flood Editor.log until the Editor dies.
+        /// When no end of frame can arrive, this returns a camera render instead and sets
+        /// <see cref="ScreenshotCaptureResult.FallbackReason"/>.
         /// </summary>
-        public static ScreenshotCaptureResult CaptureComposited(
+        public static async Task<ScreenshotCaptureResult> CaptureCompositedAsync(
             string fileName = null,
             int superSize = 1,
             bool ensureUniqueFileName = true,
@@ -249,72 +202,148 @@ namespace MCPForUnity.Runtime.Helpers
             int maxResolution = 0,
             string folderOverride = null)
         {
-            if (!IsScreenCaptureModuleAvailable)
+            // Batch mode renders no frames, so WaitForEndOfFrame never resumes there and every
+            // capture would sit out the timeout before falling back.
+            if (Application.isBatchMode)
             {
-                var fallbackCamera = FindAvailableCamera();
-                if (fallbackCamera != null)
-                    return CaptureFromCameraToProjectFolder(fallbackCamera, fileName, superSize, ensureUniqueFileName,
-                        includeImage, maxResolution, folderOverride: folderOverride);
-
-                throw new InvalidOperationException("ScreenCapture module is unavailable and no fallback camera found.");
+                return CaptureWithCameraInstead(fileName, superSize, ensureUniqueFileName, includeImage,
+                    maxResolution, folderOverride, "Batch mode renders no frames");
             }
 
-            ScreenshotCaptureResult result = PrepareCaptureResult(fileName, superSize, ensureUniqueFileName, folderOverride: folderOverride, isAsync: false);
-            Texture2D tex = null;
-            Texture2D downscaled = null;
-            string imageBase64 = null;
-            int imgW = 0, imgH = 0;
+            if (!await CompositedCaptureGate
+                    .WaitAsync(TimeSpan.FromSeconds(ScreenshotCapturer.DefaultTimeoutSeconds * 4))
+                    .ConfigureAwait(true))
+            {
+                throw new TimeoutException(
+                    "Another composited screenshot capture is still in progress. Retry shortly.");
+            }
             try
             {
-                tex = ScreenCapture.CaptureScreenshotAsTexture(result.SuperSize);
-                if (tex == null)
-                {
-                    // Fallback to camera-based if ScreenCapture fails
-                    var cam = FindAvailableCamera();
-                    if (cam != null)
-                        return CaptureFromCameraToProjectFolder(cam, fileName, superSize, ensureUniqueFileName,
-                            includeImage, maxResolution, folderOverride: folderOverride);
-                    throw new InvalidOperationException("ScreenCapture.CaptureScreenshotAsTexture returned null and no fallback camera available.");
-                }
-
-                int width = tex.width;
-                int height = tex.height;
-
-                byte[] png = tex.EncodeToPNG();
-                File.WriteAllBytes(result.FullPath, png);
-
-                if (includeImage)
-                {
-                    int targetMax = maxResolution > 0 ? maxResolution : 640;
-                    if (width > targetMax || height > targetMax)
-                    {
-                        downscaled = DownscaleTexture(tex, targetMax);
-                        byte[] smallPng = downscaled.EncodeToPNG();
-                        imageBase64 = System.Convert.ToBase64String(smallPng);
-                        imgW = downscaled.width;
-                        imgH = downscaled.height;
-                    }
-                    else
-                    {
-                        imageBase64 = System.Convert.ToBase64String(png);
-                        imgW = width;
-                        imgH = height;
-                    }
-                }
+                return await CaptureCompositedAsyncUngated(
+                    fileName, superSize, ensureUniqueFileName, includeImage, maxResolution, folderOverride)
+                    .ConfigureAwait(true);
             }
             finally
             {
-                DestroyTexture(tex);
-                DestroyTexture(downscaled);
+                CompositedCaptureGate.Release();
+            }
+        }
+
+        private static Task<ScreenshotCaptureResult> CaptureCompositedAsyncUngated(
+            string fileName,
+            int superSize,
+            bool ensureUniqueFileName,
+            bool includeImage,
+            int maxResolution,
+            string folderOverride)
+        {
+            // Fail fast on a bad folder, but pick the file name only when the image is written:
+            // a camera capture that runs during the wait could otherwise take the same unique
+            // name, and this write would then replace that file.
+            ResolveFolderAbsolute(folderOverride);
+            var tcs = new TaskCompletionSource<ScreenshotCaptureResult>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+            ScreenshotCapturer.Begin(Mathf.Max(1, superSize), (tex, timedOut) =>
+            {
+                Texture2D downscaled = null;
+                try
+                {
+                    // Not an error: the caller still gets an image, and the result says it is a
+                    // camera render rather than the composited Game view.
+                    if (timedOut)
+                    {
+                        tcs.TrySetResult(CaptureWithCameraInstead(
+                            fileName, superSize, ensureUniqueFileName, includeImage, maxResolution, folderOverride,
+                            $"No frame was rendered within {ScreenshotCapturer.DefaultTimeoutSeconds:0.#} s " +
+                            "(for example, the game is paused or the Editor is not rendering while unfocused)"));
+                        return;
+                    }
+
+                    if (tex == null)
+                    {
+                        tcs.TrySetResult(CaptureWithCameraInstead(
+                            fileName, superSize, ensureUniqueFileName, includeImage, maxResolution, folderOverride,
+                            "ScreenCapture returned no image"));
+                        return;
+                    }
+
+                    var prepared = PrepareCaptureResult(fileName, superSize, ensureUniqueFileName, folderOverride: folderOverride, isAsync: false);
+                    tcs.TrySetResult(EncodeAndSaveComposited(tex, prepared, includeImage, maxResolution, ref downscaled));
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+                finally
+                {
+                    DestroyTexture(tex);
+                    DestroyTexture(downscaled);
+                }
+            });
+
+            return tcs.Task;
+        }
+
+        /// <summary>Renders a scene camera in place of a composited capture; <paramref name="cause"/> says why.</summary>
+        private static ScreenshotCaptureResult CaptureWithCameraInstead(
+            string fileName,
+            int superSize,
+            bool ensureUniqueFileName,
+            bool includeImage,
+            int maxResolution,
+            string folderOverride,
+            string cause)
+        {
+            var cam = FindAvailableCamera();
+            if (cam == null)
+                throw new InvalidOperationException(cause + ", and there is no camera to render instead.");
+
+            var r = CaptureFromCameraToProjectFolder(cam, fileName, superSize, ensureUniqueFileName,
+                includeImage, maxResolution, folderOverride: folderOverride);
+            return new ScreenshotCaptureResult(r.FullPath, r.ProjectRelativePath, r.SuperSize, r.IsAsync,
+                r.ImageBase64, r.ImageWidth, r.ImageHeight,
+                $"{cause}, so this is a render of camera '{cam.name}'. A camera render does not show " +
+                "Screen Space - Overlay canvases or UI Toolkit panels.",
+                cam.name);
+        }
+
+        private static ScreenshotCaptureResult EncodeAndSaveComposited(
+            Texture2D tex,
+            ScreenshotCaptureResult prepared,
+            bool includeImage,
+            int maxResolution,
+            ref Texture2D downscaled)
+        {
+            int width = tex.width;
+            int height = tex.height;
+            byte[] png = tex.EncodeToPNG();
+            File.WriteAllBytes(prepared.FullPath, png);
+
+            if (!includeImage)
+                return prepared;
+
+            int targetMax = maxResolution > 0 ? maxResolution : 640;
+            string imageBase64;
+            int imgW;
+            int imgH;
+            if (width > targetMax || height > targetMax)
+            {
+                downscaled = DownscaleTexture(tex, targetMax);
+                imageBase64 = Convert.ToBase64String(downscaled.EncodeToPNG());
+                imgW = downscaled.width;
+                imgH = downscaled.height;
+            }
+            else
+            {
+                imageBase64 = Convert.ToBase64String(png);
+                imgW = width;
+                imgH = height;
             }
 
-            if (includeImage && imageBase64 != null)
-            {
-                return new ScreenshotCaptureResult(
-                    result.FullPath, result.ProjectRelativePath, result.SuperSize, false,
-                    imageBase64, imgW, imgH);
-            }
-            return result;
+            return new ScreenshotCaptureResult(
+                prepared.FullPath, prepared.ProjectRelativePath, prepared.SuperSize, false,
+                imageBase64, imgW, imgH);
         }
 
         /// <summary>
@@ -611,14 +640,23 @@ namespace MCPForUnity.Runtime.Helpers
             int dstW = Mathf.Max(1, Mathf.RoundToInt(srcW * scale));
             int dstH = Mathf.Max(1, Mathf.RoundToInt(srcH * scale));
 
+            // Match the temporary RT's read/write mode to the source texture rather than the
+            // project default. In a Linear-colorspace project a Default (sRGB) RT applies an
+            // sRGB encode on store while the blit samples a linear-flagged capture without a
+            // matching decode, which washes the image out (see issue #1328).
+            bool srcIsSrgb = GraphicsFormatUtility.IsSRGBFormat(source.graphicsFormat);
+            RenderTextureReadWrite readWrite = srcIsSrgb
+                ? RenderTextureReadWrite.sRGB
+                : RenderTextureReadWrite.Linear;
+
             RenderTexture prevActive = RenderTexture.active;
-            var rt = RenderTexture.GetTemporary(dstW, dstH, 0, RenderTextureFormat.ARGB32);
+            var rt = RenderTexture.GetTemporary(dstW, dstH, 0, RenderTextureFormat.ARGB32, readWrite);
             rt.filterMode = FilterMode.Bilinear;
             try
             {
                 Graphics.Blit(source, rt);
                 RenderTexture.active = rt;
-                var dst = new Texture2D(dstW, dstH, TextureFormat.RGBA32, false);
+                var dst = new Texture2D(dstW, dstH, TextureFormat.RGBA32, false, linear: !srcIsSrgb);
                 dst.ReadPixels(new Rect(0, 0, dstW, dstH), 0, 0);
                 dst.Apply();
                 return dst;
@@ -780,6 +818,129 @@ namespace MCPForUnity.Runtime.Helpers
                 root += "/";
             }
             return root;
+        }
+    }
+
+    /// <summary>
+    /// Transient MonoBehaviour that yields WaitForEndOfFrame, calls
+    /// ScreenCapture.CaptureScreenshotAsTexture, invokes the callback, and self-destructs.
+    /// Times out via the editor update loop so a paused or unfocused PlayerLoop cannot leak
+    /// hidden capturer objects for the rest of the session.
+    /// </summary>
+    public sealed class ScreenshotCapturer : MonoBehaviour
+    {
+        public const float DefaultTimeoutSeconds = 2f;
+
+        private int _superSize = 1;
+        private Action<Texture2D, bool> _onComplete;
+        private float _timeoutSeconds = DefaultTimeoutSeconds;
+        private float _startedAt;
+        private bool _finished;
+        private bool _destroying;
+
+        /// <summary>Spawns a hidden GameObject, attaches a capturer, returns immediately.</summary>
+        public static ScreenshotCapturer Begin(int superSize, Action<Texture2D> onComplete, float timeoutSeconds = DefaultTimeoutSeconds)
+        {
+            return Begin(superSize, (tex, _) => onComplete?.Invoke(tex), timeoutSeconds);
+        }
+
+        /// <summary>Spawns a hidden GameObject, attaches a capturer, returns immediately.</summary>
+        public static ScreenshotCapturer Begin(int superSize, Action<Texture2D, bool> onComplete, float timeoutSeconds = DefaultTimeoutSeconds)
+        {
+            var go = new GameObject("__MCP_ScreenshotCapturer__") { hideFlags = HideFlags.HideAndDontSave };
+            var c = go.AddComponent<ScreenshotCapturer>();
+            c._superSize = Mathf.Max(1, superSize);
+            c._onComplete = onComplete;
+            c._timeoutSeconds = Mathf.Max(0.05f, timeoutSeconds);
+            c._startedAt = Time.realtimeSinceStartup;
+            c.ArmTimeout();
+            return c;
+        }
+
+        private void ArmTimeout()
+        {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.update += TickTimeout;
+#else
+            StartCoroutine(TimeoutWatch());
+#endif
+        }
+
+        private void OnDestroy()
+        {
+            _destroying = true;
+            DisarmTimeout();
+            if (!_finished)
+                Complete(null, timedOut: true);
+        }
+
+        private void DisarmTimeout()
+        {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.update -= TickTimeout;
+#endif
+        }
+
+#if UNITY_EDITOR
+        private void TickTimeout()
+        {
+            if (_finished) return;
+            if (Time.realtimeSinceStartup - _startedAt < _timeoutSeconds) return;
+            Complete(null, timedOut: true);
+        }
+#else
+        private System.Collections.IEnumerator TimeoutWatch()
+        {
+            yield return new WaitForSecondsRealtime(_timeoutSeconds);
+            if (!_finished)
+                Complete(null, timedOut: true);
+        }
+#endif
+
+        private System.Collections.IEnumerator Start()
+        {
+            yield return new WaitForEndOfFrame();
+            if (_finished) yield break;
+
+            Texture2D tex = null;
+            try { tex = ScreenCapture.CaptureScreenshotAsTexture(_superSize); }
+            catch (Exception ex) { Debug.LogError($"[MCP for Unity] CaptureScreenshotAsTexture failed: {ex.Message}"); }
+            Complete(tex, timedOut: false);
+        }
+
+        private void Complete(Texture2D tex, bool timedOut)
+        {
+            if (_finished)
+            {
+                if (tex != null)
+                {
+                    if (Application.isPlaying)
+                        Destroy(tex);
+                    else
+                        DestroyImmediate(tex);
+                }
+                return;
+            }
+            _finished = true;
+            DisarmTimeout();
+            try
+            {
+                _onComplete?.Invoke(tex, timedOut);
+            }
+            finally
+            {
+                // `this == null` once something else destroyed the capturer: outside play mode
+                // Unity sends it no OnDestroy, so _destroying stays false, and touching
+                // gameObject then throws MissingReferenceException.
+                if (!_destroying && this != null)
+                {
+#if UNITY_EDITOR
+                    DestroyImmediate(gameObject);
+#else
+                    Destroy(gameObject);
+#endif
+                }
+            }
         }
     }
 }

@@ -4,6 +4,8 @@
 [![python](https://img.shields.io/badge/Python-3.10+-3776AB.svg?style=flat&logo=python&logoColor=white)](https://www.python.org)
 [![License](https://img.shields.io/badge/License-MIT-red.svg 'MIT License')](https://opensource.org/licenses/MIT)
 [![Discord](https://img.shields.io/badge/discord-join-red.svg?logo=discord&logoColor=white)](https://discord.gg/y4p8KfzrN4)
+[![PyPI version](https://img.shields.io/pypi/v/mcpforunityserver?label=PyPI)](https://pypi.org/project/mcpforunityserver/)
+[![Downloads](https://static.pepy.tech/badge/mcpforunityserver)](https://pepy.tech/project/mcpforunityserver)
 
 Model Context Protocol server for Unity Editor integration. Control Unity through natural language using AI assistants like Claude, Cursor, and more.
 
@@ -69,7 +71,7 @@ Use this to run the latest released version from the repository. Change the vers
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/CoplayDev/unity-mcp@v9.6.8#subdirectory=Server",
+        "git+https://github.com/CoplayDev/unity-mcp@v10.4.0#subdirectory=Server",
         "mcp-for-unity",
         "--transport",
         "stdio"
@@ -137,6 +139,21 @@ These options apply to the `mcp-for-unity` command (whether run via `uvx`, Docke
 - `--project-scoped-tools` - Keep custom tools scoped to the active Unity project and enable the custom tools resource
 - `--unity-instance-token TOKEN` - Optional per-launch token set by Unity for deterministic lifecycle management
 - `--pidfile PATH` - Optional path where the server writes its PID on startup (used by Unity-managed terminal launches)
+
+### Shared local HTTP servers
+
+Editors can share a local HTTP server started by Unity. Closing one editor leaves
+the other projects connected, including projects reloading scripts. After a confirmed
+quit, the remaining project can receive commands without an explicit instance ID.
+During a temporary disconnect, select the intended project explicitly.
+
+The server exits once every project's latest session has reported a quit and all
+bridges have disconnected. **End Session** only disconnects the bridge.
+**Stop Server** explicitly stops the shared server for all projects.
+
+A crash, a lost quit notification, or a client that never reports its exit can leave
+the server running. Upgrade all editors sharing the server together. Use **Stop Server**
+to stop a verified local server, or stop it from the terminal that launched it.
 
 ### Environment variables
 
@@ -271,7 +288,7 @@ Once connected, try these commands in your AI assistant:
 
 For complete documentation, troubleshooting, and advanced usage:
 
-📖 **[Full Documentation](https://github.com/CoplayDev/unity-mcp#readme)**
+📖 **[Full Documentation](https://coplaydev.github.io/unity-mcp/)**
 
 ---
 

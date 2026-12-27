@@ -16,7 +16,7 @@ using UnityEngine.UIElements;
 namespace MCPForUnity.Editor.Windows.Components.Tools
 {
     /// <summary>
-    /// Controller for the Tools section inside the MCP For Unity editor window.
+    /// Controller for the Tools section inside the MCP for Unity editor window.
     /// Provides discovery, filtering, and per-tool enablement toggles.
     /// Tools are grouped by their Group property (core first, then alphabetical).
     /// </summary>
@@ -46,6 +46,7 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
             { "testing", "Testing" },
             { "probuilder", "ProBuilder — Experimental" },
             { "profiling", "Profiling & Frame Debugger" },
+            { "asset_gen", "Asset Gen" },
         };
 
         public VisualElement Root { get; }
@@ -490,6 +491,25 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
             }
         }
 
+        internal static bool TryReconfigureClient(IMcpClientConfigurator client)
+        {
+            if (client.CheckStatus(attemptAutoRewrite: false) != McpStatus.Configured) return false;
+            if (client is JsonFileMcpConfigurator json)
+            {
+                bool useHttp = json.Client.SupportsHttpTransport && EditorConfigurationCache.Instance.UseHttpTransport;
+                // Validate uvx and write against the same snapshot, without changing transport.
+                if (client.ConfiguredTransport == ConfiguredTransport.Stdio)
+                    return !useHttp && json.RefreshStdioIfNeeded(forceRefresh: true);
+                return useHttp && json.RefreshHttpIfCurrent();
+            }
+
+            // Claude CLI toggles registration, so unregister before re-registering.
+            if (client is ClaudeCliMcpConfigurator)
+                MCPServiceLocator.Client.ConfigureClient(client);
+            MCPServiceLocator.Client.ConfigureClient(client);
+            return true;
+        }
+
         private void OnReconfigureClientsClicked()
         {
             try
@@ -498,9 +518,6 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
                 ReregisterToolsAsync();
 
                 // Reconfigure all already-configured clients.
-                // For CLI-based clients Configure() is a toggle (unregister if
-                // configured, register if not), so we call it twice: first to
-                // unregister, then to re-register with the updated tool set.
                 var clients = MCPServiceLocator.Client.GetAllClients();
                 int success = 0;
                 int skipped = 0;
@@ -510,24 +527,10 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
                 {
                     try
                     {
-                        client.CheckStatus(attemptAutoRewrite: false);
-
-                        if (client.Status != McpStatus.Configured)
+                        if (!TryReconfigureClient(client))
                         {
                             skipped++;
                             continue;
-                        }
-
-                        if (client is ClaudeCliMcpConfigurator)
-                        {
-                            // Toggle off (unregister), then toggle on (register)
-                            MCPServiceLocator.Client.ConfigureClient(client);
-                            MCPServiceLocator.Client.ConfigureClient(client);
-                        }
-                        else
-                        {
-                            // JSON-file clients: rewrite is idempotent
-                            MCPServiceLocator.Client.ConfigureClient(client);
                         }
 
                         success++;
