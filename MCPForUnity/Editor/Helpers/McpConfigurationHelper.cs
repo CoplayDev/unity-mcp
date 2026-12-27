@@ -234,12 +234,13 @@ namespace MCPForUnity.Editor.Helpers
             bool writeDone = false;
             try
             {
+                // A config file can contain an API key, so a new one is for its owner only.
+                CreatePrivateFile(tmp);
                 if (File.Exists(path))
                 {
                     // Fail here if the file is read-only or locked. A copy of a locked file could not be deleted.
                     using (File.Open(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) { }
                     // This file takes the place of the original, so start from a copy that has its permissions.
-                    CreatePrivateFile(tmp);
                     File.Copy(path, tmp, true);
                     // On Windows, a hidden copy could not be overwritten.
                     File.SetAttributes(tmp, FileAttributes.Normal);

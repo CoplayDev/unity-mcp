@@ -160,6 +160,15 @@ namespace MCPForUnityTests.Editor.Clients
             CollectionAssert.AreEqual(new[] { configurator.GetConfigPath() }, Directory.GetFileSystemEntries(_tempDir));
         }
 
+        [Test]
+        public void Saving_CreatesANewFileForItsOwnerOnly()
+        {
+            if (Application.platform == RuntimePlatform.WindowsEditor) Assert.Ignore("Unix file permissions.");
+            var configurator = new TempZCodeConfigurator(Path.Combine(_tempDir, "new", "config.json"));
+            configurator.Configure();
+            StringAssert.StartsWith("-rw-------", Run("/bin/ls", $"-l \"{configurator.GetConfigPath()}\""));
+        }
+
         [TestCase("600", "-rw-------")]
         [TestCase("640", "-rw-r-----")]
         public void Saving_KeepsTheFilePermissions(string mode, string expected)
