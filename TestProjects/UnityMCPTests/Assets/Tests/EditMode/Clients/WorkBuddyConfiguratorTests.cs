@@ -8,6 +8,7 @@ using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -25,8 +26,12 @@ namespace MCPForUnityTests.Editor.Clients
         [SetUp]
         public void SetUp()
         {
-            foreach (string key in new[] { EditorPrefKeys.HttpTransportScope, EditorPrefKeys.HttpBaseUrl })
+            foreach (string key in new[] { EditorPrefKeys.HttpTransportScope, EditorPrefKeys.HttpBaseUrl,
+                         EditorPrefKeys.HttpRemoteBaseUrl, EditorPrefKeys.GitUrlOverride, EditorPrefKeys.UvxPathOverride })
+            {
                 _savedPrefs[key] = EditorPrefs.HasKey(key) ? EditorPrefs.GetString(key) : null;
+                EditorPrefs.DeleteKey(key);
+            }
             _hadLock = EditorPrefs.HasKey(EditorPrefKeys.LockCursorConfig);
             _locked = EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false);
             EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "local");
@@ -112,13 +117,14 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(McpStatus.NotConfigured, configurator.Status);
         }
 
-        [TestCase(true)]
-        [TestCase(false)]
-        public void Configure_InvalidJsonLeavesExistingFileUnchanged(bool http)
+        [TestCase(true, "")]
+        [TestCase(false, "")]
+        [TestCase(true, "// WorkBuddy servers\n")]
+        public void Configure_InvalidJsonLeavesExistingFileUnchanged(bool http, string leadingComment)
         {
             EditorConfigurationCache.Instance.SetUseHttpTransport(http);
             var configurator = new TempWorkBuddyConfigurator(Path.Combine(_tempDir, "mcp.json"));
-            const string incompleteJson = "{\"theme\":\"dark\",\"mcpServers\":{\"other\":{\"command\":\"other-server\"}}";
+            string incompleteJson = leadingComment + "{\"theme\":\"dark\",\"mcpServers\":{\"other\":{\"command\":\"other-server\"}}";
             File.WriteAllText(configurator.GetConfigPath(), incompleteJson);
             byte[] original = File.ReadAllBytes(configurator.GetConfigPath());
 
@@ -140,6 +146,20 @@ namespace MCPForUnityTests.Editor.Clients
 
             Assert.AreEqual(McpStatus.Error, configurator.CheckStatus(attemptAutoRewrite: true));
             Assert.AreEqual(truncatedJson, File.ReadAllText(configurator.GetConfigPath()));
+        }
+
+        [Test]
+        public void ParseJsonConfig_FollowsTheDepthLimitOfTheProject()
+        {
+            string nested = string.Concat(Enumerable.Repeat("{\"a\":", 100)) + "1" + new string('}', 100);
+            var defaultSettings = JsonConvert.DefaultSettings;
+            try
+            {
+                JsonConvert.DefaultSettings = () => new JsonSerializerSettings { MaxDepth = 128 };
+                Assert.DoesNotThrow(() => McpConfigurationHelper.ParseJsonConfig(nested));
+                Assert.Throws<JsonReaderException>(() => McpConfigurationHelper.ParseJsonConfig(nested.TrimEnd('}')));
+            }
+            finally { JsonConvert.DefaultSettings = defaultSettings; }
         }
 
         [Test]
