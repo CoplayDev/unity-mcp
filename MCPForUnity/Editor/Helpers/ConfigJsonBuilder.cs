@@ -36,7 +36,10 @@ namespace MCPForUnity.Editor.Helpers
             if (root == null) root = new JObject();
             bool isVSCode = client?.IsVsCodeLayout == true;
             if (!string.IsNullOrEmpty(client?.SchemaUrl) && root["$schema"] == null) root["$schema"] = client.SchemaUrl;
-            JObject container = EnsureObject(root, GetContainerKey(client, isVSCode));
+            // Existing VS Code settings.json files may nest servers under mcp.
+            JObject container = isVSCode && root["servers"]?["unityMCP"] == null
+                && root["mcp"]?["servers"] is JObject nested && nested["unityMCP"] != null
+                ? nested : EnsureObject(root, GetContainerKey(client, isVSCode));
             JObject unity = container["unityMCP"] as JObject ?? new JObject();
             PopulateUnityNode(unity, uvPath, client, isVSCode);
 
@@ -58,19 +61,16 @@ namespace MCPForUnity.Editor.Helpers
             bool clientSupportsHttp = client?.SupportsHttpTransport != false;
             bool useHttpTransport = clientSupportsHttp && prefValue;
             string httpProperty = string.IsNullOrEmpty(client?.HttpUrlProperty) ? "url" : client.HttpUrlProperty;
-            var urlPropsToRemove = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "url", "serverUrl" };
-            urlPropsToRemove.Remove(httpProperty);
+            foreach (var key in new[] { "url", "serverUrl", "httpUrl" })
+            {
+                if (!useHttpTransport || key != httpProperty)
+                    unity.Remove(key);
+            }
 
             if (useHttpTransport)
             {
                 // HTTP mode: Use URL, no command
-                string httpUrl = context?.RpcUrl ?? HttpEndpointUtility.GetMcpRpcUrl();
-                unity[httpProperty] = httpUrl;
-
-                foreach (var prop in urlPropsToRemove)
-                {
-                    if (unity[prop] != null) unity.Remove(prop);
-                }
+                unity[httpProperty] = context?.RpcUrl ?? HttpEndpointUtility.GetMcpRpcUrl();
 
                 // Remove command/args if they exist from previous config
                 if (unity["command"] != null) unity.Remove("command");
@@ -104,17 +104,7 @@ namespace MCPForUnity.Editor.Helpers
             }
             else
             {
-                // Stdio mode: Use uvx command
-                string uvxPath = uvPath;
-                string fromUrl = context?.PackageSource ?? AssetPathUtility.GetMcpServerPackageSource();
-                var toolArgs = BuildUvxArgs(fromUrl, "mcp-for-unity", context);
-
-                unity["command"] = uvxPath;
-                unity["args"] = JArray.FromObject(toolArgs.ToArray());
-
-                // Remove url/serverUrl if they exist from previous config
-                if (unity["url"] != null) unity.Remove("url");
-                if (unity["serverUrl"] != null) unity.Remove("serverUrl");
+                SetStdioLaunch(unity, uvPath, context);
 
                 // Include type for all clients — standard MCP protocol field. A few clients use a
                 // different token for local transport (e.g. Kilo uses "local").
@@ -162,8 +152,9 @@ namespace MCPForUnity.Editor.Helpers
             return created;
         }
 
-        private static IList<string> BuildUvxArgs(string fromUrl, string packageName, WindowRefreshContext context)
+        internal static void SetStdioLaunch(JObject unity, string uvxPath, WindowRefreshContext context = null)
         {
+            unity["command"] = uvxPath ?? MCPServiceLocator.Paths.GetUvxPath();
             // Dev mode: force a fresh install/resolution (avoids stale cached builds while iterating).
             // `--no-cache` avoids reading from cache; `--refresh` ensures metadata is revalidated.
             // Note: --reinstall is not supported by uvx and will cause a warning.
@@ -178,12 +169,12 @@ namespace MCPForUnity.Editor.Helpers
             {
                 args.Add(arg);
             }
-            args.Add(packageName);
+            args.Add("mcp-for-unity");
 
             args.Add("--transport");
             args.Add("stdio");
 
-            return args;
+            unity["args"] = JArray.FromObject(args);
         }
 
     }

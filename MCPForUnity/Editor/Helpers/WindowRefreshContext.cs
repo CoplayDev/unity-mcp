@@ -16,7 +16,9 @@ namespace MCPForUnity.Editor.Helpers
     {
         internal bool UseHttp, Remote, ForceRefresh, ProjectScopedTools, LocalLaunchAllowed;
         internal string LocalUrl, LocalRpcUrl, RemoteRpcUrl, RpcUrl, ApiKey, SystemRoot;
-        internal string SourceOverride, PackageSource, PackageRoot, PackageVersion, ProjectDirOverride, ProjectDir;
+        internal string SourceOverride, PackageSource, PackageRoot, PackageVersion;
+        // ProjectDir follows the Claude workspace override. UnityProjectDir never does.
+        internal string UnityProjectDir, ProjectDirOverride, ProjectDir;
         internal string DeploySource, BackupPath, DeployTarget, LocalLaunchError;
         internal RuntimePlatform Platform;
         internal WindowPathResolution Paths;
@@ -47,6 +49,7 @@ namespace MCPForUnity.Editor.Helpers
                 ApiKey = EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty),
                 SourceOverride = EditorPrefs.GetString(EditorPrefKeys.GitUrlOverride, string.Empty),
                 ProjectDirOverride = EditorPrefs.GetString(EditorPrefKeys.ClientProjectDirOverride, string.Empty),
+                UnityProjectDir = Path.GetDirectoryName(Application.dataPath),
                 ProjectDir = Path.GetDirectoryName(Application.dataPath),
                 Platform = Application.platform,
                 SystemRoot = MCPServiceLocator.Platform.GetSystemRoot(),
