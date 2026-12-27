@@ -301,10 +301,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             {
                 var summary = MCPServiceLocator.Client.ConfigureAllDetectedClients();
 
-                string headline = summary.SkippedCount > 0
-                    ? $"{summary.SuccessCount + summary.FailureCount} detected client(s) processed. ({summary.SkippedCount} not installed, skipped.)"
-                    : summary.GetSummaryMessage();
-                string message = headline + "\n\n";
+                string message = summary.GetSummaryMessage() + "\n\n";
                 foreach (var msg in summary.Messages)
                 {
                     message += msg + "\n";

@@ -95,7 +95,13 @@ namespace MCPForUnity.Editor.Services
                     }
                     else
                     {
-                        configurator.CheckStatus(attemptAutoRewrite: false);
+                        var status = configurator.CheckStatus(attemptAutoRewrite: false);
+                        // Claude CLI's Configure action toggles an existing registration off.
+                        if (configurator is ClaudeCliMcpConfigurator && status == McpStatus.Configured)
+                        {
+                            summary.SkippedCount++;
+                            continue;
+                        }
                         ConfigureWithTransportCoercion(configurator);
                     }
                     summary.SuccessCount++;
