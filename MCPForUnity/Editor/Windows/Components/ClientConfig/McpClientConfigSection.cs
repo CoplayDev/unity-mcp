@@ -52,6 +52,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         private readonly HashSet<IMcpClientConfigurator> checkedClients = new();
         private EditorAsyncRefresh<McpClientConfiguratorBase.ClientRefreshResult> clientRefresh;
         private WindowRefreshContext displayedContext;
+        private IMcpClientConfigurator displayedClient;
         private int selectedClientIndex = 0;
         private bool isSkillSyncInProgress;
 
@@ -69,7 +70,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         public event Action<string, string> OnClientConfigMismatch;
 
         public VisualElement Root { get; private set; }
-        public bool HasClientProjectDirOverride => displayedContext?.HasProjectDirOverride == true;
+        public bool HasClientProjectDirOverride { get; private set; }
 
         public McpClientConfigSection(VisualElement root)
         {
@@ -557,12 +558,12 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         {
             // An explicitly requested configuration operation owns the client until it completes.
             if (statusRefreshInFlight.Contains(client)) return;
-            if (client is not McpClientConfiguratorBase baseClient)
+            if (client is not McpClientConfiguratorBase { RefreshesOnWorker: true } baseClient)
             {
-                // Only the shared base class can be checked from a copy, so other implementations stay on this thread.
                 MCPServiceLocator.Client.CheckClientStatus(client);
                 checkedClients.Add(client);
-                ShowClientDetails(client.GetConfigPath(), client.GetManualSnippet(), client.GetInstallationSteps());
+                HasClientProjectDirOverride = ClaudeCliMcpConfigurator.HasClientProjectDirOverride;
+                ShowClientDetails(client, client.GetConfigPath(), client.GetManualSnippet(), client.GetInstallationSteps());
                 ApplyStatusToUi(client);
                 return;
             }
@@ -571,6 +572,9 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             var work = baseClient.CaptureRefresh(context);
             string key = context.Key + "\n" + client.Id;
             clientRefresh ??= new EditorAsyncRefresh<McpClientConfiguratorBase.ClientRefreshResult>(Root, 45);
+            // The path and text on screen may belong to another client or to earlier settings.
+            if (!ReferenceEquals(displayedClient, client) || displayedContext?.Key != context.Key)
+                ClearClientDetails(string.Empty);
             ApplyStatusToUi(client, showChecking: true);
             copyJsonButton?.SetEnabled(false);
             clientRefresh.Request(key, work, (result, fresh) =>
@@ -578,7 +582,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 baseClient.ApplyRefresh(result, fresh);
                 checkedClients.Add(client);
                 displayedContext = result.Context;
-                ShowClientDetails(result.ConfigPath, result.Snippet, result.Steps);
+                HasClientProjectDirOverride = result.Context.HasProjectDirOverride;
+                ShowClientDetails(client, result.ConfigPath, result.Snippet, result.Steps);
                 UpdateClaudeCliPathVisibility();
                 UpdateClientProjectDirVisibility();
                 ApplyStatusToUi(client);
@@ -590,27 +595,42 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                     checkedClients.Add(client);
                     baseClient.Client.SetStatus(McpStatus.Error, $"Status check failed: {ex.Message}");
                     baseClient.Client.configuredTransport = ConfiguredTransport.Unknown;
-                    // These fields still describe whichever client was shown last. Clear them and leave
-                    // Copy JSON disabled so a failed check never copies another client's configuration.
-                    configPathField.SetValueWithoutNotify(string.Empty);
-                    configJsonField.SetValueWithoutNotify(string.Empty);
-                    installationStepsLabel.text = "Configuration details are unavailable because the status check failed.";
-                    // The earlier context belongs to settings that may no longer apply.
-                    displayedContext = null;
+                    ClearClientDetails("Configuration details are unavailable because the status check failed.");
+                    HasClientProjectDirOverride = false;
                     claudeCliPath.SetValueWithoutNotify("Unavailable");
                     clientProjectDirField.SetValueWithoutNotify("Unavailable");
                     ApplyStatusToUi(client);
-                });
+                }, onOutdated: () => RefreshSelectedClient());
         }
 
-        private void ShowClientDetails(string configPath, string snippet, IList<string> steps)
+        private void ShowClientDetails(IMcpClientConfigurator client, string configPath, string snippet, IList<string> steps)
         {
+            displayedClient = client;
             configPathField.SetValueWithoutNotify(configPath);
             configJsonField.SetValueWithoutNotify(snippet);
             installationStepsLabel.text = steps != null && steps.Count > 0
                 ? string.Join("\n", steps.Select((step, i) => $"{i + 1}. {step}"))
                 : "Configuration steps not available for this client.";
-            copyJsonButton?.SetEnabled(true);
+            SetDetailButtonsEnabled(true);
+        }
+
+        private void ClearClientDetails(string message)
+        {
+            displayedClient = null;
+            displayedContext = null;
+            configPathField.SetValueWithoutNotify(string.Empty);
+            configJsonField.SetValueWithoutNotify(string.Empty);
+            installationStepsLabel.text = message;
+            SetDetailButtonsEnabled(false);
+            UpdateClaudeCliPathVisibility();
+            UpdateClientProjectDirVisibility();
+        }
+
+        private void SetDetailButtonsEnabled(bool enabled)
+        {
+            copyPathButton?.SetEnabled(enabled);
+            openFileButton?.SetEnabled(enabled);
+            copyJsonButton?.SetEnabled(enabled);
         }
 
         private void ApplyStatusToUi(IMcpClientConfigurator client, bool showChecking = false, string customMessage = null)
@@ -641,7 +661,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             // in the overridden project may legitimately differ from the local server.
             bool hasTransportMismatch = false;
             if (client.ConfiguredTransport != ConfiguredTransport.Unknown
-                && displayedContext?.HasProjectDirOverride != true)
+                && !HasClientProjectDirOverride)
             {
                 ConfiguredTransport serverTransport = HttpEndpointUtility.GetCurrentServerTransport();
                 hasTransportMismatch = client.ConfiguredTransport != serverTransport;

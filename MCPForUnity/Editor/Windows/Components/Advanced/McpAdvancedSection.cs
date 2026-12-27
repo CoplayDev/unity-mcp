@@ -340,7 +340,8 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
 
             var context = WindowRefreshContext.Capture();
             pathRefresh ??= new EditorAsyncRefresh<WindowRefreshContext>(Root, 30);
-            pathRefresh.Request(context.Key, context.Resolve, (result, _) => ApplyPathRefresh(result), () => context.IsCurrent);
+            pathRefresh.Request(context.Key, context.Resolve, (result, _) => ApplyPathRefresh(result), () => context.IsCurrent,
+                onFailure: _ => ShowUvxPath("The uvx path could not be checked", "invalid"), onOutdated: UpdatePathOverrides);
         }
 
         private void ApplyPathRefresh(WindowRefreshContext context)
@@ -350,16 +351,32 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
                 ? $"Invalid override path: {paths.OverridePath} (fallback to uvx path) {paths.UvxPath}"
                 : !string.IsNullOrEmpty(paths.UvxPath) ? paths.UvxPath
                 : $"Invalid override path: {paths.OverridePath}, no uv found";
-            uvxPathOverride.SetValueWithoutNotify(display);
+            ShowUvxPath(display, paths.HasFallback ? "warning" : paths.UvxValid ? "valid" : "invalid");
+
+            var deployment = MCPServiceLocator.Deployment;
+            if (deployment.GetType() == typeof(PackageDeploymentService))
+                ShowDeployment(context.DeploySource, context.DeployTarget, context.HasBackup, context.BackupPath);
+            else
+                ShowDeployment(deployment.GetStoredSourcePath(), deployment.GetTargetDisplayPath(),
+                    deployment.HasBackup(), deployment.GetLastBackupPath());
+        }
+
+        private void ShowUvxPath(string text, string status)
+        {
+            uvxPathOverride.SetValueWithoutNotify(text);
             uvxPathStatus.RemoveFromClassList("valid");
             uvxPathStatus.RemoveFromClassList("invalid");
             uvxPathStatus.RemoveFromClassList("warning");
-            uvxPathStatus.AddToClassList(paths.HasFallback ? "warning" : paths.UvxValid ? "valid" : "invalid");
-            deploySourcePath.SetValueWithoutNotify(context.DeploySource ?? string.Empty);
-            deployTargetLabel.text = $"Target: {context.DeployTarget}";
-            deployBackupLabel.text = context.HasBackup
-                ? $"Last backup: {context.BackupPath.Replace('\\', '/')}" : "Last backup: none";
-            deployRestoreButton?.SetEnabled(context.HasBackup);
+            uvxPathStatus.AddToClassList(status);
+        }
+
+        private void ShowDeployment(string source, string target, bool hasBackup, string backup)
+        {
+            deploySourcePath.SetValueWithoutNotify(source ?? string.Empty);
+            deployTargetLabel.text = $"Target: {target}";
+            // Use forward slashes to avoid backslash escape sequence issues in UI text
+            deployBackupLabel.text = hasBackup ? $"Last backup: {backup?.Replace('\\', '/')}" : "Last backup: none";
+            deployRestoreButton?.SetEnabled(hasBackup);
         }
 
         private void OnBrowseUvxClicked()

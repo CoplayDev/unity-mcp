@@ -13,6 +13,7 @@ namespace MCPForUnity.Editor.Helpers
         private Func<T> pendingWork;
         private Action<T, bool> apply;
         private Action<Exception> onFailure;
+        private Action onOutdated;
         private Func<bool> isCurrent;
         private string requestedKey, runningKey, cachedKey;
         private int generation, runningGeneration;
@@ -39,8 +40,12 @@ namespace MCPForUnity.Editor.Helpers
             cachedKey = null;
         }
 
+        /// <summary>True while a request for this key is answered from the last result.</summary>
+        internal bool HasResult(string key) =>
+            cachedKey == key && EditorApplication.timeSinceStartup - completedAt < ttlSeconds;
+
         internal void Request(string key, Func<T> work, Action<T, bool> onResult,
-            Func<bool> stillCurrent, bool force = false, Action<Exception> onFailure = null)
+            Func<bool> stillCurrent, bool force = false, Action<Exception> onFailure = null, Action onOutdated = null)
         {
             if (!attached) return;
             if (requestedKey != key || force) Invalidate();
@@ -48,7 +53,8 @@ namespace MCPForUnity.Editor.Helpers
             apply = onResult;
             isCurrent = stillCurrent;
             this.onFailure = onFailure;
-            if (!force && cachedKey == key && EditorApplication.timeSinceStartup - completedAt < ttlSeconds)
+            this.onOutdated = onOutdated;
+            if (!force && HasResult(key))
             {
                 if (stillCurrent()) onResult(cached, false);
                 return;
@@ -81,7 +87,8 @@ namespace MCPForUnity.Editor.Helpers
             EditorApplication.update -= Poll;
             var completed = task;
             task = null;
-            bool current = attached && runningGeneration == generation && isCurrent();
+            bool latest = attached && runningGeneration == generation;
+            bool current = latest && isCurrent();
             try
             {
                 T result = completed.GetAwaiter().GetResult();
@@ -106,6 +113,8 @@ namespace MCPForUnity.Editor.Helpers
                     }
                 }
             }
+            // Nothing else may ask again after a setting changed, so the display would keep waiting.
+            if (latest && !current) onOutdated?.Invoke();
             if (attached && pendingWork != null) Start();
         }
     }

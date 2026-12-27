@@ -66,10 +66,10 @@ namespace MCPForUnity.Editor.Helpers
                 unityMCP["args"] = args;
 
                 // Add Windows-specific environment configuration for stdio mode
-                if (context != null ? context.Platform == RuntimePlatform.WindowsEditor : MCPServiceLocator.Platform.IsWindows())
+                if (context?.IsWindows ?? MCPServiceLocator.Platform.IsWindows())
                 {
                     var envTable = new TomlTable { IsInline = true };
-                    envTable["SystemRoot"] = new TomlString { Value = context?.SystemRoot ?? MCPServiceLocator.Platform.GetSystemRoot() };
+                    envTable["SystemRoot"] = new TomlString { Value = context != null ? context.SystemRoot : MCPServiceLocator.Platform.GetSystemRoot() };
                     unityMCP["env"] = envTable;
                 }
 

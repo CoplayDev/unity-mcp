@@ -544,9 +544,11 @@ namespace MCPForUnity.Editor.Helpers
         /// <summary>
         /// Returns true if the server URL is a local path (file:// or absolute path).
         /// </summary>
-        public static bool IsLocalServerPath()
+        public static bool IsLocalServerPath() => IsLocalServerPath(GetMcpServerPackageSource());
+
+        /// <summary>Pure refresh variant for a captured package source.</summary>
+        internal static bool IsLocalServerPath(string fromUrl)
         {
-            string fromUrl = GetMcpServerPackageSource();
             if (string.IsNullOrEmpty(fromUrl))
                 return false;
 

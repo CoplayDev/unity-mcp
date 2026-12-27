@@ -24,7 +24,7 @@ namespace MCPForUnity.Editor.Helpers
         internal WindowPathResolution Paths;
         internal string DevFlags;
         internal IReadOnlyList<string> DevFlagList;
-        internal bool HasProjectDirOverride, HasBackup;
+        internal bool HasProjectDirOverride, HasBackup, IsWindows;
         private Func<WindowPathResolution> resolvePaths;
         internal string Key { get; private set; }
         /// <summary>Main thread only. False once a captured setting has changed.</summary>
@@ -78,6 +78,7 @@ namespace MCPForUnity.Editor.Helpers
                 UnityProjectDir = projectDir,
                 ProjectDir = projectDir,
                 Platform = Application.platform,
+                IsWindows = MCPServiceLocator.Platform.IsWindows(),
                 SystemRoot = MCPServiceLocator.Platform.GetSystemRoot(),
                 ForceRefresh = EditorPrefs.GetBool(EditorPrefKeys.DevModeForceServerRefresh, false),
                 ProjectScopedTools = EditorPrefs.GetBool(EditorPrefKeys.ProjectScopedToolsLocalHttp, true),
@@ -111,24 +112,26 @@ namespace MCPForUnity.Editor.Helpers
         internal WindowRefreshContext Resolve()
         {
             Paths = resolvePaths();
-            if (string.IsNullOrEmpty(PackageVersion))
-            {
-                string jsonPath = Path.Combine(PackageRoot ?? string.Empty, "package.json");
-                PackageVersion = File.Exists(jsonPath) ? JObject.Parse(File.ReadAllText(jsonPath))["version"]?.ToString() : "unknown";
-            }
+            if (string.IsNullOrEmpty(PackageVersion)) PackageVersion = ReadPackageVersion(PackageRoot);
             PackageSource = AssetPathUtility.ResolveMcpServerPackageSource(SourceOverride, PackageVersion);
             HasProjectDirOverride = !string.IsNullOrEmpty(ProjectDirOverride) && Directory.Exists(ProjectDirOverride);
             if (HasProjectDirOverride) ProjectDir = ProjectDirOverride;
             HasBackup = !string.IsNullOrEmpty(BackupPath) && Directory.Exists(BackupPath);
             DeployTarget = !string.IsNullOrEmpty(PackageRoot) && Directory.Exists(PackageRoot)
                 ? PackageRoot.Replace('\\', '/') : "Not found (check Packages/manifest.json)";
-            bool localSource = PackageSource.StartsWith("file://", StringComparison.OrdinalIgnoreCase) || Path.IsPathRooted(PackageSource);
-            bool force = ForceRefresh || localSource;
+            bool force = ForceRefresh || AssetPathUtility.IsLocalServerPath(PackageSource);
             // A cache check must not run a different executable when an explicit override failed.
             bool offline = !force && !Paths.HasFallback && ProbeOfflineCache(Paths.UvxPath, QuotedFromArgs);
             DevFlags = AssetPathUtility.GetUvxDevFlags(force, offline);
             DevFlagList = DevFlags.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             return this;
+        }
+
+        private static string ReadPackageVersion(string packageRoot)
+        {
+            if (string.IsNullOrEmpty(packageRoot)) return "unknown";
+            try { return JObject.Parse(File.ReadAllText(Path.Combine(packageRoot, "package.json")))["version"]?.ToString() ?? "unknown"; }
+            catch (Exception) { return "unknown"; }
         }
 
         private static readonly object OfflineLock = new object();

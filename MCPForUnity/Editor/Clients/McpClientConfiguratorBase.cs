@@ -21,6 +21,12 @@ namespace MCPForUnity.Editor.Clients
         protected McpClient client;
         internal WindowRefreshContext RefreshContext { get; private set; }
 
+        /// <summary>
+        /// Another package's configurator may use main-thread APIs in the methods it overrides, so the window
+        /// checks it on the main thread.
+        /// </summary>
+        internal virtual bool RefreshesOnWorker => GetType().Assembly == typeof(McpClientConfiguratorBase).Assembly;
+
         internal Func<ClientRefreshResult> CaptureRefresh(WindowRefreshContext context)
         {
             // CheckStatus implementations use their own model. No background result can
@@ -715,6 +721,9 @@ namespace MCPForUnity.Editor.Clients
     public abstract class ClaudeCliMcpConfigurator : McpClientConfiguratorBase
     {
         public ClaudeCliMcpConfigurator(McpClient client) : base(client) { }
+
+        // CLI checks have always run on a worker, for every subclass.
+        internal override bool RefreshesOnWorker => true;
 
         public override bool SupportsAutoConfigure => true;
         public override string GetConfigureActionLabel() => client.status == McpStatus.Configured ? "Unregister" : "Configure";

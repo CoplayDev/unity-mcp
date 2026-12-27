@@ -120,21 +120,21 @@ namespace MCPForUnityTests.Editor.Windows
         public IEnumerator SettingsChangedWithoutAnotherRequest_DoNotApplyStaleResult()
         {
             var refresh = new EditorAsyncRefresh<int>(window.rootVisualElement, 30);
-            int started = 0, completed = 0, applied = 0;
+            int started = 0, applied = 0, outdated = 0;
             bool sameSettings = true;
-            refresh.Request("old", () =>
+            Action ask = null;
+            ask = () => refresh.Request(sameSettings ? "old" : "new", () =>
             {
-                Interlocked.Increment(ref started);
                 release.Wait(5000);
-                Interlocked.Increment(ref completed);
-                return 1;
-            }, (value, _) => applied = value, () => sameSettings);
-            yield return WaitFor(() => Volatile.Read(ref started) == 1);
+                return Interlocked.Increment(ref started);
+            }, (value, _) => applied = value, () => sameSettings || outdated == 1,
+                onOutdated: () => { outdated++; ask(); });
+            ask();
             sameSettings = false;
             release.Set();
-            yield return WaitFor(() => Volatile.Read(ref completed) == 1);
-            for (int i = 0; i < 3; i++) yield return null;
-            Assert.AreEqual(0, applied);
+            yield return WaitFor(() => applied != 0);
+            Assert.AreEqual(2, applied, "The result for the earlier settings was applied.");
+            Assert.AreEqual(1, outdated, "The display must ask again exactly once.");
         }
 
         [UnityTest]

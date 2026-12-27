@@ -275,7 +275,7 @@ When the window refreshes, it runs `CheckStatus(false)`, `GetConfigPath`, `GetMa
 `CurrentTransport`, `UvxCommandParts` and `GetUvxPathOrError()` instead of `HttpEndpointUtility`,
 `AssetPathUtility` or `MCPServiceLocator`. If the check reports an outdated entry, the window then
 calls `CheckStatus(true)` on the main thread so the entry can be updated. CLI-managed clients are
-only checked.
+only checked. Configurators from other packages are checked on the main thread.
 
 ### 5. Verify in Unity
 

@@ -65,7 +65,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private EditorAsyncRefresh<bool> localServerRefresh;
         private EditorAsyncRefresh<Tuple<string, string>> commandRefresh;
         internal Func<string, bool> LocalServerProbe = ServerManagementService.IsLocalHttpServerReachable;
-        private string localProbeKey;
+        private string localProbeKey, shownCommandKey;
         private bool hasLocalProbeResult;
         private int connectionEpoch;
         private bool lastLocalServerRunning;
@@ -513,6 +513,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             if (!useHttp || !httpLocalSelected)
             {
                 commandRefresh?.Invalidate();
+                shownCommandKey = null;
                 httpServerCommandSection.style.display = DisplayStyle.None;
                 httpServerCommandField.value = string.Empty;
                 httpServerCommandField.tooltip = string.Empty;
@@ -533,6 +534,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             if (!isLocalHttpUrlAllowed)
             {
                 commandRefresh?.Invalidate();
+                shownCommandKey = null;
                 httpServerCommandField.value = string.Empty;
                 httpServerCommandField.tooltip = string.Empty;
                 httpServerCommandField.SetEnabled(false);
@@ -554,15 +556,34 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 httpServerCommandHint.RemoveFromClassList("http-local-url-error");
             }
 
+            var server = MCPServiceLocator.Server;
+            if (server is not ServerManagementService { UsesDefaultCommand: true })
+            {
+                // A replaced service builds its own command.
+                bool available = server.TryGetLocalHttpServerCommand(out string replacedCommand, out string replacedError);
+                ApplyHttpServerCommand(available ? replacedCommand : null, replacedError);
+                return;
+            }
+
             var context = WindowRefreshContext.Capture();
+            // The command on screen belongs to earlier settings. Do not offer it for copying.
+            if (shownCommandKey != context.Key) ApplyHttpServerCommand(null, "Checking...");
             commandRefresh ??= new EditorAsyncRefresh<Tuple<string, string>>(Root, 30);
             commandRefresh.Request(context.Key, () =>
             {
                 context.Resolve();
                 new ServerCommandBuilder().TryBuildCommand(context, out _, out _, out string command, out string error);
                 return Tuple.Create(command, error);
-            }, (result, _) => ApplyHttpServerCommand(result.Item1, result.Item2),
-                () => IsHttpLocalSelected() && TryGetLocalHttpLaunchPolicy(out _, out _) && context.IsCurrent);
+            }, (result, _) =>
+            {
+                ApplyHttpServerCommand(result.Item1, result.Item2);
+                shownCommandKey = context.Key;
+            }, () => IsHttpLocalSelected() && TryGetLocalHttpLaunchPolicy(out _, out _) && context.IsCurrent,
+                onFailure: _ =>
+                {
+                    ApplyHttpServerCommand(null, null);
+                    shownCommandKey = null;
+                }, onOutdated: UpdateHttpServerCommandDisplay);
         }
 
         private void ApplyHttpServerCommand(string command, string error)
@@ -663,13 +684,14 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 string url = HttpEndpointUtility.GetLocalBaseUrl();
                 var probe = LocalServerProbe;
                 var server = MCPServiceLocator.Server;
+                localServerRefresh ??= new EditorAsyncRefresh<bool>(Root, 0.75);
                 if (server.GetType() != typeof(ServerManagementService))
                 {
-                    // Only the built-in probe is known to be safe on a worker. Ask a replaced service on this thread.
-                    bool reachable = server.IsLocalHttpServerReachable();
+                    // Only the built-in probe is known to be safe on a worker. Ask a replaced service on this
+                    // thread, at the same interval.
+                    bool reachable = localServerRefresh.HasResult(key) ? lastLocalServerRunning : server.IsLocalHttpServerReachable();
                     probe = _ => reachable;
                 }
-                localServerRefresh ??= new EditorAsyncRefresh<bool>(Root, 0.75);
                 localServerRefresh.Request(key, () => probe(url), (running, fresh) =>
                 {
                     lastLocalServerRunning = running;
@@ -802,6 +824,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             {
                 stoppingHttpServer = false;
                 httpServerToggleInProgress = false;
+                // A probe from before the server started or stopped would show the wrong action.
+                InvalidateConnectionRefresh();
                 RefreshHttpUi();
                 UpdateConnectionStatus();
             }

@@ -54,6 +54,10 @@ namespace MCPForUnity.Editor.Services
             _terminalLauncher = terminalLauncher ?? new TerminalLauncher();
         }
 
+        /// <summary>False when a derived service or an injected builder makes its own command.</summary>
+        internal bool UsesDefaultCommand => GetType() == typeof(ServerManagementService)
+            && _commandBuilder.GetType() == typeof(ServerCommandBuilder);
+
         private string QuoteIfNeeded(string s)
         {
             return _commandBuilder.QuoteIfNeeded(s);
