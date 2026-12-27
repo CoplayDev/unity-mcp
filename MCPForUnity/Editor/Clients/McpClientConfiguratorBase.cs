@@ -459,13 +459,8 @@ namespace MCPForUnity.Editor.Clients
                     return;
                 }
 
-                var root = JsonConvert.DeserializeObject<JToken>(File.ReadAllText(path)) as JObject;
-                if (root == null)
-                {
-                    client.SetStatus(McpStatus.NotConfigured);
-                    client.configuredTransport = Models.ConfiguredTransport.Unknown;
-                    return;
-                }
+                string original = File.ReadAllText(path);
+                var root = McpConfigurationHelper.ParseJsonConfig(original);
 
                 bool removed = false;
                 if (client.IsVsCodeLayout)
@@ -480,10 +475,8 @@ namespace MCPForUnity.Editor.Clients
                     if ((root.SelectToken(containerKey) as JObject)?.Remove("unityMCP") == true) removed = true;
                 }
 
-                if (removed)
-                {
-                    File.WriteAllText(path, root.ToString(Formatting.Indented));
-                }
+                if (removed && !McpConfigurationHelper.TryWriteJsonConfig(path, original, root))
+                    throw new InvalidDataException("The configuration changed. Check the latest settings and try again.");
 
                 client.SetStatus(McpStatus.NotConfigured);
                 client.configuredTransport = Models.ConfiguredTransport.Unknown;

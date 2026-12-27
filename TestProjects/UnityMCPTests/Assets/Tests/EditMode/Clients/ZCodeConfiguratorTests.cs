@@ -28,8 +28,12 @@ namespace MCPForUnityTests.Editor.Clients
         [SetUp]
         public void SetUp()
         {
-            foreach (string key in new[] { EditorPrefKeys.HttpTransportScope, EditorPrefKeys.HttpBaseUrl })
+            foreach (string key in new[] { EditorPrefKeys.HttpTransportScope, EditorPrefKeys.HttpBaseUrl,
+                         EditorPrefKeys.HttpRemoteBaseUrl, EditorPrefKeys.GitUrlOverride, EditorPrefKeys.UvxPathOverride })
+            {
                 _savedPrefs[key] = EditorPrefs.HasKey(key) ? EditorPrefs.GetString(key) : null;
+                EditorPrefs.DeleteKey(key);
+            }
             _hadLock = EditorPrefs.HasKey(EditorPrefKeys.LockCursorConfig);
             _locked = EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false);
             EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "local");
@@ -138,6 +142,36 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual("other-server", (string)root["mcp"]["servers"]["other"]["command"]);
             Assert.AreEqual("dark", (string)root["theme"]);
             Assert.IsTrue((bool)root["mcp"]["setting"]);
+        }
+
+        [Test]
+        public void Unregister_KeepsUnrelatedValuesAsWritten()
+        {
+            var configurator = new TempZCodeConfigurator(Path.Combine(_tempDir, "config.json"));
+            File.WriteAllText(configurator.GetConfigPath(),
+                "{\"lastOpened\":\"2026-12-27T10:00:00.000Z\",\"mcp\":{\"servers\":{\"other\":{\"command\":\"other-server\"},\"unityMCP\":{\"url\":\"http://127.0.0.1:8080/mcp\"}}}}");
+
+            configurator.Unregister();
+
+            string updated = File.ReadAllText(configurator.GetConfigPath());
+            StringAssert.DoesNotContain("unityMCP", updated);
+            StringAssert.Contains("other-server", updated);
+            StringAssert.Contains("\"2026-12-27T10:00:00.000Z\"", updated);
+            CollectionAssert.AreEqual(new[] { configurator.GetConfigPath() }, Directory.GetFileSystemEntries(_tempDir));
+        }
+
+        [Test]
+        public void Unregister_LeavesAnUnreadableFileAlone()
+        {
+            var configurator = new TempZCodeConfigurator(Path.Combine(_tempDir, "config.json"));
+            const string halfSaved = "{\"mcp\":{\"servers\":{\"unityMCP\":{\"url\":\"http://127.0.0.1:8080/mcp\"},\"other\":{\"command\":";
+            File.WriteAllText(configurator.GetConfigPath(), halfSaved);
+            configurator.Client.SetStatus(McpStatus.Configured);
+
+            Assert.Throws<InvalidOperationException>(() => configurator.Unregister());
+
+            Assert.AreEqual(halfSaved, File.ReadAllText(configurator.GetConfigPath()));
+            Assert.AreEqual(McpStatus.Configured, configurator.Status);
         }
 
         [Test]
