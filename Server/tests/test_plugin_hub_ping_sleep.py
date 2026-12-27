@@ -42,6 +42,7 @@ async def test_a_sleep_longer_than_the_timeout_pings_instead_of_closing(hub):
 
     ws.close.assert_not_called()
     ws.send_json.assert_awaited_once()
+    assert PluginHub._last_pong[SESSION] == 1000.0  # no actual response
 
 
 @pytest.mark.asyncio
@@ -64,3 +65,31 @@ async def test_after_a_sleep_a_silent_client_is_closed_one_timeout_later(hub):
 
     ws.close.assert_awaited_once_with(code=1001)
     assert ws.send_json.await_count == 3  # the ping after waking, then at 10 s and 20 s
+
+
+@pytest.mark.asyncio
+async def test_repeated_delayed_ticks_do_not_keep_a_dead_connection_alive(hub):
+    ws, _clock, steps = hub
+    steps.extend([540.0, 25.0, 25.0])
+
+    await PluginHub._ping_loop(SESSION, ws)
+
+    ws.close.assert_awaited_once_with(code=1001)
+    ws.send_json.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_real_pong_allows_another_sleep(hub):
+    ws, clock, steps = hub
+    steps.extend([540.0, 540.0])
+
+    async def reply(_message):
+        clock[0] += 0.1
+        PluginHub._last_pong[SESSION] = clock[0]
+
+    ws.send_json.side_effect = reply
+
+    await PluginHub._ping_loop(SESSION, ws)
+
+    ws.close.assert_not_called()
+    assert ws.send_json.await_count == 2
