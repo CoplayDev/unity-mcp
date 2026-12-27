@@ -99,6 +99,24 @@ def info(path: str, preview: bool):
     click.echo(format_output(result, config.format))
 
 
+def _finish_bundle_read(result: dict[str, Any], format_type: str) -> None:
+    """Print the reply. Exit with 1 unless Unity completed the read, so that a script notices."""
+    # Unity wraps the tool's reply in {"status", "result"}, and /api/command passes that on as is.
+    reply = result.get("result") or result
+    data = reply.get("data")
+    if format_type == "text" and reply.get("success") and isinstance(data, dict):
+        # The generic text output cuts long paths off and leaves out the middle of a page.
+        lines = [f"{key}: {value}" for key, value in data.items() if key != "entries"]
+        for entry in data.get("entries") or []:
+            size = "" if entry.get("sizeBytes") is None else f" ({entry['sizeBytes']} bytes)"
+            lines.append(f"[{entry.get('type')}] {entry.get('path') or entry.get('name')}{size}")
+        click.echo("\n".join(lines))
+    else:
+        click.echo(format_output(result, format_type))
+    if not reply.get("success"):
+        sys.exit(1)
+
+
 @asset.command("bundles")
 @click.argument("path")
 @click.option("--limit", "-l", default=25, type=click.IntRange(1, 200), help="Entries per page (1-200).")
@@ -114,7 +132,7 @@ def bundles(path: str, limit: int, page: int):
         "action": "list_asset_bundles", "path": path,
         "pageSize": limit, "pageNumber": page,
     }, config)
-    click.echo(format_output(result, config.format))
+    _finish_bundle_read(result, config.format)
 
 
 @asset.command("bundle-info")
@@ -132,7 +150,7 @@ def bundle_info(path: str, limit: int, page: int):
         "action": "get_asset_bundle_info", "path": path,
         "pageSize": limit, "pageNumber": page,
     }, config)
-    click.echo(format_output(result, config.format))
+    _finish_bundle_read(result, config.format)
 
 
 @asset.command("create")

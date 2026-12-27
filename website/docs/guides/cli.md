@@ -297,7 +297,7 @@ unity-mcp asset search "*.mat" --path "Assets/Materials"
 # Get asset info
 unity-mcp asset info "Assets/Materials/Red.mat"
 
-# Browse built AssetBundles (read-only, project-local paths)
+# Browse built AssetBundles (read-only, project-local paths; exit status 1 if Unity refuses)
 unity-mcp asset bundles "Builds/AssetBundles" --limit 25
 unity-mcp asset bundle-info "Builds/AssetBundles/characters" --page 1
 
