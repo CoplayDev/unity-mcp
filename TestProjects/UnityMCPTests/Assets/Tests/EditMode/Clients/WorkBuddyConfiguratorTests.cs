@@ -130,6 +130,19 @@ namespace MCPForUnityTests.Editor.Clients
         }
 
         [Test]
+        public void CheckStatus_TruncatedJsonIsReportedAndNotRefreshed()
+        {
+            EditorConfigurationCache.Instance.SetUseHttpTransport(true);
+            var configurator = new TempWorkBuddyConfigurator(Path.Combine(_tempDir, "mcp.json"));
+            // Closing the last brace automatically would save "theme" inside "mcpServers".
+            const string truncatedJson = "{\"mcpServers\":{\"unityMCP\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:1/mcp\"},\"theme\":\"dark\"}";
+            File.WriteAllText(configurator.GetConfigPath(), truncatedJson);
+
+            Assert.AreEqual(McpStatus.Error, configurator.CheckStatus(attemptAutoRewrite: true));
+            Assert.AreEqual(truncatedJson, File.ReadAllText(configurator.GetConfigPath()));
+        }
+
+        [Test]
         public void Configure_UnreadableExistingFileIsLeftUnchanged()
         {
             var configurator = new TempWorkBuddyConfigurator(Path.Combine(_tempDir, "mcp.json"));

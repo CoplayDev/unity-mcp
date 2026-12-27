@@ -61,6 +61,8 @@ namespace MCPForUnity.Editor.Helpers
         internal static JObject ParseJsonConfig(string json)
         {
             if (string.IsNullOrWhiteSpace(json)) return new JObject();
+            // Deserializing to JObject accepts a file that ends before its closing braces.
+            JToken.Parse(json);
             return JsonConvert.DeserializeObject<JObject>(json, new JsonSerializerSettings { DateParseHandling = DateParseHandling.None })
                 ?? throw new JsonException("Expected a JSON object.");
         }
