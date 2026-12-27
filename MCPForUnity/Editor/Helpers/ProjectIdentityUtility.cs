@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -20,12 +21,15 @@ namespace MCPForUnity.Editor.Helpers
         private static string _cachedProjectName = "Unknown";
         private static string _cachedProjectHash = "default";
         private static string _fallbackSessionId;
+        private static readonly Dictionary<string, string> PendingLocalSessions = new();
+        private static string _pendingSessionId;
         private static bool _cacheScheduled;
 
         static ProjectIdentityUtility()
         {
             ScheduleCacheRefresh();
             EditorApplication.projectChanged += ScheduleCacheRefresh;
+            AssemblyReloadEvents.beforeAssemblyReload += PersistSessionIds;
         }
 
         private static void ScheduleCacheRefresh()
@@ -125,30 +129,57 @@ namespace MCPForUnity.Editor.Helpers
             }
         }
 
-        /// <summary>
-        /// Persists a server-assigned session id.
-        /// Safe to call from background threads.
-        /// </summary>
-        public static void SetSessionId(string sessionId)
+        // A wildcard listener can be reached through different loopback aliases.
+        // Only local endpoints share this lookup. The launch and session are verified separately.
+        private static string LocalSessionKey(Uri origin)
         {
-            if (string.IsNullOrEmpty(sessionId))
+            var local = HttpEndpointUtility.GetLocalOrigin(origin?.OriginalString);
+            return local == null ? null : $"{SessionPrefKey}.{local.Scheme}.{local.Port}";
+        }
+
+        // The socket thread can receive an ACK just before quit, with no editor tick left.
+        public static void SetSessionId(string sessionId, Uri localOrigin = null)
+        {
+            if (string.IsNullOrEmpty(sessionId)) return;
+
+            string key = LocalSessionKey(localOrigin);
+            lock (PendingLocalSessions)
             {
-                return;
+                if (key != null) PendingLocalSessions[key] = sessionId;
+                _pendingSessionId = sessionId;
             }
 
-            EditorApplication.delayCall += () =>
+            EditorApplication.delayCall += PersistSessionIds;
+        }
+
+        internal static void PersistSessionIds()
+        {
+            try
             {
-                try
+                string latest;
+                lock (PendingLocalSessions)
                 {
-                    string projectHash = GetProjectHash();
-                    string projectSpecificKey = $"{SessionPrefKey}_{projectHash}";
-                    EditorPrefs.SetString(projectSpecificKey, sessionId);
+                    latest = _pendingSessionId;
+                    if (latest == null) return;
+                    foreach (var session in PendingLocalSessions)
+                        SessionState.SetString(session.Key, session.Value);
+                    PendingLocalSessions.Clear();
+                    _pendingSessionId = null;
                 }
-                catch (Exception ex)
-                {
-                    McpLog.Warn($"Failed to persist session ID: {ex.Message}");
-                }
-            };
+                EditorPrefs.SetString($"{SessionPrefKey}_{GetProjectHash()}", latest);
+            }
+            catch (Exception ex)
+            {
+                McpLog.Warn($"Failed to persist session ID: {ex.Message}");
+            }
+        }
+
+        internal static string GetLocalSessionId(Uri origin)
+        {
+            string key = LocalSessionKey(origin);
+            if (key == null) return "";
+            lock (PendingLocalSessions)
+                return PendingLocalSessions.TryGetValue(key, out string id) ? id : SessionState.GetString(key, "");
         }
 
         /// <summary>

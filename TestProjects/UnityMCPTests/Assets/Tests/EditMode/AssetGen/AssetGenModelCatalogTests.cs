@@ -71,7 +71,7 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.AreEqual("fal-ai/flux-2", AssetGenModelCatalog.DefaultModelId("fal", "image"));
             Assert.AreEqual("fal-ai/stable-audio-25/text-to-audio", AssetGenModelCatalog.DefaultModelId("fal", "audio"));
             Assert.AreEqual("v3.1-20260211", AssetGenModelCatalog.DefaultModelId("tripo", "model"));
-            Assert.AreEqual("meshy-6", AssetGenModelCatalog.DefaultModelId("meshy", "model"));
+            Assert.AreEqual("latest", AssetGenModelCatalog.DefaultModelId("meshy", "model"));
             Assert.IsNull(AssetGenModelCatalog.DefaultModelId("nope", "audio"), "unknown provider => null, not a throw");
         }
 
@@ -85,6 +85,14 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.AreEqual(MeshyAdapter.DefaultModel, AssetGenModelCatalog.DefaultModelId("meshy", "model"));
             Assert.AreEqual(FalAdapter.DefaultModel, AssetGenModelCatalog.DefaultModelId("fal", "image"));
             Assert.AreEqual(FalAudioAdapter.DefaultModel, AssetGenModelCatalog.DefaultModelId("fal", "audio"));
+        }
+
+        [Test]
+        public void Curated_HasMeshyModels()
+        {
+            CollectionAssert.AreEquivalent(
+                new[] { "latest", "meshy-7.1", "meshy-t2.5", "meshy-6" },
+                AssetGenModelCatalog.ForProvider("meshy", "model").Select(e => e.Id));
         }
 
         [Test]

@@ -57,6 +57,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
         private bool connectionToggleInProgress;
         private bool httpServerToggleInProgress;
+        private bool stoppingHttpServer;
         private Task verificationTask;
         private string lastHealthStatus;
         private int consecutiveVerifyFailures;
@@ -653,7 +654,11 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             // Session lifecycle is handled by the separate connectionToggleButton.
             bool shouldShowStop = localServerRunning;
             // While we are launching+connecting and the server isn't up yet, show a transient "Starting…" label.
-            if (httpServerToggleInProgress && !localServerRunning)
+            if (stoppingHttpServer)
+            {
+                startHttpServerButton.text = "Stopping…";
+            }
+            else if (httpServerToggleInProgress && !localServerRunning)
             {
                 startHttpServerButton.text = "Starting…";
             }
@@ -679,6 +684,21 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             UpdateHttpServerCommandDisplay();
         }
 
+        internal static async Task<bool> StopHttpServerAsync(IServerManagementService server, IBridgeControlService bridgeService)
+        {
+            // A refused stop must not disconnect a healthy bridge. The user can also
+            // switch transports or start another session while the original PID exits.
+            var session = MCPServiceLocator.TransportManager.GetState(TransportMode.Http);
+            // Derived services can reimplement the synchronous interface method.
+            bool stopped = server.GetType() == typeof(ServerManagementService)
+                ? await ((ServerManagementService)server).StopLocalHttpServerAsync()
+                : server.StopLocalHttpServer();
+            if (stopped && bridgeService.ActiveMode == TransportMode.Http && bridgeService.IsRunning
+                && ReferenceEquals(session, MCPServiceLocator.TransportManager.GetState(TransportMode.Http)))
+                await bridgeService.StopAsync();
+            return stopped;
+        }
+
         private async void OnHttpServerToggleClicked()
         {
             if (httpServerToggleInProgress)
@@ -697,19 +717,17 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
                 if (serverRunning)
                 {
-                    // Stop Server: end session first (if active), then stop the server.
-                    if (bridgeService.IsRunning)
-                    {
-                        await bridgeService.StopAsync();
-                    }
-                    bool stopped = MCPServiceLocator.Server.StopLocalHttpServer();
+                    stoppingHttpServer = true;
+                    UpdateStartHttpButtonState();
+                    HttpAutoStartHandler.CancelPendingReconnect();
+                    bool stopped = await StopHttpServerAsync(MCPServiceLocator.Server, bridgeService);
                     if (stopped)
                     {
                         McpLog.Info("Server stopped");
                     }
                     else
                     {
-                        McpLog.Warn("Failed to stop HTTP server or no server was running");
+                        McpLog.Warn("Could not confirm HTTP server shutdown. If you started it manually, stop it in its terminal.");
                     }
                 }
                 else
@@ -746,6 +764,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             }
             finally
             {
+                stoppingHttpServer = false;
                 httpServerToggleInProgress = false;
                 RefreshHttpUi();
                 UpdateConnectionStatus();

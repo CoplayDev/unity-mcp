@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Clients.Configurators;
@@ -131,7 +130,7 @@ namespace MCPForUnityTests.Editor.Clients
                 CollectionAssert.Contains(unity["args"].ToObject<string[]>(), "stdio");
                 Assert.IsNull(unity["url"]);
             }
-            Assert.AreEqual(!http, ConfigUsesStdio(configurator.Client));
+            Assert.AreEqual(!http, configurator.HasManagedStdio());
 
             configurator.Unregister();
             root = JObject.Parse(File.ReadAllText(configurator.GetConfigPath()));
@@ -162,7 +161,7 @@ namespace MCPForUnityTests.Editor.Clients
             var root = JObject.Parse(File.ReadAllText(path));
             Assert.IsNotNull(root[container]?["unityMCP"]);
             Assert.AreEqual(McpStatus.Configured, configurator.CheckStatus(attemptAutoRewrite: false));
-            Assert.IsTrue(ConfigUsesStdio(client));
+            Assert.IsTrue(configurator.HasManagedStdio());
             configurator.Unregister();
             root = JObject.Parse(File.ReadAllText(path));
             Assert.IsNull(root[container]?["unityMCP"]);
@@ -246,13 +245,6 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(McpStatus.Configured, configurator.Status);
             CollectionAssert.AreEqual(original, File.ReadAllBytes(configurator.AgentsConfigPath));
             Assert.IsEmpty(ZCodeConfigurator.GetShadowedServerNames(configurator.GetConfigPath(), configurator.AgentsConfigPath));
-        }
-
-        private static bool ConfigUsesStdio(McpClient client)
-        {
-            var migration = typeof(McpClient).Assembly.GetType("MCPForUnity.Editor.Migrations.StdIoVersionMigration");
-            var method = migration.GetMethod("JsonConfigUsesStdIo", BindingFlags.NonPublic | BindingFlags.Static);
-            return (bool)method.Invoke(null, new object[] { client });
         }
 
         private sealed class TempZCodeConfigurator : ZCodeConfigurator
