@@ -1,51 +1,13 @@
-using System;
-using System.Linq;
-using System.Reflection;
+using System.Collections.Generic;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Runtime.Serialization;
-using Newtonsoft.Json;
 using NUnit.Framework;
 using UnityEngine;
 
 namespace MCPForUnityTests.Editor.Helpers
 {
-    /// <summary>
-    /// Tests for TransformHandleConverter, which writes UnityEngine.TransformHandle
-    /// (Unity 6+) as null instead of letting reflection-based serialization enumerate
-    /// the handle's children - that enumeration throws NullReferenceException once the
-    /// underlying object is destroyed (a live race when component data is read during
-    /// play mode while scripts Destroy() objects).
-    /// The type is resolved by reflection so this file compiles on every Unity version
-    /// the package supports; handle-specific tests self-ignore where the type is absent.
-    /// </summary>
     public class TransformHandleConverterTests
     {
-        private JsonSerializerSettings _settings;
-
-        [SetUp]
-        public void SetUp()
-        {
-            _settings = new JsonSerializerSettings
-            {
-                Converters = { new TransformHandleConverter() }
-            };
-        }
-
-        private static Type TransformHandleType =>
-            typeof(Transform).Assembly.GetType("UnityEngine.TransformHandle");
-
-        // Finds a public instance property on Transform that returns a TransformHandle,
-        // which is how the GameObjectSerializer's reflection walk encounters one.
-        private static object GetHandleFor(Transform transform)
-        {
-            Type handleType = TransformHandleType;
-            if (handleType == null) return null;
-
-            PropertyInfo handleProperty = typeof(Transform)
-                .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                .FirstOrDefault(p => p.PropertyType == handleType);
-            return handleProperty?.GetValue(transform);
-        }
-
         [Test]
         public void CanConvert_RejectsUnrelatedTypes()
         {
@@ -57,50 +19,61 @@ namespace MCPForUnityTests.Editor.Helpers
         }
 
         [Test]
-        public void CanConvert_MatchesTransformHandleByName()
+        public void GetComponentData_Terrain_WritesNullForTransformHandle()
         {
-            Type handleType = TransformHandleType;
-            if (handleType == null)
-                Assert.Ignore("UnityEngine.TransformHandle does not exist on this Unity version.");
+            if (typeof(Terrain).GetProperty("transformHandle") == null)
+                Assert.Ignore("Terrain has no transformHandle on this Unity version.");
 
-            Assert.That(new TransformHandleConverter().CanConvert(handleType), Is.True);
-        }
-
-        [Test]
-        public void Serialize_LiveHandle_WritesNull()
-        {
-            var go = new GameObject("TransformHandleConverterTests_Live");
+            // Transform itself uses a special serializer. Terrain exercises the reflection path.
+            var data = new TerrainData { heightmapResolution = 33 };
+            GameObject terrain = null;
             try
             {
-                object handle = GetHandleFor(go.transform);
-                if (handle == null)
-                    Assert.Ignore("No TransformHandle-returning property on this Unity version.");
-
-                string json = JsonConvert.SerializeObject(handle, _settings);
-                Assert.That(json, Is.EqualTo("null"));
+                terrain = Terrain.CreateTerrainGameObject(data);
+                var properties = GetProperties(terrain.GetComponent<Terrain>());
+                Assert.That(properties["transformHandle"], Is.Null);
             }
             finally
             {
-                UnityEngine.Object.DestroyImmediate(go);
+                Object.DestroyImmediate(terrain);
+                Object.DestroyImmediate(data);
             }
         }
 
         [Test]
-        public void Serialize_HandleOfDestroyedObject_DoesNotThrow()
+        public void GetComponentData_HandleOfDestroyedObject_WritesNull()
         {
-            // The regression: a handle obtained before its object is destroyed. Without
-            // the converter, serializing it enumerates its children and throws
-            // NullReferenceException from TransformHandle.AssertHandleIsValid.
-            var go = new GameObject("TransformHandleConverterTests_Destroyed");
-            object handle = GetHandleFor(go.transform);
-            UnityEngine.Object.DestroyImmediate(go);
+            var property = typeof(Component).GetProperty("transformHandle");
+            if (property == null)
+                Assert.Ignore("Component has no transformHandle on this Unity version.");
 
-            if (handle == null)
-                Assert.Ignore("No TransformHandle-returning property on this Unity version.");
+            var owner = new GameObject("HandleOwner");
+            try
+            {
+                var holder = owner.AddComponent<TransformHandleHolder>();
+                var target = new GameObject("HandleTarget");
+                target.transform.SetParent(owner.transform);
+                holder.handle = property.GetValue(target.transform);
+                Assert.That(holder.handle, Is.Not.Null);
+                Object.DestroyImmediate(target);
 
-            string json = null;
-            Assert.DoesNotThrow(() => json = JsonConvert.SerializeObject(handle, _settings));
-            Assert.That(json, Is.EqualTo("null"));
+                Assert.That(GetProperties(holder)[nameof(holder.handle)], Is.Null);
+            }
+            finally
+            {
+                Object.DestroyImmediate(owner);
+            }
         }
+
+        private static Dictionary<string, object> GetProperties(Component component)
+        {
+            var result = (Dictionary<string, object>)GameObjectSerializer.GetComponentData(component);
+            return (Dictionary<string, object>)result["properties"];
+        }
+    }
+
+    public sealed class TransformHandleHolder : MonoBehaviour
+    {
+        public object handle;
     }
 }

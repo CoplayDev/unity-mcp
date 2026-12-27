@@ -269,15 +269,9 @@ namespace MCPForUnity.Runtime.Serialization
     }
 
     /// <summary>
-    /// Safe pass-by converter for UnityEngine.TransformHandle (Unity 6+). Reflection-based
-    /// serialization of a handle enumerates its direct children, which throws
-    /// NullReferenceException the moment the underlying object is destroyed (a common race
-    /// when reading component data during play mode while scripts Destroy() objects), and on
-    /// live objects would walk entire child hierarchies of handles. A handle carries no
-    /// serializable identity of its own, so it is written as null. The type is matched by
-    /// name because it does not exist on all Unity versions this package supports.
-    /// Intentionally internal for the same converter-scanner reason as
-    /// UnityEngineObjectConverter below (see issue #1138).
+    /// Write handles as null. Json.NET would otherwise enumerate the transform hierarchy
+    /// or throw if the target has been destroyed. Match by name for older Unity versions
+    /// that lack TransformHandle and keep the converter internal to MCP (see #1138).
     /// </summary>
     internal class TransformHandleConverter : JsonConverter
     {
