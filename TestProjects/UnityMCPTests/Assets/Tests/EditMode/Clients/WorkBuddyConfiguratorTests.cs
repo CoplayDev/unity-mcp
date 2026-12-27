@@ -124,10 +124,9 @@ namespace MCPForUnityTests.Editor.Clients
 
             var error = Assert.Throws<InvalidOperationException>(() => configurator.Configure());
 
-            StringAssert.Contains("Fix its JSON", error.Message);
+            StringAssert.Contains("Check the JSON", error.Message);
             CollectionAssert.AreEqual(original, File.ReadAllBytes(configurator.GetConfigPath()));
-            Assert.IsFalse(File.Exists(configurator.GetConfigPath() + ".tmp"));
-            Assert.IsFalse(File.Exists(configurator.GetConfigPath() + ".backup"));
+            CollectionAssert.AreEqual(new[] { configurator.GetConfigPath() }, Directory.GetFileSystemEntries(_tempDir));
         }
 
         [Test]
@@ -140,8 +139,7 @@ namespace MCPForUnityTests.Editor.Clients
 
             using (new FileStream(configurator.GetConfigPath(), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
-                var error = Assert.Throws<InvalidOperationException>(() => configurator.Configure());
-                StringAssert.Contains("Could not read", error.Message);
+                Assert.Catch<IOException>(() => configurator.Configure());
             }
 
             CollectionAssert.AreEqual(original, File.ReadAllBytes(configurator.GetConfigPath()));
