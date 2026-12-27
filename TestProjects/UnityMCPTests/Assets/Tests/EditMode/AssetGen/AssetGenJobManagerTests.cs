@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using MCPForUnity.Editor.Security;
 using MCPForUnity.Editor.Services.AssetGen;
 using MCPForUnity.Editor.Services.AssetGen.Http;
 using MCPForUnity.Editor.Services.AssetGen.Providers;
@@ -30,6 +31,8 @@ namespace MCPForUnityTests.Editor.AssetGen
         public void SetUp()
         {
             AssetGenJobManager.ResetForTests();
+            AssetGenModelCatalog.ResetForTests(true);
+            AssetGenJobManager.SkipModelVerificationForTests = true;
             Environment.SetEnvironmentVariable(EnvVar, Secret);
             Environment.SetEnvironmentVariable(FalEnvVar, FalSecret);
             _fake = new FakeHttpTransport();
@@ -88,6 +91,30 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.Less(guard, 50, "state machine did not reach a terminal state");
         }
 
+        [TestCase(false), TestCase(true)]
+        public void ImageResult_JpegBytesUseJpgExtension_ForDownloadedAndInlineResults(bool inline)
+        {
+            byte[] jpeg = { 255, 216, 255, 224, 0, 16 };
+            string env = "MCPFORUNITY_OPENROUTER_API_KEY";
+            string old = Environment.GetEnvironmentVariable(env);
+            Environment.SetEnvironmentVariable(env, "test-key");
+            try
+            {
+                _fake.Handler = r => r.Method == "POST" ? Json(inline
+                    ? "{\"choices\":[{\"message\":{\"images\":[{\"image_url\":{\"url\":\"data:image/png;base64," + Convert.ToBase64String(jpeg) + "\"}}]}}]}"
+                    : "{\"response_url\":\"https://queue.fal.run/test/image/requests/r1\"}")
+                    : r.Url.EndsWith("/status") ? Json("{\"status\":\"COMPLETED\"}")
+                    : r.Url.Contains("queue.fal.run") ? Json("{\"images\":[{\"url\":\"https://example.com/image.png\",\"content_type\":\"image/png\"}]}")
+                    : new HttpResult { Status = 200, IsSuccess = true, Body = jpeg };
+                var job = AssetGenJobManager.StartImageGeneration(new ImageGenRequest { Provider = inline ? "openrouter" : "fal", Model = "test/image", Prompt = "cat", OutputFolder = TestFolder });
+                Pump(job.JobId);
+                Assert.AreEqual(AssetGenJobState.Done, job.State, job.Error);
+                StringAssert.EndsWith(".jpg", job.AssetPath);
+                Assert.AreEqual("jpg", job.Format);
+            }
+            finally { Environment.SetEnvironmentVariable(env, old); }
+        }
+
         [Test]
         public void EndToEnd_ReachesDone_WithAssetPath()
         {
@@ -107,6 +134,187 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.IsNotNull(job.AssetPath);
             StringAssert.EndsWith("jobtest.glb", job.AssetPath);
             Assert.AreEqual(1f, job.Progress);
+        }
+
+        private sealed class RodinStore : ISecureKeyStore
+        {
+            public string Value;
+            public bool TryGet(string provider, out string key)
+            {
+                key = provider == "rodin" ? Value : null;
+                return key != null;
+            }
+            public bool Has(string provider) => TryGet(provider, out _);
+            public void Set(string provider, string key) => Assert.Fail("Unexpected key write.");
+            public void Delete(string provider) => Assert.Fail("Unexpected key deletion.");
+        }
+
+        [TestCase(null, null, true)]
+        [TestCase("  ", " ", true)]
+        [TestCase(null, " saved-personal ", false)]
+        [TestCase("  ", " saved-personal ", false)]
+        [TestCase("env-personal", "saved-personal", false)]
+        public void Rodin_ResolvesOnce_AndNeverSwitchesAfterRejection(string envKey, string stored, bool trial)
+        {
+            const string env = "MCPFORUNITY_RODIN_API_KEY";
+            string previous = Environment.GetEnvironmentVariable(env);
+            var store = new RodinStore { Value = stored };
+            try
+            {
+                Environment.SetEnvironmentVariable(env, envKey);
+                SecureKeyStore.OverrideForTests(new EnvOverlayKeyStore(store));
+                _fake.Handler = _ => new HttpResult { Status = trial ? 429 : 401, Text = "env-personal" };
+                var req = Req();
+                req.Provider = "rodin";
+                var job = AssetGenJobManager.StartModelGeneration(req, trial ? "public_trial" : "personal");
+                Environment.SetEnvironmentVariable(env, trial ? "env-personal" : null);
+                store.Value = null;
+                Pump(job.JobId);
+
+                Assert.AreEqual(AssetGenJobState.Failed, job.State);
+                Assert.AreEqual(1, _fake.RecordedRequests.Count);
+                string expected = trial ? RodinAdapter.TrialKey : string.IsNullOrWhiteSpace(envKey) ? stored.Trim() : envKey;
+                var request = _fake.RecordedRequests[0];
+                Assert.IsTrue(request.Headers["Authorization"] == "Bearer " + expected);
+                Assert.AreEqual("https://api.hyper3d.com/api/v2/rodin", request.Url);
+                Assert.AreEqual(trial, job.Error.Contains("public trial"));
+                string serialized = JsonConvert.SerializeObject(job);
+                StringAssert.DoesNotContain(expected, serialized);
+                StringAssert.DoesNotContain("env-personal", serialized);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(env, previous);
+                SecureKeyStore.ResetForTests();
+            }
+        }
+
+        [Test]
+        public void MissingProvider_NoTripoKey_DoesNotSubmitToRodin()
+        {
+            SecureKeyStore.OverrideForTests(new RodinStore { Value = "rodin-only" });
+            try
+            {
+                var req = Req();
+                req.Provider = null;
+                var job = AssetGenJobManager.StartModelGeneration(req);
+                Assert.AreEqual("tripo", job.Provider);
+                Assert.AreEqual(AssetGenJobState.Failed, job.State);
+                Assert.IsEmpty(_fake.RecordedRequests);
+            }
+            finally { SecureKeyStore.ResetForTests(); }
+        }
+
+        private static byte[] GlbHeader()
+            => new byte[20] { 103, 108, 84, 70, 2, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+        [Test]
+        public void Rodin_RejectsMalformedGlbBeforeImport()
+        {
+            Assert.IsFalse(RodinAdapter.IsGlb(new byte[0]));
+            foreach (int field in new[] { 0, 4, 8 })
+            {
+                var bytes = GlbHeader();
+                bytes[field]++;
+                Assert.IsFalse(RodinAdapter.IsGlb(bytes));
+            }
+        }
+
+        [TestCase(null)]
+        [TestCase("public_trial")]
+        public void Rodin_RequiresMatchingMode(string mode)
+        {
+            SecureKeyStore.OverrideForTests(new RodinStore { Value = Secret });
+            try
+            {
+                var req = Req();
+                req.Provider = "rodin";
+                Assert.Throws<InvalidOperationException>(() => AssetGenJobManager.StartModelGeneration(req, mode));
+                Assert.IsEmpty(_fake.RecordedRequests);
+            }
+            finally { SecureKeyStore.ResetForTests(); }
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator Rodin_ResumeAfterTimeout_RequiresSameKeyAndNeverSubmitsAgain()
+        {
+            var store = new RodinStore { Value = Secret };
+            SecureKeyStore.OverrideForTests(store);
+            try
+            {
+                _fake.ByUrlSubstring["/rodin"] = Json("{'uuid':'remote-task','jobs':{'subscription_key':'private-sub','uuids':['pack']}}");
+                _fake.ByUrlSubstring["/status"] = Json("{'jobs':[{'uuid':'pack','status':'Done'}]}");
+                _fake.ByUrlSubstring["/download"] = Json("{'list':[{'name':'out.glb','url':'https://example.org/artifact'}]}");
+                _fake.ByUrlSubstring["/artifact"] = new HttpResult { Status = 200, IsSuccess = true, Body = GlbHeader() };
+                var req = Req();
+                req.Provider = "rodin";
+                var job = AssetGenJobManager.StartModelGeneration(req, "personal");
+                for (int i = 0; i < 3; i++) AssetGenJobManager.TryAdvanceForTests(job.JobId);
+                AssetGenJobManager.TimeoutSeconds = -1;
+                Assert.IsTrue(AssetGenJobManager.TryAdvanceForTests(job.JobId));
+                StringAssert.Contains("resume", job.Error);
+                StringAssert.DoesNotContain("remote-task", JsonConvert.SerializeObject(job));
+                store.Value = null;
+                Assert.Throws<InvalidOperationException>(() => AssetGenJobManager.ResumeRodin(job.JobId));
+                store.Value = Secret;
+                AssetGenJobManager.TimeoutSeconds = 20;
+                AssetGenJobManager.ResumeRodin(job.JobId);
+                Assert.Throws<InvalidOperationException>(() => AssetGenJobManager.ResumeRodin(job.JobId));
+                var deadline = DateTime.UtcNow.AddSeconds(15);
+                while (!AssetGenJobManager.TryAdvanceForTests(job.JobId) && DateTime.UtcNow < deadline)
+                    yield return null;
+                Assert.AreEqual(AssetGenJobState.Done, job.State, job.Error);
+                Assert.AreEqual(4, _fake.RecordedRequests.Count);
+                Assert.IsNull(RodinSession.instance.Find(job.JobId));
+            }
+            finally { SecureKeyStore.ResetForTests(); }
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator Rodin_ResumesNamedGlbImport_WithoutForwardingCredentials()
+        {
+            const string env = "MCPFORUNITY_RODIN_API_KEY";
+            string previous = Environment.GetEnvironmentVariable(env);
+            Environment.SetEnvironmentVariable(env, Secret);
+            try
+            {
+                _fake.ByUrlSubstring["/rodin"] = Json("{'uuid':'task','jobs':{'subscription_key':'private-sub'}}");
+                _fake.ByUrlSubstring["/status"] = Json("{'jobs':[{'status':'Done'}]}");
+                _fake.ByUrlSubstring["/download"] = Json("{'list':[{'name':'out.glb','url':'https://example.org/artifact'}]}");
+                _fake.ByUrlSubstring["/artifact"] = new HttpResult { Status = 200, IsSuccess = true, Body = GlbHeader() };
+                var req = Req();
+                req.Provider = "rodin";
+                var import = AssetGenJobManager.ImportOverrideForTests;
+                AssetGenJobManager.ImportOverrideForTests = (j, path) =>
+                {
+                    j.State = AssetGenJobState.Failed;
+                    j.Error = "No usable mesh.";
+                    return j;
+                };
+                var job = AssetGenJobManager.StartModelGeneration(req, "personal");
+                Environment.SetEnvironmentVariable(env, "changed-key");
+                var deadline = DateTime.UtcNow.AddSeconds(15);
+                while (!AssetGenJobManager.TryAdvanceForTests(job.JobId) && DateTime.UtcNow < deadline)
+                    yield return null;
+
+                Assert.AreEqual(AssetGenJobState.Failed, job.State);
+                StringAssert.Contains(TestFolder + "/jobtest.glb", job.Error);
+                StringAssert.Contains("download", job.Error);
+                Environment.SetEnvironmentVariable(env, Secret);
+                AssetGenJobManager.ImportOverrideForTests = import;
+                AssetGenJobManager.ResumeRodin(job.JobId);
+                Pump(job.JobId);
+                Assert.AreEqual(4, _fake.RecordedRequests.Count);
+                Assert.AreEqual(AssetGenJobState.Done, job.State, job.Error);
+                Assert.AreEqual(TestFolder + "/jobtest.glb", job.AssetPath);
+                for (int i = 0; i < 3; i++)
+                    Assert.IsTrue(_fake.RecordedRequests[i].Headers["Authorization"] == "Bearer " + Secret);
+                var get = _fake.RecordedRequests[3];
+                Assert.AreEqual("GET", get.Method);
+                Assert.IsFalse(get.Headers.ContainsKey("Authorization"));
+                StringAssert.DoesNotContain("private-sub", JsonConvert.SerializeObject(job));
+            }
+            finally { Environment.SetEnvironmentVariable(env, previous); }
         }
 
         [Test]

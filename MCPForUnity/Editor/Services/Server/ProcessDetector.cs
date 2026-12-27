@@ -38,20 +38,12 @@ namespace MCPForUnity.Editor.Services.Server
         {
             try
             {
-                if (Application.platform == RuntimePlatform.WindowsEditor)
-                {
-                    // On Windows, use tasklist to check if process exists
-                    bool ok = ExecPath.TryRun("tasklist", $"/FI \"PID eq {pid}\"", Application.dataPath, out var stdout, out var stderr, 5000);
-                    string combined = ((stdout ?? string.Empty) + "\n" + (stderr ?? string.Empty)).ToLowerInvariant();
-                    return ok && combined.Contains(pid.ToString());
-                }
-
-                // Unix: ps exits non-zero when PID is not found.
-                string psPath = "/bin/ps";
-                if (!File.Exists(psPath)) psPath = "ps";
-                ExecPath.TryRun(psPath, $"-p {pid} -o pid=", Application.dataPath, out var psStdout, out var psStderr, 2000);
-                string combined2 = ((psStdout ?? string.Empty) + "\n" + (psStderr ?? string.Empty)).Trim();
-                return !string.IsNullOrEmpty(combined2) && combined2.Any(char.IsDigit);
+                using var process = System.Diagnostics.Process.GetProcessById(pid);
+                return !process.HasExited;
+            }
+            catch (System.ArgumentException)
+            {
+                return false; // No process with this PID.
             }
             catch
             {
@@ -67,30 +59,25 @@ namespace MCPForUnity.Editor.Services.Server
             {
                 if (Application.platform == RuntimePlatform.WindowsEditor)
                 {
-                    // Windows: use wmic to get command line
-                    ExecPath.TryRun("cmd.exe", $"/c wmic process where \"ProcessId={pid}\" get CommandLine /value", Application.dataPath, out var wmicOut, out var wmicErr, 5000);
-                    string wmicCombined = ((wmicOut ?? string.Empty) + "\n" + (wmicErr ?? string.Empty));
-                    if (!string.IsNullOrEmpty(wmicCombined) && wmicCombined.ToLowerInvariant().Contains("commandline="))
-                    {
-                        argsLower = NormalizeForMatch(wmicOut ?? string.Empty);
-                        return true;
-                    }
-                    return false;
+                    // WMIC is optional on current Windows versions. Only trust successful CIM output.
+                    string query = $"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine";
+                    if (!ExecPath.TryRun("powershell", $"-NoProfile -Command \"{query}\"", Application.dataPath,
+                        out var commandLine, out _, 2000) || string.IsNullOrWhiteSpace(commandLine))
+                        return false;
+                    argsLower = NormalizeForMatch(commandLine);
+                    return true;
                 }
 
                 // Unix: ps -p pid -ww -o args=
                 string psPath = "/bin/ps";
                 if (!File.Exists(psPath)) psPath = "ps";
 
-                bool ok = ExecPath.TryRun(psPath, $"-p {pid} -ww -o args=", Application.dataPath, out var stdout, out var stderr, 5000);
-                if (!ok && string.IsNullOrWhiteSpace(stdout))
+                bool ok = ExecPath.TryRun(psPath, $"-p {pid} -ww -o args=", Application.dataPath, out var stdout, out _, 1000);
+                if (!ok || string.IsNullOrWhiteSpace(stdout))
                 {
                     return false;
                 }
-                string combined = ((stdout ?? string.Empty) + "\n" + (stderr ?? string.Empty)).Trim();
-                if (string.IsNullOrEmpty(combined)) return false;
-                // Normalize for matching to tolerate ps wrapping/newlines.
-                argsLower = NormalizeForMatch(combined);
+                argsLower = NormalizeForMatch(stdout);
                 return true;
             }
             catch
@@ -113,7 +100,7 @@ namespace MCPForUnity.Editor.Services.Server
                     // Run netstat -ano directly (without findstr) and filter in C#.
                     // Using findstr in a pipe causes the entire command to return exit code 1 when no matches are found,
                     // which ExecPath.TryRun interprets as failure. Running netstat alone gives us exit code 0 on success.
-                    success = ExecPath.TryRun("netstat.exe", "-ano", Application.dataPath, out stdout, out stderr);
+                    success = ExecPath.TryRun("netstat.exe", "-ano", Application.dataPath, out stdout, out stderr, 1000);
 
                     // Process stdout regardless of success flag - netstat might still produce valid output
                     if (!string.IsNullOrEmpty(stdout))
@@ -149,7 +136,7 @@ namespace MCPForUnity.Editor.Services.Server
                     if (!File.Exists(lsofPath)) lsofPath = "lsof"; // Fallback
 
                     // -nP: avoid DNS/service name lookups; faster and less error-prone
-                    success = ExecPath.TryRun(lsofPath, $"-nP -iTCP:{port} -sTCP:LISTEN -t", Application.dataPath, out stdout, out stderr);
+                    success = ExecPath.TryRun(lsofPath, $"-nP -iTCP:{port} -sTCP:LISTEN -t", Application.dataPath, out stdout, out stderr, 1000);
                     if (success && !string.IsNullOrWhiteSpace(stdout))
                     {
                         var pidStrings = stdout.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);

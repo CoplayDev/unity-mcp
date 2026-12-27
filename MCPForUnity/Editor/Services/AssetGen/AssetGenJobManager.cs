@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
@@ -56,6 +57,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
         internal static Func<AssetGenJob, string, AssetGenJob> ImportOverrideForTests;
         internal static double PollIntervalSeconds = 3.0;
         internal static double TimeoutSeconds = 600.0;
+        internal static bool SkipModelVerificationForTests;
 
         private static readonly Dictionary<string, AssetGenJob> Jobs = new();
         private static readonly Dictionary<string, Runner> Runners = new();
@@ -77,7 +79,9 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     if (!IsTerminal(job.State))
                     {
                         job.State = AssetGenJobState.Failed;
-                        job.Error = "Interrupted by an editor reload; please retry.";
+                        job.Error = job.Provider == "rodin"
+                            ? "Editor reloaded. " + (RodinSession.instance.Find(id) != null ? RodinAdapter.ResumeHint : RodinAdapter.Unknown)
+                            : "Interrupted by an editor reload; please retry.";
                         Persist(job);
                     }
                     Jobs[id] = job;
@@ -87,6 +91,9 @@ namespace MCPForUnity.Editor.Services.AssetGen
         }
 
         public static AssetGenJob StartModelGeneration(ModelGenRequest req)
+            => StartModelGeneration(req, null);
+
+        internal static AssetGenJob StartModelGeneration(ModelGenRequest req, string expectedMode)
         {
             if (req == null) throw new ArgumentNullException(nameof(req));
             string provider = string.IsNullOrEmpty(req.Provider) ? "tripo" : req.Provider;
@@ -96,13 +103,32 @@ namespace MCPForUnity.Editor.Services.AssetGen
             job.Format = string.IsNullOrEmpty(req.Format) ? "glb" : req.Format;
             job.TargetSize = req.TargetSize <= 0 ? 1f : req.TargetSize;
 
-            if (!TryResolveKey(provider, job, out string apiKey)) return job;
+            // Resolve once. A settings change while polling must never switch accounts.
+            string apiKey;
+            var rodin = adapter as RodinAdapter;
+            if (rodin != null)
+            {
+                apiKey = RodinAdapter.ResolveKey();
+                bool trial = apiKey == RodinAdapter.TrialKey;
+                if (expectedMode != (trial ? "public_trial" : "personal"))
+                    throw new InvalidOperationException("Check list_providers and confirm auth_mode before generating. " +
+                        (trial ? "The public trial has usage and rate limits." : "A personal key may incur charges."));
+            }
+            else if (!TryResolveKey(provider, job, out apiKey)) return job;
 
             IHttpTransport transport = TransportOverrideForTests ?? new UnityWebRequestTransport();
             var runner = new Runner
             {
                 Job = job,
-                SubmitFn = ct => adapter.SubmitAsync(req, apiKey, transport, ct),
+                SubmitFn = async ct =>
+                {
+                    if (string.Equals(provider, "fal", StringComparison.OrdinalIgnoreCase) && !SkipModelVerificationForTests)
+                    {
+                        req.Model = AssetGenModelCatalog.ResolveModel("model", provider, req.Model);
+                        req.CatalogEntry = await FalModelCatalog.VerifyForGeneration(req.Model, "model", req.Mode, ct, apiKey);
+                    }
+                    return await adapter.SubmitAsync(req, apiKey, transport, ct);
+                },
                 PollFn = (pid, ct) => adapter.PollAsync(pid, apiKey, transport, ct),
                 ImportFn = ImportOverrideForTests ?? ModelImportPipeline.ImportInto,
                 Transport = transport,
@@ -111,7 +137,41 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 Name = NameFrom(req.Name, req.Prompt, job.JobId),
                 Subfolder = "Models",
             };
+            if (rodin != null)
+            {
+                runner.Rodin = rodin;
+                rodin.Ticket.JobId = job.JobId;
+                rodin.Ticket.Folder = runner.OutputFolder;
+                rodin.Ticket.Name = SanitizeName(runner.Name);
+            }
             Register(job, runner);
+            return job;
+        }
+
+        // Resume can only poll an accepted task or re-import a file. It has no submit delegate.
+        internal static AssetGenJob ResumeRodin(string id)
+        {
+            var ticket = RodinSession.instance.Find(id);
+            if (ticket == null || !Jobs.TryGetValue(id, out var job) || job.Provider != "rodin" ||
+                !IsTerminal(job.State) || Runners.ContainsKey(id))
+                throw new InvalidOperationException("No interrupted Rodin job with this ID in this editor session.");
+
+            string key = RodinAdapter.ResolveKey();
+            if (!RodinSession.Fingerprint(key).SequenceEqual(ticket.KeyFingerprint))
+                throw new InvalidOperationException("Restore the original Rodin credential to resume this job.");
+            var adapter = new RodinAdapter { Ticket = ticket };
+            var http = TransportOverrideForTests ?? new UnityWebRequestTransport();
+            bool haveFile = !string.IsNullOrEmpty(ticket.LocalPath) && File.Exists(AssetGenPaths.ToAbsolute(ticket.LocalPath));
+            job.State = haveFile ? AssetGenJobState.Importing : AssetGenJobState.Running;
+            job.Error = null;
+            Register(job, new Runner
+            {
+                Job = job, Rodin = adapter, Transport = http, ProviderJobId = ticket.TaskId,
+                Name = ticket.Name, OutputFolder = ticket.Folder, Subfolder = "Models", Ext = "glb",
+                LocalPath = ticket.LocalPath, Phase = haveFile ? RunnerPhase.Import : RunnerPhase.Poll,
+                PollFn = (pid, ct) => adapter.PollAsync(pid, key, http, ct),
+                ImportFn = ImportOverrideForTests ?? ModelImportPipeline.ImportInto,
+            });
             return job;
         }
 
@@ -132,7 +192,20 @@ namespace MCPForUnity.Editor.Services.AssetGen
             var runner = new Runner
             {
                 Job = job,
-                SubmitFn = ct => adapter.SubmitAsync(req, apiKey, transport, ct),
+                SubmitFn = async ct =>
+                {
+                    if (!SkipModelVerificationForTests && string.Equals(provider, "fal", StringComparison.OrdinalIgnoreCase))
+                    {
+                        req.Model = AssetGenModelCatalog.ResolveModel("image", provider, req.Model);
+                        req.CatalogEntry = await FalModelCatalog.VerifyForGeneration(req.Model, "image", req.Mode, ct, apiKey);
+                    }
+                    if (!SkipModelVerificationForTests && string.Equals(provider, "openrouter", StringComparison.OrdinalIgnoreCase))
+                    {
+                        req.Model = AssetGenModelCatalog.ResolveModel("image", provider, req.Model);
+                        req.CatalogEntry = await OpenRouterModelCatalog.VerifyForGeneration(req.Model, req.Mode, ct);
+                    }
+                    return await adapter.SubmitAsync(req, apiKey, transport, ct);
+                },
                 PollFn = (pid, ct) => adapter.PollAsync(pid, apiKey, transport, ct),
                 ImportFn = ImportOverrideForTests ?? ((j, path) => ImageImportPipeline.ImportInto(j, path, asSprite, transparent, isColor: true)),
                 Transport = transport,
@@ -160,7 +233,15 @@ namespace MCPForUnity.Editor.Services.AssetGen
             var runner = new Runner
             {
                 Job = job,
-                SubmitFn = ct => adapter.SubmitAsync(req, apiKey, transport, ct),
+                SubmitFn = async ct =>
+                {
+                    if (!SkipModelVerificationForTests)
+                    {
+                        req.Model = AssetGenModelCatalog.ResolveModel("audio", provider, req.Model);
+                        req.CatalogEntry = await FalModelCatalog.VerifyForGeneration(req.Model, "audio", "text", ct, apiKey);
+                    }
+                    return await adapter.SubmitAsync(req, apiKey, transport, ct);
+                },
                 PollFn = (pid, ct) => adapter.PollAsync(pid, apiKey, transport, ct),
                 ImportFn = ImportOverrideForTests ?? AudioImportPipeline.ImportInto,
                 Transport = transport,
@@ -235,6 +316,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
         private sealed class Runner
         {
             public AssetGenJob Job;
+            public RodinAdapter Rodin;
             public Func<CancellationToken, Task<string>> SubmitFn;
             public Func<string, CancellationToken, Task<ProviderPollResult>> PollFn;
             public Func<AssetGenJob, string, AssetGenJob> ImportFn;
@@ -380,7 +462,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                         }
                         else
                         {
-                            r.NextPollAt = Now() + PollIntervalSeconds;
+                            r.NextPollAt = Now() + (r.Rodin == null ? PollIntervalSeconds : 0);
                             r.Phase = RunnerPhase.Poll;
                         }
                         break;
@@ -394,8 +476,10 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             Fail(r, "Refusing to fetch a non-http(s) download URL returned by the provider.");
                             break;
                         }
-                        r.DownloadTask = r.Transport.SendAsync(
-                            new HttpRequestSpec { Method = "GET", Url = r.DownloadUrl }, r.Cts.Token);
+                        r.DownloadTask = r.Rodin != null
+                            ? r.Rodin.Download(r.DownloadUrl, r.Transport, r.Cts.Token)
+                            : r.Transport.SendAsync(
+                                new HttpRequestSpec { Method = "GET", Url = r.DownloadUrl }, r.Cts.Token);
                         r.Phase = RunnerPhase.AwaitDownload;
                         break;
 
@@ -408,7 +492,13 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             Fail(r, $"Download failed (HTTP {res?.Status}).");
                             break;
                         }
+                        if (r.Rodin != null && !RodinAdapter.IsGlb(res.Body))
+                        {
+                            Fail(r, "Invalid or truncated Rodin GLB.");
+                            break;
+                        }
                         r.LocalPath = WriteFile(r, res.Body);
+                        if (r.Rodin != null) r.Rodin.Ticket.LocalPath = r.LocalPath;
                         r.Job.State = AssetGenJobState.Importing;
                         Persist(r.Job);
                         r.Phase = RunnerPhase.Import;
@@ -421,6 +511,11 @@ namespace MCPForUnity.Editor.Services.AssetGen
                         if (ImportOverrideForTests == null) AssetDatabase.Refresh();
                         AssetGenJob imported = r.ImportFn(r.Job, r.LocalPath);
                         if (imported != null) r.Job = imported;
+                        if (r.Rodin != null && r.Job.State == AssetGenJobState.Failed)
+                        {
+                            Fail(r, r.Job.Error);
+                            break;
+                        }
                         if (r.Job.State != AssetGenJobState.Failed)
                         {
                             r.Job.State = AssetGenJobState.Done;
@@ -482,6 +577,13 @@ namespace MCPForUnity.Editor.Services.AssetGen
             string ext = string.IsNullOrEmpty(chosen) ? "bin" : chosen.TrimStart('.').ToLowerInvariant();
             if (!IsAllowedResultExtension(r.Job.Kind, ext))
                 throw new Exception($"provider returned a disallowed file type '.{ext}'");
+            if (r.Job.Kind == "image")
+            {
+                string actual = ImageResultFormat.FromBytes(bytes);
+                if (actual == "webp") throw new Exception("Provider returned WebP, which this Unity image importer does not support. Choose a PNG/JPEG model.");
+                if (actual != null) ext = actual;
+                r.Job.Format = ext;
+            }
             string requestedRoot = !string.IsNullOrEmpty(r.OutputFolder) ? r.OutputFolder
                                                                          : (AssetGenPrefs.OutputRoot + "/" + r.Subfolder);
             if (!AssetGenPaths.TryGetAssetsFolder(requestedRoot, out string root))
@@ -522,6 +624,17 @@ namespace MCPForUnity.Editor.Services.AssetGen
         {
             r.Job.State = AssetGenJobState.Failed;
             r.Job.Error = SecretRedactor.Scrub(string.IsNullOrEmpty(message) ? "Generation failed." : message);
+            if (r.Rodin != null && !r.Rodin.TerminalFailure)
+            {
+                if (RodinSession.instance.Find(r.Job.JobId) != null)
+                {
+                    if (r.Phase == RunnerPhase.Import)
+                        r.Job.Error += $" Check '{r.LocalPath}' and glTFast. Move a damaged file aside before resuming to download it again.";
+                    r.Job.Error += " " + RodinAdapter.ResumeHint;
+                }
+                else if (r.Phase == RunnerPhase.AwaitSubmit && !r.SubmitTask.IsCompleted)
+                    r.Job.Error += " " + RodinAdapter.Unknown;
+            }
             Persist(r.Job);
             Finalize(r);
         }
@@ -529,6 +642,15 @@ namespace MCPForUnity.Editor.Services.AssetGen
         private static void Finalize(Runner r)
         {
             Runners.Remove(r.Job.JobId);
+            if (r.Rodin != null)
+            {
+                if (r.Job.State == AssetGenJobState.Done || r.Rodin.TerminalFailure)
+                    RodinSession.instance.Forget(r.Job.JobId);
+                if (r.Job.State == AssetGenJobState.Failed && !r.Cts.IsCancellationRequested)
+                {
+                    try { r.Cts.Cancel(); } catch (AggregateException) { /* best effort abort */ }
+                }
+            }
             try { r.Cts?.Dispose(); } catch { }
         }
 
@@ -592,11 +714,15 @@ namespace MCPForUnity.Editor.Services.AssetGen
             foreach (string id in index.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
                 SessionState.EraseString(JobKeyPrefix + id);
             SessionState.EraseString(JobIndexKey);
+            foreach (var job in Jobs.Values)
+                if (job.Provider == "rodin") RodinSession.instance.Forget(job.JobId);
             Jobs.Clear();
             TransportOverrideForTests = null;
             ImportOverrideForTests = null;
             PollIntervalSeconds = 3.0;
             TimeoutSeconds = 600.0;
+            SkipModelVerificationForTests = false;
+            AssetGenModelCatalog.ResetForTests();
         }
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Security;
 using UnityEditor;
@@ -68,6 +69,14 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             job.AssetGuid = AssetDatabase.AssetPathToGUID(rel);
             if (string.IsNullOrEmpty(job.AssetGuid))
                 return Fail(job, "Imported the file but Unity did not register it as an asset.");
+
+            if (job.Provider == "rodin")
+            {
+                var root = AssetDatabase.LoadAssetAtPath<GameObject>(rel);
+                if (root == null || !(root.GetComponentsInChildren<MeshFilter>(true).Any(m => m.sharedMesh != null && m.sharedMesh.vertexCount > 0)
+                    || root.GetComponentsInChildren<SkinnedMeshRenderer>(true).Any(m => m.sharedMesh != null && m.sharedMesh.vertexCount > 0)))
+                    return Fail(job, "No usable mesh in the imported Rodin GLB. Check glTFast import errors.");
+            }
 
             if (job.State != AssetGenJobState.Failed)
                 job.State = AssetGenJobState.Done;
@@ -227,7 +236,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             bool found = Type.GetType("GLTFast.GltfImport, glTFast") != null;
             if (!found)
             {
-                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                foreach (var asm in MCPForUnity.Runtime.Helpers.UnityAssembliesCompat.GetLoadedAssemblies())
                 {
                     try { if (asm.GetType("GLTFast.GltfImport") != null) { found = true; break; } }
                     catch { /* dynamic/!resolvable assembly */ }
