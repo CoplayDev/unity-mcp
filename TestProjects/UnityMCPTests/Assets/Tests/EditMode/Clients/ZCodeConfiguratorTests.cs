@@ -160,9 +160,9 @@ namespace MCPForUnityTests.Editor.Clients
             CollectionAssert.AreEqual(new[] { configurator.GetConfigPath() }, Directory.GetFileSystemEntries(_tempDir));
         }
 
-        [TestCase("600")]
-        [TestCase("400")]
-        public void Saving_KeepsAPrivateFilePrivate(string mode)
+        [TestCase("600", "-rw-------")]
+        [TestCase("640", "-rw-r-----")]
+        public void Saving_KeepsTheFilePermissions(string mode, string expected)
         {
             if (Application.platform == RuntimePlatform.WindowsEditor) Assert.Ignore("Unix file permissions.");
             var configurator = new TempZCodeConfigurator(Path.Combine(_tempDir, "config.json"));
@@ -171,11 +171,35 @@ namespace MCPForUnityTests.Editor.Clients
             Run("/bin/chmod", $"{mode} \"{path}\"");
 
             configurator.Configure();
-            StringAssert.StartsWith("-rw-------", Run("/bin/ls", $"-l \"{path}\""));
+            StringAssert.StartsWith(expected, Run("/bin/ls", $"-l \"{path}\""));
 
             configurator.Unregister();
-            StringAssert.StartsWith("-rw-------", Run("/bin/ls", $"-l \"{path}\""));
+            StringAssert.StartsWith(expected, Run("/bin/ls", $"-l \"{path}\""));
             StringAssert.DoesNotContain("unityMCP", File.ReadAllText(path));
+        }
+
+        [TestCase("/bin/chmod", "400", "600")]
+        [TestCase("/usr/bin/chflags", "uchg", "nouchg")]
+        public void Saving_LeavesAReadOnlyOrLockedFileAlone(string tool, string protect, string release)
+        {
+            if (!File.Exists(tool)) Assert.Ignore("Unix permissions, and the lock that Finder sets on macOS.");
+            const string original = "{\"mcp\":{\"servers\":{\"unityMCP\":{\"url\":\"http://127.0.0.1:1/mcp\"}}}}";
+            var configurator = new TempZCodeConfigurator(Path.Combine(_tempDir, "config.json"));
+            string path = configurator.GetConfigPath();
+            File.WriteAllText(path, original);
+            Run(tool, $"{protect} \"{path}\"");
+            try
+            {
+                if (CanWrite(path)) Assert.Ignore("This account can write to protected files.");
+                Assert.Catch(() => configurator.Configure());
+                Assert.Catch(() => configurator.Unregister());
+                Assert.AreEqual(original, File.ReadAllText(path));
+                CollectionAssert.AreEqual(new[] { path }, Directory.GetFileSystemEntries(_tempDir));
+            }
+            finally
+            {
+                foreach (string file in Directory.GetFiles(_tempDir)) Run(tool, $"{release} \"{file}\"");
+            }
         }
 
         [Test]
@@ -360,6 +384,12 @@ namespace MCPForUnityTests.Editor.Clients
 
             Assert.AreEqual(nativeJson, File.ReadAllText(configurator.GetConfigPath()));
             Assert.IsEmpty(warnings);
+        }
+
+        private static bool CanWrite(string path)
+        {
+            try { using (File.OpenWrite(path)) return true; }
+            catch (UnauthorizedAccessException) { return false; }
         }
 
         private static string Run(string file, string arguments)

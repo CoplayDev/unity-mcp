@@ -208,6 +208,24 @@ namespace MCPForUnity.Editor.Helpers
             }
         }
 
+        /// <summary>
+        /// Creates an empty file that only its owner can open. File.Copy sets the permissions of a new file after
+        /// writing the content, so other accounts could read the copy until then.
+        /// </summary>
+        private static void CreatePrivateFile(string path)
+        {
+            if (Application.platform == RuntimePlatform.WindowsEditor) return;
+            int descriptor = Creat(path, Convert.ToUInt32("600", 8));
+            if (descriptor < 0) throw new IOException("Cannot create a private temporary file next to it.");
+            Close(descriptor);
+        }
+
+        [DllImport("libc", EntryPoint = "creat")]
+        private static extern int Creat(string path, uint mode);
+
+        [DllImport("libc", EntryPoint = "close")]
+        private static extern int Close(int descriptor);
+
         public static void WriteAtomicFile(string path, string contents)
         {
             string operationId = Guid.NewGuid().ToString("N");
@@ -218,8 +236,12 @@ namespace MCPForUnity.Editor.Helpers
             {
                 if (File.Exists(path))
                 {
+                    // Fail here if the file is read-only or locked. A copy of a locked file could not be deleted.
+                    using (File.Open(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) { }
                     // This file takes the place of the original, so start from a copy that has its permissions.
-                    File.Copy(path, tmp);
+                    CreatePrivateFile(tmp);
+                    File.Copy(path, tmp, true);
+                    // On Windows, a hidden copy could not be overwritten.
                     File.SetAttributes(tmp, FileAttributes.Normal);
                 }
                 File.WriteAllText(tmp, contents, new UTF8Encoding(false));
