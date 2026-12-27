@@ -79,8 +79,18 @@ namespace Horrd.Editor
                 throw new IOException("Invalid GLB header.");
             var doc = JObject.Parse(Encoding.UTF8.GetString(bytes, 20, BitConverter.ToInt32(bytes, 12)));
             foreach (string key in new[] { "buffers", "images" })
-                if (doc[key]?.Any(item => item["uri"] != null) == true)
-                    throw new IOException("Expected a self-contained GLB.");
+            {
+                if (doc[key] == null) continue;
+                foreach (var item in doc[key])
+                {
+                    var uri = item["uri"];
+                    if (uri == null) continue;
+                    if (uri.Type != JTokenType.String ||
+                        !((string)uri).StartsWith("data:", StringComparison.OrdinalIgnoreCase) ||
+                        ((string)uri).IndexOf(',') < 5)
+                        throw new IOException("Expected embedded GLB data or a data URI.");
+                }
+            }
         }
 
         public static async Task<object> HandleCommand(JObject args)

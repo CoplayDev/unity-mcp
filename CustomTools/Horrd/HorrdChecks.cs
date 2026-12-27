@@ -48,6 +48,14 @@ namespace Horrd.Editor
             ExpectRejection(() => HorrdModels.Verify(invalid, Digest(invalid)));
             var external = Fixture("{\"images\":[{\"uri\":\"../other.png\"}]}");
             ExpectRejection(() => HorrdModels.Verify(external, Digest(external)));
+            var embedded = Fixture("{\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,AAAAAA==\"}]," +
+                                   "\"images\":[{\"uri\":\"DATA:image/png;base64,iVBORw0KGgo=\"}]}");
+            HorrdModels.Verify(embedded, Digest(embedded));
+            var mixed = Fixture("{\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,AAAAAA==\"}," +
+                                "{\"uri\":\"https://example.org/other.bin\"}]}");
+            ExpectRejection(() => HorrdModels.Verify(mixed, Digest(mixed)));
+            var malformed = Fixture("{\"images\":[{\"uri\":42}]}");
+            ExpectRejection(() => HorrdModels.Verify(malformed, Digest(malformed)));
             foreach (var request in new[]
             {
                 new JObject { ["action"] = "search", ["query"] = " " },

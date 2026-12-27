@@ -34,7 +34,8 @@ a scene to place it. Existing assets are never overwritten. If the importer is
 missing, install glTFast and reimport the saved GLB from the Project window.
 
 No key is needed. Downloads share a [public IP quota](https://horrd.com/v1/quota).
-This sample accepts self-contained GLBs up to 128 MiB.
+This sample accepts self-contained GLBs up to 128 MiB. Buffers and images
+can use embedded data URIs. External file paths and remote URLs are rejected.
 To check validation offline, copy `HorrdChecks.cs` beside the tool and run
 **Tools → Horrd → Run offline checks**. To verify live import, use the commands
 above in an empty project and check that the asset opens with mesh renderers.
