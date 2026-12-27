@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Localization;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -121,6 +122,7 @@ namespace MCPForUnity.Editor.Windows
             }
 
             visualTree.CloneTree(rootVisualElement);
+            McpLocalization.Localize(rootVisualElement);
 
             // Add search bar container at the top
             var searchContainer = new VisualElement();
@@ -130,7 +132,7 @@ namespace MCPForUnity.Editor.Windows
             searchContainer.style.marginLeft = 4;
             searchContainer.style.marginRight = 4;
 
-            searchField = new TextField("Search");
+            searchField = new TextField(McpLocalization.T("Search"));
             searchField.style.flexGrow = 1;
             searchField.style.height = 28;
             searchField.style.paddingTop = 2;
@@ -144,7 +146,7 @@ namespace MCPForUnity.Editor.Windows
 
             var refreshButton = new Button(RefreshPrefs);
             refreshButton.text = "↻";
-            refreshButton.tooltip = "Refresh prefs";
+            refreshButton.tooltip = McpLocalization.T("Refresh prefs");
             refreshButton.style.width = 30;
             refreshButton.style.height = 28;
             refreshButton.style.marginLeft = 6;

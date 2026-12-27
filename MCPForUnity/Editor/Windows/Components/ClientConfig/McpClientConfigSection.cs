@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Localization;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Setup;
@@ -202,18 +203,18 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         {
             return status switch
             {
-                McpStatus.NotConfigured => "Not Configured",
-                McpStatus.Configured => "Configured",
-                McpStatus.Running => "Running",
-                McpStatus.Connected => "Connected",
-                McpStatus.IncorrectPath => "Incorrect Path",
-                McpStatus.CommunicationError => "Communication Error",
-                McpStatus.NoResponse => "No Response",
-                McpStatus.UnsupportedOS => "Unsupported OS",
-                McpStatus.MissingConfig => "Missing MCPForUnity Config",
-                McpStatus.Error => "Error",
-                McpStatus.VersionMismatch => "Version Mismatch",
-                _ => "Unknown",
+                McpStatus.NotConfigured => McpLocalization.T("Not Configured"),
+                McpStatus.Configured => McpLocalization.T("Configured"),
+                McpStatus.Running => McpLocalization.T("Running"),
+                McpStatus.Connected => McpLocalization.T("Connected"),
+                McpStatus.IncorrectPath => McpLocalization.T("Incorrect Path"),
+                McpStatus.CommunicationError => McpLocalization.T("Communication Error"),
+                McpStatus.NoResponse => McpLocalization.T("No Response"),
+                McpStatus.UnsupportedOS => McpLocalization.T("Unsupported OS"),
+                McpStatus.MissingConfig => McpLocalization.T("Missing MCPForUnity Config"),
+                McpStatus.Error => McpLocalization.T("Error"),
+                McpStatus.VersionMismatch => McpLocalization.T("Version Mismatch"),
+                _ => McpLocalization.T("Unknown"),
             };
         }
 
@@ -233,12 +234,12 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             var steps = client.GetInstallationSteps();
             if (steps != null && steps.Count > 0)
             {
-                var numbered = steps.Select((s, i) => $"{i + 1}. {s}");
+                var numbered = steps.Select((s, i) => $"{i + 1}. {McpLocalization.T(s)}");
                 installationStepsLabel.text = string.Join("\n", numbered);
             }
             else
             {
-                installationStepsLabel.text = "Configuration steps not available for this client.";
+                installationStepsLabel.text = McpLocalization.T("Configuration steps not available for this client.");
             }
         }
 
@@ -255,7 +256,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 if (string.IsNullOrEmpty(claudePath))
                 {
                     claudeCliPathRow.style.display = DisplayStyle.Flex;
-                    claudeCliPath.value = "Not found - click Browse to select";
+                    claudeCliPath.value = McpLocalization.T("Not found - click Browse to select");
                 }
                 else
                 {

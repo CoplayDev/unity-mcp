@@ -5,6 +5,7 @@ using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Dependencies;
 using MCPForUnity.Editor.Dependencies.Models;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Localization;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Windows.Components.Branding;
 using UnityEditor;
@@ -46,6 +47,7 @@ namespace MCPForUnity.Editor.Windows
         private VisualElement clientsList;
         private Button skipClientsButton;
         private Button configureSelectedButton;
+        private Button languageButton;
         private readonly List<(IMcpClientConfigurator client, Toggle toggle)> clientToggles = new();
 
         private DependencyCheckResult _dependencyResult;
@@ -85,6 +87,8 @@ namespace MCPForUnity.Editor.Windows
             }
 
             // Cache UI elements
+            languageButton = rootVisualElement.Q<Button>("language-button");
+            SetupLanguageSelector();
             pythonIndicator = rootVisualElement.Q<VisualElement>("python-indicator");
             pythonVersion = rootVisualElement.Q<Label>("python-version");
             pythonDetails = rootVisualElement.Q<Label>("python-details");
@@ -108,6 +112,8 @@ namespace MCPForUnity.Editor.Windows
             skipClientsButton = rootVisualElement.Q<Button>("skip-clients-button");
             configureSelectedButton = rootVisualElement.Q<Button>("configure-selected-button");
 
+            McpLocalization.Localize(rootVisualElement);
+
             // Register callbacks
             refreshButton.clicked += OnRefreshClicked;
             doneButton.clicked += OnDoneClicked;
@@ -119,6 +125,32 @@ namespace MCPForUnity.Editor.Windows
 
             // Initial update
             UpdateUI();
+        }
+
+        private void SetupLanguageSelector()
+        {
+            if (languageButton == null)
+                return;
+
+            languageButton.text = McpLocalization.CurrentDisplayName;
+            languageButton.clicked += () =>
+            {
+                string currentLanguage = McpLocalization.CurrentLanguage;
+                var menu = new GenericMenu();
+                foreach (string displayName in McpLocalization.DisplayNames)
+                {
+                    string language = McpLocalization.GetLanguageForDisplayName(displayName);
+                    string selectedLanguage = language;
+                    menu.AddItem(new GUIContent(displayName), language == currentLanguage, () =>
+                    {
+                        McpLocalization.SetLanguage(selectedLanguage);
+                        McpLocalization.Localize(rootVisualElement);
+                        languageButton.text = McpLocalization.CurrentDisplayName;
+                    });
+                }
+
+                menu.DropDown(languageButton.worldBound);
+            };
         }
 
         private void OnEnable()
@@ -256,8 +288,8 @@ namespace MCPForUnity.Editor.Windows
             if (!proceed) return;
 
             installUvButton.SetEnabled(false);
-            installUvButton.text = "Installing UV…";
-            statusMessage.text = "Installing uv… this can take a moment.";
+            installUvButton.text = McpLocalization.T("Installing UV…");
+            statusMessage.text = McpLocalization.T("Installing uv… this can take a moment.");
             statusMessage.style.color = new StyleColor(new Color(1f, 0.6f, 0f));
 
             _uvInstallTask = Task.Run(() => UvInstaller.Run());
@@ -280,7 +312,7 @@ namespace MCPForUnity.Editor.Windows
             _uvInstallTask = null;
 
             installUvButton.SetEnabled(true);
-            installUvButton.text = "Install UV Automatically";
+            installUvButton.text = McpLocalization.T("Install UV Automatically");
 
             // UvInstaller.Run catches its own exceptions, so the task always completes with a result.
             UvInstaller.UvInstallResult result = task.Result;
@@ -352,13 +384,13 @@ namespace MCPForUnity.Editor.Windows
             // Update overall status
             if (_dependencyResult.IsSystemReady)
             {
-                statusMessage.text = "✓ All requirements met! MCP for Unity is ready to use.";
+                statusMessage.text = McpLocalization.T("✓ All requirements met! MCP for Unity is ready to use.");
                 statusMessage.style.color = new StyleColor(Color.green);
                 installationSection.style.display = DisplayStyle.None;
             }
             else
             {
-                statusMessage.text = "⚠ Missing dependencies. MCP for Unity requires all dependencies to function.";
+                statusMessage.text = McpLocalization.T("⚠ Missing dependencies. MCP for Unity requires all dependencies to function.");
                 statusMessage.style.color = new StyleColor(new Color(1f, 0.6f, 0f)); // Orange
                 installationSection.style.display = DisplayStyle.Flex;
                 installationInstructions.text = DependencyManager.GetInstallationRecommendations();
@@ -372,15 +404,15 @@ namespace MCPForUnity.Editor.Windows
                 indicator.RemoveFromClassList("invalid");
                 indicator.AddToClassList("valid");
                 versionLabel.text = $"v{dep.Version}";
-                detailsLabel.text = dep.Details ?? "Available";
+                detailsLabel.text = dep.Details ?? McpLocalization.T("Available");
                 detailsLabel.style.color = new StyleColor(Color.gray);
             }
             else if (dep.IsRequired)
             {
                 indicator.RemoveFromClassList("valid");
                 indicator.AddToClassList("invalid");
-                versionLabel.text = "Not Found";
-                detailsLabel.text = dep.ErrorMessage ?? "Not available";
+                versionLabel.text = McpLocalization.T("Not Found");
+                detailsLabel.text = dep.ErrorMessage ?? McpLocalization.T("Not available");
                 detailsLabel.style.color = new StyleColor(Color.red);
             }
             else
@@ -390,8 +422,8 @@ namespace MCPForUnity.Editor.Windows
                 // the red .invalid reserved for required ones, and say what it is for.
                 indicator.RemoveFromClassList("valid");
                 indicator.RemoveFromClassList("invalid");
-                versionLabel.text = "Not Found";
-                detailsLabel.text = dep.Details ?? dep.ErrorMessage ?? "Not available";
+                versionLabel.text = McpLocalization.T("Not Found");
+                detailsLabel.text = dep.Details ?? dep.ErrorMessage ?? McpLocalization.T("Not available");
                 detailsLabel.style.color = new StyleColor(Color.gray);
             }
         }

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Localization;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Windows.Components.Advanced;
 using MCPForUnity.Editor.Windows.Components.AssetGen;
@@ -42,6 +43,7 @@ namespace MCPForUnity.Editor.Windows
         private ToolbarToggle toolsTabToggle;
         private ToolbarToggle resourcesTabToggle;
         private ToolbarToggle assetGenTabToggle;
+        private Button languageButton;
         private VisualElement clientsPanel;
         private VisualElement depsPanel;
         private VisualElement advancedPanel;
@@ -196,6 +198,8 @@ namespace MCPForUnity.Editor.Windows
             }
 
             // Cache UI elements
+            languageButton = rootVisualElement.Q<Button>("language-button");
+            SetupLanguageSelector();
             versionLabel = rootVisualElement.Q<Label>("version-label");
             updateNotification = rootVisualElement.Q<VisualElement>("update-notification");
             updateNotificationText = rootVisualElement.Q<Label>("update-notification-text");
@@ -409,6 +413,54 @@ namespace MCPForUnity.Editor.Windows
             QueueUpdateCheck();
         }
 
+        private void SetupLanguageSelector()
+        {
+            if (languageButton == null)
+                return;
+
+            languageButton.text = McpLocalization.CurrentDisplayName;
+            languageButton.clicked += () =>
+            {
+                string currentLanguage = McpLocalization.CurrentLanguage;
+                var menu = new GenericMenu();
+                foreach (string displayName in McpLocalization.DisplayNames)
+                {
+                    string language = McpLocalization.GetLanguageForDisplayName(displayName);
+                    string selectedLanguage = language;
+                    menu.AddItem(new GUIContent(displayName), language == currentLanguage, () =>
+                    {
+                        McpLocalization.SetLanguage(selectedLanguage);
+                        ApplyLanguage();
+                    });
+                }
+
+                menu.DropDown(languageButton.worldBound);
+            };
+        }
+
+        internal static void RefreshLocalization()
+        {
+            var windows = UnityEngine.Resources.FindObjectsOfTypeAll<MCPForUnityEditorWindow>();
+            foreach (var window in windows)
+                window?.ApplyLanguage();
+        }
+
+        private void ApplyLanguage()
+        {
+            if (rootVisualElement == null || rootVisualElement.childCount == 0)
+                return;
+
+            McpLocalization.Localize(rootVisualElement);
+            if (languageButton != null)
+                languageButton.text = McpLocalization.CurrentDisplayName;
+
+            EditorApplication.delayCall += () =>
+            {
+                if (this != null && rootVisualElement != null)
+                    McpLocalization.Localize(rootVisualElement);
+            };
+        }
+
         private void UpdateVersionLabel()
         {
             if (versionLabel == null)
@@ -527,6 +579,7 @@ namespace MCPForUnity.Editor.Windows
 
             toolsLoaded = true;
             toolsSection.Refresh();
+            McpLocalization.Localize(rootVisualElement);
         }
 
         private void EnsureResourcesLoaded()
@@ -543,6 +596,7 @@ namespace MCPForUnity.Editor.Windows
 
             resourcesLoaded = true;
             resourcesSection.Refresh();
+            McpLocalization.Localize(rootVisualElement);
         }
 
         /// <summary>
@@ -626,6 +680,7 @@ namespace MCPForUnity.Editor.Windows
             lastRefreshTime = currentTime;
 
             connectionSection?.UpdateConnectionStatus();
+            McpLocalization.Localize(rootVisualElement);
 
             if (MCPServiceLocator.Bridge.IsRunning)
             {
@@ -818,14 +873,14 @@ namespace MCPForUnity.Editor.Windows
             var section = new VisualElement();
             section.AddToClassList("section");
 
-            var title = new Label("Optional Dependencies");
+            var title = new Label(McpLocalization.T("Optional Dependencies"));
             title.AddToClassList("section-title");
             section.Add(title);
 
             var content = new VisualElement();
             content.AddToClassList("section-content");
 
-            var desc = new Label("Some tool groups require optional packages. Install them to unlock additional capabilities.");
+            var desc = new Label(McpLocalization.T("Some tool groups require optional packages. Install them to unlock additional capabilities."));
             desc.AddToClassList("validation-description");
             desc.style.marginBottom = 4;
             content.Add(desc);
@@ -844,15 +899,15 @@ namespace MCPForUnity.Editor.Windows
                     "This will install Roslyn DLLs, ProBuilder, Cinemachine, VFX Graph, and glTFast. Continue?",
                     "Install All", "Cancel")) return;
                 installAllButton.SetEnabled(false);
-                installAllButton.text = "Installing...";
+                installAllButton.text = McpLocalization.T("Installing...");
                 if (!RoslynInstaller.IsInstalled()) RoslynInstaller.Install(interactive: false);
                 BatchUpmAdd(upmPackages, () =>
                 {
                     installAllButton.SetEnabled(true);
-                    installAllButton.text = "Install All";
+                    installAllButton.text = McpLocalization.T("Install All");
                 });
             });
-            installAllButton.text = "Install All";
+            installAllButton.text = McpLocalization.T("Install All");
             installAllButton.AddToClassList("action-button");
             installAllButton.style.marginRight = 4;
             bulkRow.Add(installAllButton);
@@ -864,15 +919,15 @@ namespace MCPForUnity.Editor.Windows
                     "This will remove Roslyn DLLs, ProBuilder, Cinemachine, VFX Graph, and glTFast. Continue?",
                     "Uninstall All", "Cancel")) return;
                 uninstallAllButton.SetEnabled(false);
-                uninstallAllButton.text = "Removing...";
+                uninstallAllButton.text = McpLocalization.T("Removing...");
                 UninstallRoslyn();
                 BatchUpmRemove(upmPackages, () =>
                 {
                     uninstallAllButton.SetEnabled(true);
-                    uninstallAllButton.text = "Uninstall All";
+                    uninstallAllButton.text = McpLocalization.T("Uninstall All");
                 });
             });
-            uninstallAllButton.text = "Uninstall All";
+            uninstallAllButton.text = McpLocalization.T("Uninstall All");
             uninstallAllButton.AddToClassList("action-button");
             bulkRow.Add(uninstallAllButton);
 
@@ -991,11 +1046,11 @@ namespace MCPForUnity.Editor.Windows
                 btn = new Button(() =>
                 {
                     btn.SetEnabled(false);
-                    btn.text = "Installing...";
+                    btn.text = McpLocalization.T("Installing...");
                     Action restore = () =>
                     {
                         btn.SetEnabled(true);
-                        btn.text = "Install";
+                        btn.text = McpLocalization.T("Install");
                     };
                     try { installAction(restore); }
                     catch (Exception e)
@@ -1004,7 +1059,7 @@ namespace MCPForUnity.Editor.Windows
                         restore();
                     }
                 });
-                btn.text = "Install";
+                btn.text = McpLocalization.T("Install");
                 btn.AddToClassList("action-button");
                 buttonRow.Add(btn);
             }
@@ -1017,11 +1072,11 @@ namespace MCPForUnity.Editor.Windows
                     if (!EditorUtility.DisplayDialog("Remove " + name,
                         $"Are you sure you want to remove {name}?", "Remove", "Cancel")) return;
                     btn.SetEnabled(false);
-                    btn.text = "Removing...";
+                    btn.text = McpLocalization.T("Removing...");
                     Action restore = () =>
                     {
                         btn.SetEnabled(true);
-                        btn.text = "Uninstall";
+                        btn.text = McpLocalization.T("Uninstall");
                     };
                     try { uninstallAction(restore); }
                     catch (Exception e)
@@ -1030,7 +1085,7 @@ namespace MCPForUnity.Editor.Windows
                         restore();
                     }
                 });
-                btn.text = "Uninstall";
+                btn.text = McpLocalization.T("Uninstall");
                 btn.AddToClassList("action-button");
                 buttonRow.Add(btn);
             }
