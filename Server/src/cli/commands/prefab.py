@@ -34,10 +34,16 @@ def _override_params(action: str, target: str, **options: Any) -> dict[str, Any]
     return params
 
 
+def _reply(result: dict[str, Any]) -> dict[str, Any]:
+    """The tool's own reply. Unity wraps it in {"status", "result"}, and /api/command passes that on as is."""
+    return result.get("result") or result
+
+
 def _format_overrides(result: dict[str, Any], format_type: str) -> str:
     """List each override with its values, which the generic text output cuts off."""
-    data = result.get("data")
-    if format_type != "text" or not result.get("success") or not isinstance(data, dict):
+    reply = _reply(result)
+    data = reply.get("data")
+    if format_type != "text" or not reply.get("success") or not isinstance(data, dict):
         return format_output(result, format_type)
 
     def value(change: dict[str, Any], side: str) -> str:
@@ -58,6 +64,13 @@ def _format_overrides(result: dict[str, Any], format_type: str) -> str:
     if data.get("removedGameObjectsSupported") is False:
         lines.append("Removed GameObjects can't be listed in this Unity version.")
     return "\n".join(lines)
+
+
+def _finish_override_write(result: dict[str, Any], format_type: str) -> None:
+    """Print the reply. Exit with 1 unless Unity completed the write, so that a script notices."""
+    click.echo(format_output(result, format_type))
+    if not _reply(result).get("success"):
+        sys.exit(1)
 
 
 @prefab.command("overrides")
@@ -102,7 +115,7 @@ def revert_overrides(target: str, **options: Any) -> None:
     """
     config = get_config()
     result = run_command("manage_prefabs", _override_params("revert_overrides", target, **options), config)
-    click.echo(format_output(result, config.format))
+    _finish_override_write(result, config.format)
 
 
 @prefab.command("apply-overrides")
@@ -124,7 +137,7 @@ def apply_overrides(target: str, **options: Any) -> None:
     """
     config = get_config()
     result = run_command("manage_prefabs", _override_params("apply_overrides", target, **options), config)
-    click.echo(format_output(result, config.format))
+    _finish_override_write(result, config.format)
 
 
 @prefab.command("open")

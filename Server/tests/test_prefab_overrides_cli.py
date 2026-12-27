@@ -53,6 +53,18 @@ def test_invalid_write_options_do_not_send(commands, options):
     assert sent == []
 
 
+
+def _run(monkeypatch, response, *arguments, format_type="text"):
+    monkeypatch.setattr(module, "get_config", lambda: SimpleNamespace(format=format_type))
+    monkeypatch.setattr(module, "run_command", lambda tool, params, config: response)
+    return CliRunner().invoke(module.prefab, list(arguments))
+
+
+def _wrapped(reply):
+    """What /api/command returns: Unity's envelope around the tool's reply."""
+    return {"status": "success", "result": reply}
+
+
 def _listing(**changes):
     data = {"instanceId": 42, "instanceName": "Player", "prefabPath": "Assets/Player.prefab", "childPath": "",
             "propertyOverrides": [], "addedComponents": [], "removedComponents": [], "addedGameObjects": [],
@@ -70,14 +82,6 @@ def _change(path, instance, prefab, **extra):
             "instanceValueAvailable": True, "prefabValueAvailable": True, "isDefaultOverride": False, **extra}
 
 
-def _show(monkeypatch, response, format_type):
-    monkeypatch.setattr(module, "get_config", lambda: SimpleNamespace(format=format_type))
-    monkeypatch.setattr(module, "run_command", lambda tool, params, config: response)
-    result = CliRunner().invoke(module.prefab, ["overrides", "Player"])
-    assert result.exit_code == 0, result.output
-    return result.output
-
-
 LISTED = _listing(
     propertyOverrides=[_entry("property", 3, "Player", "UnityEngine.Rigidbody", modifications=[
         _change("m_Mass", 5.0, 1.0),
@@ -86,8 +90,11 @@ LISTED = _listing(
     removedGameObjects=[_entry("removed_gameobject", 0, "Player/Hat")])
 
 
-def test_text_listing_shows_every_property_with_both_values(monkeypatch):
-    assert _show(monkeypatch, LISTED, "text").splitlines() == [
+@pytest.mark.parametrize("response", [_wrapped(LISTED), LISTED], ids=["wrapped", "direct"])
+def test_text_listing_shows_every_property_with_both_values(monkeypatch, response):
+    result = _run(monkeypatch, response, "overrides", "Player")
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == [
         "Instance: Player (ID: 42)",
         "Prefab: Assets/Player.prefab",
         "[property 3] Player (UnityEngine.Rigidbody)",
@@ -97,13 +104,32 @@ def test_text_listing_shows_every_property_with_both_values(monkeypatch):
         "[removed_gameobject 0] Player/Hat"]
 
 
-def test_text_listing_says_when_there_is_nothing_or_unity_cannot_tell(monkeypatch):
-    assert _show(monkeypatch, _listing(), "text").splitlines()[2:] == ["No overrides."]
-    assert _show(monkeypatch, _listing(removedGameObjectsSupported=False), "text").splitlines()[2:] == [
-        "No overrides.", "Removed GameObjects can't be listed in this Unity version."]
+@pytest.mark.parametrize("changes,expected", [
+    ({}, ["No overrides."]),
+    ({"removedGameObjectsSupported": False}, ["No overrides.", "Removed GameObjects can't be listed in this Unity version."]),
+])
+def test_text_listing_says_when_there_is_nothing_or_unity_cannot_tell(monkeypatch, changes, expected):
+    result = _run(monkeypatch, _wrapped(_listing(**changes)), "overrides", "Player")
+    assert result.output.splitlines()[2:] == expected
 
 
-def test_other_listing_output_is_unchanged(monkeypatch):
-    assert json.loads(_show(monkeypatch, LISTED, "json")) == LISTED
-    refused = {"success": False, "error": "Target is not a prefab instance."}
-    assert _show(monkeypatch, refused, "text") == "❌ Error: Target is not a prefab instance.\n"
+def test_json_listing_is_the_reply_as_it_came(monkeypatch):
+    result = _run(monkeypatch, _wrapped(LISTED), "overrides", "Player", format_type="json")
+    assert json.loads(result.output) == _wrapped(LISTED)
+
+
+def test_refused_listing_shows_the_reason(monkeypatch):
+    refused = _wrapped({"success": False, "error": "Target is not a prefab instance."})
+    assert "Error: Target is not a prefab instance." in _run(monkeypatch, refused, "overrides", "Player").output
+
+
+@pytest.mark.parametrize("command", ["apply-overrides", "revert-overrides"])
+@pytest.mark.parametrize("response,exit_code,shown", [
+    (_wrapped({"success": True, "message": "Done.", "data": {"changed": 2}}), 0, "changed: 2"),
+    (_wrapped({"success": False, "error": "1 of 2 overrides were applied before failure.", "data": {"changed": 1}}), 1, "1 of 2 overrides"),
+    ({"status": "error", "error": "Unknown command."}, 1, "Unknown command."),
+], ids=["done", "partial", "unity-error"])
+def test_write_commands_exit_with_an_error_unless_the_write_completed(monkeypatch, command, response, exit_code, shown):
+    result = _run(monkeypatch, response, command, "Player")
+    assert result.exit_code == exit_code, result.output
+    assert shown in result.output
