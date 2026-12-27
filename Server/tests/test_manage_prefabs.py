@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from models import MCPResponse
 from services.tools.manage_prefabs import manage_prefabs
 from services.registry import get_registered_tools
 
@@ -293,23 +294,77 @@ class TestManagePrefabsStageActions:
         assert mock_unity["tool_name"] == "manage_prefabs"
 
 
-@pytest.mark.parametrize("action", ["apply_overrides", "revert_overrides", "list_overrides"])
-@pytest.mark.parametrize("failure", [TimeoutError, ConnectionError])
-def test_override_http_reply_lost(monkeypatch, action, failure):
-    from transport import unity_transport as transport
+@pytest.fixture
+def call_through_http_hub(monkeypatch):
+    """Call the tool through the real PluginHub, connected to an editor that behaves as told."""
+    from starlette.websockets import WebSocketState
+    from transport import unity_transport
+    from transport.plugin_hub import PluginHub
+    from transport.plugin_registry import PluginRegistry
 
-    monkeypatch.setattr(transport, "_is_http_transport", lambda: True)
-    monkeypatch.setattr(transport.PluginHub, "send_command_for_instance", AsyncMock(side_effect=failure))
-    result = asyncio.run(transport.send_with_unity_instance(
-        AsyncMock(), "editor", "manage_prefabs", {"action": action}, user_id="test",
-    ))
+    monkeypatch.setattr(unity_transport, "_is_http_transport", lambda: True)
+    monkeypatch.setattr(unity_transport, "_resolve_user_id_from_request", AsyncMock(return_value=None))
+    monkeypatch.setattr("services.tools.manage_prefabs.get_unity_instance_from_context", AsyncMock(return_value="Demo@abc123"))
+    monkeypatch.setattr("services.tools.manage_prefabs.preflight", AsyncMock(return_value=None))
+    monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 0.05)
+    for name in ("_registry", "_lock", "_loop", "_mcp"):
+        monkeypatch.setattr(PluginHub, name, None)
+    monkeypatch.setattr(PluginHub, "_connections", {})
+    monkeypatch.setattr(PluginHub, "_pending", {})
+
+    async def call(editor, **arguments):
+        registry = PluginRegistry()
+        PluginHub.configure(registry, asyncio.get_running_loop())
+        await registry.register("session", "Demo", "abc123", "6000.3.20f1")
+        tasks = []
+
+        async def receive(message):
+            if editor == "disconnects":
+                tasks.append(asyncio.create_task(PluginHub._evict_connection("session", "test")))
+            elif editor == "is reloading":
+                PluginHub._pending[message["id"]]["future"].set_result(
+                    {"success": False, "error": "reloading", "hint": "retry", "data": {"reason": "reloading"}})
+
+        PluginHub._connections["session"] = SimpleNamespace(
+            client_state=WebSocketState.CONNECTED, application_state=WebSocketState.CONNECTED,
+            send_json=receive, close=AsyncMock(),
+        )
+        return await manage_prefabs(SimpleNamespace(), target="Player", **arguments)
+
+    return lambda editor, **arguments: asyncio.run(call(editor, **arguments))
+
+
+@pytest.mark.parametrize("editor", ["disconnects", "never answers"])
+@pytest.mark.parametrize("action", ["apply_overrides", "revert_overrides"])
+def test_lost_reply_to_a_write_does_not_suggest_a_retry(call_through_http_hub, editor, action):
+    result = call_through_http_hub(editor, action=action)
     assert result["success"] is False
-    if action == "list_overrides":
-        assert result["hint"] == "retry"
-    else:
-        assert result["hint"] != "retry"
-        assert "unknown" in result["error"]
-        assert "list_overrides" in result["error"]
+    assert result.get("hint") is None
+    assert "may have run" in result["message"] and "list_overrides" in result["message"]
+
+
+@pytest.mark.parametrize("editor, action", [
+    ("disconnects", "list_overrides"), ("never answers", "list_overrides"), ("is reloading", "apply_overrides"),
+])
+def test_a_command_that_changed_nothing_keeps_the_retry_hint(call_through_http_hub, editor, action):
+    result = call_through_http_hub(editor, action=action)
+    assert result["success"] is False
+    assert result["hint"] == "retry"
+
+
+@pytest.mark.parametrize("error, unknown", [
+    ("Connection closed before reading expected bytes", True), ("Timeout receiving Unity response", True),
+    ("Could not connect to Unity", False),
+])
+def test_lost_reply_over_stdio(monkeypatch, error, unknown):
+    send = AsyncMock(return_value=MCPResponse(success=False, error=error))
+    monkeypatch.setattr("transport.unity_transport.send_with_unity_instance", send)
+    monkeypatch.setattr("services.tools.manage_prefabs.get_unity_instance_from_context", AsyncMock(return_value=None))
+    monkeypatch.setattr("services.tools.manage_prefabs.preflight", AsyncMock(return_value=None))
+    result = asyncio.run(manage_prefabs(SimpleNamespace(), action="revert_overrides", target="Player"))
+    assert result["success"] is False
+    assert error in (result.get("message") or result.get("error"))
+    assert ("may have run" in (result.get("message") or "")) is unknown
 
 
 @pytest.mark.parametrize("action", ["apply_overrides", "revert_overrides"])

@@ -22,7 +22,7 @@ Manages Unity Prefab assets and scene-instance overrides. Actions: get_info, get
 | `prefab_path` | `str \| None` | — | Prefab asset path (e.g., Assets/Prefabs/MyPrefab.prefab). |
 | `target` | `str \| None` | — | Target GameObject: scene object for creation or overrides (name, hierarchy path, or instance ID), or object within prefab for modify_contents. |
 | `allow_overwrite` | `bool \| None` | — | Allow replacing existing prefab. |
-| `search_inactive` | `bool \| None` | — | Include inactive GameObjects in search. |
+| `search_inactive` | `bool \| None` | — | Include inactive GameObjects in search. Override actions always include them. |
 | `unlink_if_instance` | `bool \| None` | — | Unlink from existing prefab before creating new one. |
 | `position` | `list[float] \| dict[str, float] \| str \| None` | — | New local position [x, y, z] or {x, y, z} for modify_contents. |
 | `rotation` | `list[float] \| dict[str, float] \| str \| None` | — | New local rotation (euler angles) [x, y, z] or {x, y, z} for modify_contents. |

@@ -101,15 +101,6 @@ async def send_with_unity_instance(
         except Exception as exc:
             # NOTE: asyncio.TimeoutError has an empty str() by default, which is confusing for clients.
             err = str(exc) or f"{type(exc).__name__}"
-            if command_type == "manage_prefabs" and params.get("action") in ("apply_overrides", "revert_overrides"):
-                # Unity may already have removed the indexed entry before the reply was lost.
-                return normalize_unity_response(
-                    MCPResponse(
-                        success=False,
-                        error=f"{err}. Prefab write outcome unknown. Wait for Unity to finish and use "
-                              "list_overrides to check the current state before another write.",
-                    ).model_dump()
-                )
             # Fail fast with a retry hint instead of hanging for COMMAND_TIMEOUT.
             # The client can decide whether retrying is appropriate for the command.
             return normalize_unity_response(

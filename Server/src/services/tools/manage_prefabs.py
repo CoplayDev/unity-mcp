@@ -6,7 +6,7 @@ from mcp.types import ToolAnnotations
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 from services.tools.utils import coerce_bool, normalize_vector3
-from services.tools.refresh_unity import send_mutation
+from services.tools.refresh_unity import is_connection_lost_after_send, send_mutation
 from transport.unity_transport import send_with_unity_instance
 from transport.legacy.unity_connection import async_send_command_with_retry
 from services.tools.preflight import preflight
@@ -23,6 +23,19 @@ REQUIRED_PARAMS = {
     "revert_overrides": ["target"],
     "apply_overrides": ["target"],
 }
+
+
+def _lost_reply_error(response: Any) -> str | None:
+    """Return the transport's error if no result came back, so that a write may or may not have run."""
+    reply = response.model_dump() if hasattr(response, "model_dump") else response
+    if not isinstance(reply, dict) or reply.get("success"):
+        return None
+    error = reply.get("error") or ""
+    if reply.get("hint") == "retry":
+        # The HTTP transport names a reason when nothing was sent or Unity refused the command.
+        data = reply.get("data")
+        return None if isinstance(data, dict) and data.get("reason") else error
+    return error if is_connection_lost_after_send(reply) or "timeout" in error.lower() else None
 
 
 @mcp_for_unity_tool(
@@ -75,7 +88,7 @@ async def manage_prefabs(
     prefab_path: Annotated[str, "Prefab asset path (e.g., Assets/Prefabs/MyPrefab.prefab)."] | None = None,
     target: Annotated[str, "Target GameObject: scene object for creation or overrides (name, hierarchy path, or instance ID), or object within prefab for modify_contents."] | None = None,
     allow_overwrite: Annotated[bool, "Allow replacing existing prefab."] | None = None,
-    search_inactive: Annotated[bool, "Include inactive GameObjects in search."] | None = None,
+    search_inactive: Annotated[bool, "Include inactive GameObjects in search. Override actions always include them."] | None = None,
     unlink_if_instance: Annotated[bool, "Unlink from existing prefab before creating new one."] | None = None,
     # modify_contents parameters
     position: Annotated[list[float] | dict[str, float] | str, "New local position [x, y, z] or {x, y, z} for modify_contents."] | None = None,
@@ -247,6 +260,9 @@ async def manage_prefabs(
             response = await send_mutation(
                 ctx, unity_instance, "manage_prefabs", params, wait_after_send=False,
             )
+            lost = _lost_reply_error(response)
+            if lost is not None:
+                return {"success": False, "message": f"{lost}. The write may have run. Call list_overrides to check before another write."}
         else:
             response = await send_with_unity_instance(
                 async_send_command_with_retry, unity_instance, "manage_prefabs", params
