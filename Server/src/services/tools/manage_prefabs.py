@@ -117,6 +117,8 @@ async def manage_prefabs(
 
     if action in ("revert_overrides", "apply_overrides") and property_prefix is not None:
         return {"success": False, "message": "property_prefix is only supported by list_overrides; use property_path for writes."}
+    if action in ("list_overrides", "apply_overrides", "revert_overrides") and coerce_bool(search_inactive) is False:
+        return {"success": False, "message": "Prefab overrides do not support search_inactive=False. No command was sent."}
     if override_index is not None and override_index < 0:
         return {"success": False, "message": "override_index must be non-negative."}
     if action == "apply_overrides" and prefab_path is not None and not prefab_path.strip():
@@ -242,7 +244,9 @@ async def manage_prefabs(
         # Send command to Unity
         if action in ("revert_overrides", "apply_overrides"):
             # Not sent again after a lost reply: the same index could then select another override.
-            response = await send_mutation(ctx, unity_instance, "manage_prefabs", params)
+            response = await send_mutation(
+                ctx, unity_instance, "manage_prefabs", params, wait_after_send=False,
+            )
         else:
             response = await send_with_unity_instance(
                 async_send_command_with_retry, unity_instance, "manage_prefabs", params

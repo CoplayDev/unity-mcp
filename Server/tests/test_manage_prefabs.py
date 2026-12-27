@@ -291,3 +291,41 @@ class TestManagePrefabsStageActions:
         assert result["success"] is True
         assert mock_unity["params"]["action"] == "close_prefab_stage"
         assert mock_unity["tool_name"] == "manage_prefabs"
+
+
+@pytest.mark.parametrize("action", ["apply_overrides", "revert_overrides", "list_overrides"])
+@pytest.mark.parametrize("failure", [TimeoutError, ConnectionError])
+def test_override_http_reply_lost(monkeypatch, action, failure):
+    from transport import unity_transport as transport
+
+    monkeypatch.setattr(transport, "_is_http_transport", lambda: True)
+    monkeypatch.setattr(transport.PluginHub, "send_command_for_instance", AsyncMock(side_effect=failure))
+    result = asyncio.run(transport.send_with_unity_instance(
+        AsyncMock(), "editor", "manage_prefabs", {"action": action}, user_id="test",
+    ))
+    assert result["success"] is False
+    if action == "list_overrides":
+        assert result["hint"] == "retry"
+    else:
+        assert result["hint"] != "retry"
+        assert "unknown" in result["error"]
+        assert "list_overrides" in result["error"]
+
+
+@pytest.mark.parametrize("action", ["apply_overrides", "revert_overrides"])
+def test_known_override_result_does_not_wait_for_editor(mock_unity, monkeypatch, action):
+    wait = AsyncMock()
+    monkeypatch.setattr("services.tools.refresh_unity.wait_for_editor_ready", wait)
+    result = asyncio.run(manage_prefabs(SimpleNamespace(), action=action, target="Player"))
+    assert result["success"]
+    wait.assert_not_awaited()
+
+
+@pytest.mark.parametrize("action", ["list_overrides", "apply_overrides", "revert_overrides"])
+def test_unsupported_active_only_lookup_is_not_silently_ignored(mock_unity, action):
+    result = asyncio.run(manage_prefabs(
+        SimpleNamespace(), action=action, target="Player", search_inactive=False,
+    ))
+    assert result["success"] is False
+    assert "search_inactive" in result["message"]
+    assert mock_unity == {}

@@ -149,3 +149,15 @@ def test_partial_write_shows_its_details_in_full(monkeypatch, command):
         "❌ Error: 1 of 2 overrides were applied before failure.",
         "changed: 1", "total: 2", "failedIndex: 1", "overrideType: property", "childPath: Arm", "overrideIndex: 4",
         f"prefabPaths: {path}, Assets/Base.prefab"]
+
+
+@pytest.mark.parametrize("action", ["apply_overrides", "revert_overrides"])
+def test_timeout_does_not_imply_override_write_was_cancelled(monkeypatch, action):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from cli.utils import connection
+
+    monkeypatch.setattr(connection.httpx.AsyncClient, "post", AsyncMock(side_effect=connection.httpx.ReadTimeout("lost")))
+    config = SimpleNamespace(host="localhost", port=8080, timeout=1, unity_instance=None, verbose=False)
+    with pytest.raises(connection.UnityConnectionError, match="unknown.*prefab overrides"):
+        asyncio.run(connection.send_command("manage_prefabs", {"action": action}, config))
