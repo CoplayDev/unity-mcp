@@ -43,7 +43,7 @@ def _decode_prefab_path(encoded_path: str) -> str:
 @mcp_for_unity_resource(
     uri="mcpforunity://prefab-api",
     name="prefab_api",
-    description="Documentation for Prefab resources. Use manage_asset action=search filterType=Prefab to find prefabs, then access resources below.\n\nURI: mcpforunity://prefab-api"
+    description="Documentation for Prefab resources. Use manage_asset(action='search', path='Assets', filter_type='Prefab') to find prefabs, then access resources below.\n\nURI: mcpforunity://prefab-api"
 )
 async def get_prefab_api_docs(_ctx: Context) -> MCPResponse:
     """
@@ -55,7 +55,7 @@ async def get_prefab_api_docs(_ctx: Context) -> MCPResponse:
     docs = {
         "overview": "Prefab resources provide read-only access to Unity prefab assets.",
         "workflow": [
-            "1. Use manage_asset action=search filterType=Prefab to find prefabs",
+            "1. Use manage_asset(action='search', path='Assets', filter_type='Prefab') to find prefabs",
             "2. Use the asset path to access detailed data via resources below",
             "3. Use manage_prefabs action=open_prefab_stage / save_prefab_stage / close_prefab_stage for prefab editing UI transitions"
         ],
