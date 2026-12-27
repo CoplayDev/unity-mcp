@@ -12,7 +12,7 @@ description: "Request a Unity asset database refresh and optionally a script com
 
 ## Description
 
-Request a Unity asset database refresh and optionally a script compilation. With wait_for_ready (the default) it returns only once the editor is ready again, compilation and domain reload included, so the next call can follow it directly.
+Request a Unity asset database refresh and optionally a script compilation. With wait_for_ready (the default), it waits through compilation and domain reload and reports whether readiness was confirmed.
 
 ## Parameters
 
@@ -21,7 +21,7 @@ Request a Unity asset database refresh and optionally a script compilation. With
 | `mode` | `Literal['if_dirty', 'force']` | — | Refresh mode |
 | `scope` | `Literal['assets', 'scripts', 'all']` | — | Refresh scope |
 | `compile` | `Literal['none', 'request']` | — | Whether to request compilation |
-| `wait_for_ready` | `bool` | — | If true, return only once mcpforunity://editor/state reports data.advice.ready_for_tools true (after any compilation and domain reload); false returns at once |
+| `wait_for_ready` | `bool` | — | If true, check editor readiness and return ready_confirmed; false returns at once |
 
 ## Returns
 

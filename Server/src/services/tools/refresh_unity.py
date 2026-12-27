@@ -21,23 +21,17 @@ import services.resources.editor_state as editor_state
 
 logger = logging.getLogger(__name__)
 
-# Blocking reasons that mean Unity is actually busy, as opposed to "stale_status", which only
-# says the snapshot is over 2 s old (normal for an unfocused editor; compile and reload state are
-# set by events, so a stale snapshot still shows them). Must match the reasons
-# services/resources/editor_state.py emits: it says "asset_refresh", and the set used to list
-# "asset_import" (EditorStateCache's activity phase), so a refresh in progress passed as ready.
-_REAL_BLOCKING_REASONS = {"compiling", "domain_reload", "running_tests", "asset_refresh"}
-
 
 def _in_pytest() -> bool:
     """Return True when running inside pytest to avoid polling unmocked resources."""
     return "PYTEST_CURRENT_TEST" in os.environ
 
 
-async def wait_for_editor_ready(ctx: Context, timeout_s: float = 30.0) -> tuple[bool, float]:
+async def wait_for_editor_ready(ctx: Context, timeout_s: float = 30.0) -> tuple[bool | None, float]:
     """Poll editor_state until Unity is ready for tool calls.
 
-    Returns (ready, elapsed_seconds).  Treats exceptions from
+    Returns (ready, elapsed_seconds). None means only a stale snapshot was
+    available, False means the wait timed out. Treats exceptions from
     get_editor_state as "not ready yet" so the loop survives transient
     connection errors during domain reload.
     """
@@ -54,9 +48,10 @@ async def wait_for_editor_ready(ctx: Context, timeout_s: float = 30.0) -> tuple[
             if isinstance(advice, dict):
                 if advice.get("ready_for_tools") is True:
                     return (True, time.monotonic() - start)
-                blocking = set(advice.get("blocking_reasons") or [])
-                if not (blocking & _REAL_BLOCKING_REASONS):
-                    return (True, time.monotonic() - start)
+                # An idle editor may reuse a snapshot indefinitely. Avoid a timeout
+                # without reporting stale data as a fresh readiness confirmation.
+                if advice.get("blocking_reasons") == ["stale_status"]:
+                    return (None, time.monotonic() - start)
         except Exception:
             pass  # not ready yet — keep polling
         await asyncio.sleep(0.25)
@@ -171,8 +166,7 @@ async def verify_edit_by_sha(
 @mcp_for_unity_tool(
     description=(
         "Request a Unity asset database refresh and optionally a script compilation. With wait_for_ready "
-        "(the default) it returns only once the editor is ready again, compilation and domain reload "
-        "included, so the next call can follow it directly."
+        "(the default), it waits through compilation and domain reload and reports whether readiness was confirmed."
     ),
     annotations=ToolAnnotations(
         title="Refresh Unity",
@@ -187,8 +181,7 @@ async def refresh_unity(
     compile: Annotated[Literal["none", "request"],
                        "Whether to request compilation"] = "none",
     wait_for_ready: Annotated[bool,
-                              "If true, return only once mcpforunity://editor/state reports data.advice.ready_for_tools true "
-                              "(after any compilation and domain reload); false returns at once"] = True,
+                              "If true, check editor readiness and return ready_confirmed; false returns at once"] = True,
 ) -> MCPResponse | dict[str, Any]:
     unity_instance = await get_unity_instance_from_context(ctx)
 
@@ -250,13 +243,13 @@ async def refresh_unity(
 
     # Optional server-side wait loop (defensive): if Unity tool doesn't wait or returns quickly,
     # poll the canonical editor_state resource until ready or timeout.
-    ready_confirmed = False
+    ready_confirmed = None
     waited_s = 0.0
     if wait_for_ready:
         ready_confirmed, waited_s = await wait_for_editor_ready(ctx, timeout_s=60.0)
 
         # If we timed out without confirming readiness, log and return failure
-        if not ready_confirmed:
+        if ready_confirmed is False:
             logger.warning("refresh_unity: Timed out after 60s waiting for editor to become ready")
             return MCPResponse(
                 success=False,
@@ -272,50 +265,30 @@ async def refresh_unity(
     except Exception:
         pass
 
-    if recovered_from_disconnect:
-        if ready_confirmed:
-            out = _report_ready({"success": True, "data": {"recovered_from_disconnect": True}}, waited_s)
-            out["message"] = "Refresh recovered after Unity disconnect/retry; editor is ready."
-            return MCPResponse(**out)
-        # Only reachable for a compile whose reload dropped the connection with wait_for_ready=false:
-        # nothing waited, so the editor is very likely still reloading.
-        return MCPResponse(
-            success=True,
-            message="Refresh triggered; Unity disconnected for the domain reload, as expected.",
-            data={
-                "recovered_from_disconnect": True,
-                "ready_confirmed": False,
-                "hint": "Poll the mcpforunity://editor/state resource until data.advice.ready_for_tools is true.",
-            },
-        )
+    if not wait_for_ready and not recovered_from_disconnect:
+        return MCPResponse(**response_dict) if isinstance(response, dict) else response
 
-    if ready_confirmed:
-        return MCPResponse(**_report_ready(response_dict, waited_s))
-
-    return MCPResponse(**response_dict) if isinstance(response, dict) else response
-
-
-def _report_ready(response_dict: dict[str, Any], waited_s: float) -> dict[str, Any]:
-    """Describe the editor as the wait above left it, not as Unity saw it when it replied.
-
-    With a compile requested, Unity replies the moment compilation starts (so the reply
-    is on the wire before the domain reload), which makes its resulting_state "compiling"
-    and its hint "poll editor_state until ready". By the time this returns the server has
-    already done that poll, so passing them on told agents the opposite of what happened:
-    they treated a finished refresh as still compiling and slept or polled on top of it.
-    Unity's own snapshot is kept as unity_state_at_reply.
-    """
-    out = dict(response_dict)
-    data = dict(out.get("data") or {})
+    # A domain reload can drop Unity's reply. Do not pass its retry hint to
+    # agents after recovery, or they may enqueue a second compilation.
+    data = {"recovered_from_disconnect": True} if recovered_from_disconnect else dict(response_dict.get("data") or {})
     if "resulting_state" in data:
         data["unity_state_at_reply"] = data["resulting_state"]
-    data["resulting_state"] = "idle"
-    data["ready_confirmed"] = True
-    data["waited_seconds"] = round(waited_s, 1)
-    data["hint"] = (
-        "Refresh finished and the editor is ready: any requested compilation and domain "
-        "reload are done. No need to poll mcpforunity://editor/state or wait before the next call."
-    )
-    out["data"] = data
-    out["message"] = "Refresh complete; editor is ready."
-    return out
+    if wait_for_ready:
+        data["waited_seconds"] = round(waited_s, 1)
+    data["ready_confirmed"] = ready_confirmed is True
+    if ready_confirmed:
+        message = "Refresh complete; editor is ready."
+        data["resulting_state"] = "idle"
+        data["hint"] = "No need to poll editor state before the next call."
+        if data.get("compile_started") is False:
+            data["hint"] = "Requested compilation did not start during the wait and may have been deferred."
+    else:
+        message = "Refresh requested; editor readiness was not confirmed."
+        data["resulting_state"] = "unknown"
+        data["hint"] = (
+            "The last editor snapshot was stale. Check editor state if the next call reports Unity is busy."
+            if wait_for_ready else
+            "Poll the mcpforunity://editor/state resource until data.advice.ready_for_tools is true."
+        )
+
+    return MCPResponse(success=True, message=message, data=data)
