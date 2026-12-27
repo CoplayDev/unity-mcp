@@ -2,6 +2,12 @@ using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Runtime.Helpers;
+#if UNITY_6000_0_OR_NEWER
+using ColliderMaterial = UnityEngine.PhysicsMaterial;
+#else
+using ColliderMaterial = UnityEngine.PhysicMaterial;
+#endif
 
 namespace MCPForUnityTests.Editor.Tools
 {
@@ -122,6 +128,41 @@ namespace MCPForUnityTests.Editor.Tools
         }
  
         // (The two strong tests above replace the prior lighter-weight versions.)
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void GetComponentData_PreservesColliderSharedMaterial(bool hasAssignedMaterial)
+        {
+            var collider = testGameObject.AddComponent<BoxCollider>();
+            var original = hasAssignedMaterial ? new ColliderMaterial("TestColliderMaterial") : null;
+            collider.sharedMaterial = original;
+
+            try
+            {
+                var result = (Dictionary<string, object>)GameObjectSerializer.GetComponentData(collider);
+                var properties = (Dictionary<string, object>)result["properties"];
+
+                Assert.That(collider.sharedMaterial, Is.EqualTo(original), "Inspection must preserve the collider material reference.");
+                if (original == null)
+                {
+                    Assert.That(properties["material"], Is.Null);
+                }
+                else
+                {
+                    var serialized = (Dictionary<string, object>)properties["material"];
+                    Assert.That(serialized["instanceID"], Is.EqualTo(original.GetInstanceIDCompat()));
+                }
+            }
+            finally
+            {
+                var current = collider.sharedMaterial;
+                collider.sharedMaterial = null;
+                if (current != null && current != original)
+                    Object.DestroyImmediate(current);
+                if (original != null)
+                    Object.DestroyImmediate(original);
+            }
+        }
  
         [Test]
         public void GetComponentData_HandlesNullSharedMaterial()

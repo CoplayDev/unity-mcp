@@ -68,8 +68,18 @@ The server accepts the same value formats as `set_active_instance`: `Name@hash`,
 
 ## What happens with no active instance
 
-- **One Unity Editor connected** → it's used automatically.
-- **Multiple Editors connected and no active set** → the server errors with the available instance list. Call `set_active_instance` and retry.
+A single local Editor can serve one call automatically. Only `set_active_instance` stores a
+session default. When several Editors are connected, choose one explicitly.
+
+If one of several Editors disconnects from the local HTTP server, the remaining Editor
+could belong to another project. For the next 10 minutes, or until the disconnected
+project reconnects, the server asks you to choose. Read `mcpforunity://instances` and pass
+the full `unity_instance` for one call, or use `set_active_instance` for the session.
+In the CLI, run `unity-mcp instance list` and pass `--instance MyGame@a1b2c3d4` before
+the command. Closing a lone Editor and opening another does not start this waiting period.
+
+Hosted HTTP always requires an explicit selection. Concurrent calls can each pass a
+different `unity_instance` without changing the session default.
 
 ## HTTP vs stdio differences
 

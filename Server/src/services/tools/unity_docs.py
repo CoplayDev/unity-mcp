@@ -502,14 +502,14 @@ def _build_asset_search_terms(query: str) -> list[dict[str, str]]:
     for term in terms:
         if term in _ASSET_KEYWORDS:
             continue  # Skip generic keywords like "shader" — they're too broad
-        params: dict[str, str] = {"search_pattern": f"*{term}*"}
+        params: dict[str, str] = {"searchPattern": f"*{term}*"}
         if filter_type:
-            params["filter_type"] = filter_type
+            params["filterType"] = filter_type
         searches.append(params)
 
     # If only keywords remain (e.g., "2D shader"), search by filter type alone
     if not searches and filter_type:
-        searches.append({"filter_type": filter_type})
+        searches.append({"filterType": filter_type})
 
     return searches
 
@@ -684,7 +684,7 @@ async def _lookup(
                 "For missed queries, try:\n"
                 "- get_doc with exact class name\n"
                 "- get_manual with the correct page slug\n"
-                "- manage_asset(action='search') for shaders, materials, prefabs"
+                "- manage_asset(action='search', path='Assets') for shaders, materials, prefabs"
             ) if all_missed else None,
         },
     }

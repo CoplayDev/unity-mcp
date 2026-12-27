@@ -33,7 +33,9 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                 case AssetGenJobState.Failed:
                     return new ErrorResponse(job.Error ?? "Generation failed.", new { state = "failed" });
                 case AssetGenJobState.Canceled:
-                    return new SuccessResponse("Generation canceled.", new { state = "canceled" });
+                    return new SuccessResponse(job.Provider == "rodin"
+                        ? "Stopped local tracking. Rodin may still finish and charge for this job."
+                        : "Generation canceled.", new { state = "canceled" });
                 default:
                     return new PendingResponse(
                         $"{kindLabel} {job.State.ToString().ToLowerInvariant()} ({job.Progress:P0}).",
@@ -59,6 +61,17 @@ namespace MCPForUnity.Editor.Tools.AssetGen
             foreach (ProviderInfo info in AssetGenProviders.List())
             {
                 if (info.Kind != kind) continue;
+                if (info.Id == "rodin")
+                {
+                    string mode = RodinAdapter.GetAuthMode();
+                    list.Add(new
+                    {
+                        id = info.Id, kind = info.Kind, configured = info.Configured, capabilities = info.Capabilities,
+                        enabled = AssetGenPrefs.IsProviderEnabled(info.Id), auth_mode = mode,
+                        charges_may_apply = mode == "personal"
+                    });
+                    continue;
+                }
                 list.Add(new { id = info.Id, kind = info.Kind, configured = info.Configured, capabilities = info.Capabilities });
             }
             return new SuccessResponse($"{list.Count} {kind} provider(s).", new { providers = list });
@@ -71,7 +84,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
             var providers = AssetGenProviders.List().Where(info => info.Kind == kind && (string.IsNullOrEmpty(provider) || info.Id == provider)).ToList();
             if (providers.Count == 0) return new ErrorResponse($"Unknown {kind} provider '{provider}'.");
             if (forceRefresh && !providers.Any(info => info.Id == "fal" || info.Id == "openrouter" && kind == "image"))
-                return new ErrorResponse("Live refresh supports fal and OpenRouter images. Tripo and Meshy use bundled models.");
+                return new ErrorResponse("Live refresh supports fal and OpenRouter images. Tripo, Meshy and Rodin use bundled models.");
             string search = p.Get("search") ?? "";
             string mode = p.Get("mode");
             int limit = p.GetInt("limit", 50) ?? 50, offset = p.GetInt("offset", 0) ?? 0;

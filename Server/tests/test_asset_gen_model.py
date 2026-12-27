@@ -5,12 +5,14 @@ transport is fully mocked, mirroring test_manage_packages.py.
 """
 
 import asyncio
+import json
 import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 from click.testing import CliRunner
 
 from cli.commands.asset_gen import asset_gen
 from cli.utils.config import CLIConfig
+from cli.utils.connection import UnityConnectionError
 from services.registry import get_registered_tools
 
 # Importing the module registers the tool in the global registry.
@@ -22,7 +24,7 @@ COMMAND = "generate_model"
 # Every camelCase key the tool is allowed to send. Crucially, no key/secret param.
 ALLOWED_KEYS = {
     "action", "provider", "mode", "prompt", "imagePath", "imageUrl",
-    "format", "targetSize", "texture", "tier", "model", "name", "outputFolder", "jobId",
+    "format", "targetSize", "texture", "tier", "model", "name", "outputFolder", "jobId", "authMode",
 }
 
 
@@ -87,6 +89,12 @@ class TestGenerateModelRegistration:
 # =============================================================================
 
 class TestGenerateModelRouting:
+    def test_rodin_requires_no_bridge_credentials(self):
+        _, sent = _call_tool(action="generate", provider="rodin", mode="text", prompt="oak stool", auth_mode="public_trial")
+        assert _sent_params(sent) == {
+            "action": "generate", "provider": "rodin", "mode": "text", "prompt": "oak stool", "authMode": "public_trial",
+        }
+
     def test_generate_routes_to_command(self):
         _, sent = _call_tool(action="generate", provider="tripo", mode="text", prompt="a chair")
         assert _sent_command(sent) == COMMAND
@@ -196,3 +204,111 @@ class TestGenerateModelCLI:
         params = mock_run.call_args.args[1]
         assert command == COMMAND
         assert params == {"action": "status", "jobId": "abc123"}
+
+
+@pytest.mark.parametrize("provider", [None, "tripo"])
+def test_trial_confirmation_cannot_reach_a_different_provider(provider):
+    with patch.object(generate_model_module, "get_unity_instance_from_context", new=AsyncMock(return_value="u")), \
+            patch.object(generate_model_module, "send_with_unity_instance", new=AsyncMock()) as send:
+        result = asyncio.run(generate_model(MagicMock(), action="generate", provider=provider, auth_mode="public_trial"))
+    send.assert_not_awaited()
+    assert not result["success"] and "auth_mode" in result["error"]
+
+
+@pytest.mark.parametrize("provider,action,allow_retry", [
+    ("rodin", "generate", False), ("RODIN", "generate", False),
+    ("tripo", "generate", True), ("rodin", "status", True),
+])
+def test_rodin_submission_not_replayed(provider, action, allow_retry):
+    with patch.object(generate_model_module, "get_unity_instance_from_context", new=AsyncMock(return_value="u")), \
+            patch.object(generate_model_module, "send_with_unity_instance", new=AsyncMock(
+                return_value={"success": False, "hint": "retry"})) as send:
+        result = asyncio.run(generate_model(MagicMock(), action=action, provider=provider))
+        send.assert_awaited_once()
+        assert send.call_args.kwargs["retry_on_reload"] is allow_retry
+        if not allow_retry:
+            assert "hint" not in result
+            assert "Do not resubmit" in result["error"]
+
+
+@pytest.mark.parametrize("mode,flag,allowed", [
+    ("public_trial", None, True), ("personal", "personal", True),
+    ("personal", None, False), ("personal", "public_trial", False),
+    ("public_trial", "personal", False), ("unavailable", None, False),
+])
+def test_rodin_cli_preflight(runner, mock_config, mode, flag, allowed):
+    mock_config.unity_instance = "Game@bbb"
+    args = ["generate-model", "--provider", "rodin", "--prompt", "oak stool"]
+    if flag:
+        args.extend(["--auth-mode", flag])
+    provider = {"id": "rodin", "enabled": True, "auth_mode": mode}
+    responses = [
+        {"status": "success", "result": {"success": True, "data": {"providers": [provider]}}},
+        {"status": "success", "result": {"success": True, "data": {"job_id": "abc123"}}},
+    ]
+    with patch("cli.commands.asset_gen.get_config", return_value=mock_config), \
+            patch("cli.commands.asset_gen.run_command", side_effect=responses) as send:
+        result = runner.invoke(asset_gen, args)
+    assert send.call_args_list[0].args[1] == {"action": "list_providers"}
+    assert send.call_count == (2 if allowed else 1)
+    assert (result.exit_code == 0) is allowed
+    if allowed:
+        assert send.call_args.args[1]["authMode"] == mode
+        assert ("Charges may apply" if mode == "personal" else "rate limits") in result.output
+        assert "--instance Game@bbb asset-gen status --job-id abc123" in result.output
+
+
+@pytest.mark.parametrize("response", [
+    {"status": "success", "result": {"success": False, "error": "lookup failed"}},
+    {"success": True, "data": {"providers": []}},
+])
+def test_rodin_cli_failed_lookup_is_not_disabled(runner, mock_config, response):
+    with patch("cli.commands.asset_gen.get_config", return_value=mock_config), \
+            patch("cli.commands.asset_gen.run_command", return_value=response) as send:
+        result = runner.invoke(asset_gen, ["generate-model", "--provider", "rodin", "--prompt", "stool"])
+    send.assert_called_once_with(COMMAND, {"action": "list_providers"}, mock_config)
+    assert result.exit_code == 1
+    assert "Cannot check Rodin" in result.output
+
+
+def test_resume_sends_only_local_id(cli_runner):
+    result, send = cli_runner(["resume", "--job-id", "local"])
+    assert result.exit_code == 0
+    assert send.call_args.args[1] == {"action": "resume", "jobId": "local"}
+
+
+def test_rodin_legacy_lost_ack_no_second_attempt():
+    with patch.object(generate_model_module, "get_unity_instance_from_context", new=AsyncMock(return_value="u")), \
+            patch("transport.unity_transport._is_http_transport", return_value=False), \
+            patch("transport.legacy.unity_connection.get_unity_connection") as get_connection:
+        send = get_connection.return_value.send_command
+        send.side_effect = ConnectionResetError("lost ack")
+        result = asyncio.run(generate_model(MagicMock(), action="generate", provider="rodin", auth_mode="personal"))
+    send.assert_called_once()
+    assert send.call_args.kwargs["max_attempts"] == 0
+    assert "Do not resubmit" in result["error"]
+
+
+@pytest.mark.parametrize("reply", [
+    {"hint": "retry", "result": {"success": False}},
+    {"status": "error", "result": {"hint": "retry"}},
+    UnityConnectionError("lost acknowledgement"),
+])
+def test_rodin_cli_does_not_replay_uncertain_submission(runner, mock_config, reply):
+    data = {"providers": [{"id": "rodin", "enabled": True, "auth_mode": "public_trial"}]}
+    with patch("cli.commands.asset_gen.get_config", return_value=mock_config), \
+            patch("cli.commands.asset_gen.run_command", side_effect=[{"success": True, "data": data}, reply]) as send:
+        result = runner.invoke(asset_gen, ["generate-model", "--provider", "rodin", "--prompt", "stool"])
+    assert [c.args[1]["action"] for c in send.call_args_list] == ["list_providers", "generate"]
+    assert result.exit_code == 1 and "Do not resubmit" in result.stderr
+
+
+def test_rodin_cli_json_keeps_warnings_on_stderr(runner, mock_config):
+    mock_config.format = "json"
+    data = {"providers": [{"id": "rodin", "enabled": True, "auth_mode": "public_trial"}]}
+    pending = {"success": True, "data": {"job_id": "j1"}}
+    with patch("cli.commands.asset_gen.get_config", return_value=mock_config), \
+            patch("cli.commands.asset_gen.run_command", side_effect=[{"success": True, "data": data}, pending]):
+        result = runner.invoke(asset_gen, ["generate-model", "--provider", "rodin", "--prompt", "stool"])
+    assert json.loads(result.stdout) == pending
+    assert "public trial" in result.stderr and "j1" in result.stderr

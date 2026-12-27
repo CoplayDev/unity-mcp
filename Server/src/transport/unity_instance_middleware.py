@@ -23,7 +23,6 @@ _diag = logging.getLogger("transport.unity_instance_middleware")
 _unity_instance_middleware = None
 _middleware_lock = RLock()
 
-
 def get_unity_instance_middleware() -> 'UnityInstanceMiddleware':
     """Get the global Unity instance middleware."""
     global _unity_instance_middleware
@@ -216,9 +215,11 @@ class UnityInstanceMiddleware(Middleware):
         """
         Auto-select the sole Unity instance when no active instance is set.
 
-        Note: This method both *discovers* and *persists* the selection via
-        `set_active_instance` as a side-effect, since callers expect the selection
-        to stick for subsequent tool/resource calls in the same session.
+        The selection applies to the current call only and is deliberately NOT
+        persisted as the session pin: a transient sole-survivor guess (e.g. while
+        another editor's bridge restarts) must never stick and silently reroute
+        later calls (#1023 family). Re-discovery on subsequent calls is cheap.
+        It also declines to guess while another bridge disconnected recently.
         """
         try:
             transport = (config.transport_mode or "stdio").lower()
@@ -238,9 +239,17 @@ class UnityInstanceMiddleware(Middleware):
                             ids.append(f"{project}@{hash_value}")
                     if len(ids) == 1:
                         chosen = ids[0]
-                        await self.set_active_instance(ctx, chosen)
+                        disconnected = PluginHub.recently_disconnected_instances(chosen.rpartition("@")[2])
+                        if disconnected:
+                            logger.info(
+                                "Not auto-selecting sole Unity instance %s: recently "
+                                "disconnected instance(s) %s may be restarting. "
+                                "Pass unity_instance or call set_active_instance.",
+                                chosen, ", ".join(disconnected),
+                            )
+                            return None
                         logger.info(
-                            "Auto-selected sole Unity instance via PluginHub: %s",
+                            "Auto-selected sole Unity instance via PluginHub (this call only): %s",
                             chosen,
                         )
                         return chosen
@@ -272,22 +281,9 @@ class UnityInstanceMiddleware(Middleware):
 
                     pool = get_unity_connection_pool()
                     instances = pool.discover_all_instances(force_refresh=True)
-                    ids = [getattr(inst, "id", None) for inst in instances]
-                    ids = [inst_id for inst_id in ids if inst_id]
-                    if len(ids) == 1:
-                        chosen = ids[0]
-                        await self.set_active_instance(ctx, chosen)
-                        logger.info(
-                            "Auto-selected sole Unity instance via stdio discovery: %s",
-                            chosen,
-                        )
-                        return chosen
-                    if len(ids) > 1:
-                        logger.info(
-                            "Multiple Unity instances found (%d). Pass unity_instance on any tool call "
-                            "or call set_active_instance to choose one. Available: %s",
-                            len(ids), ", ".join(ids),
-                        )
+                    # The pool honors --default-instance even when the only
+                    # connected editor is a different project.
+                    return pool._resolve_instance_id(None, instances).id
                 except (ConnectionError, ValueError, KeyError, TimeoutError, AttributeError) as exc:
                     logger.debug(
                         "Stdio auto-select probe failed (%s)",
@@ -353,13 +349,13 @@ class UnityInstanceMiddleware(Middleware):
             active_instance = await self.get_active_instance(ctx)
         if not active_instance:
             active_instance = await self._maybe_autoselect_instance(ctx)
+        session_id = None
         if active_instance:
             # If using HTTP transport (PluginHub configured), validate session
             # But for stdio transport (no PluginHub needed or maybe partially configured),
             # we should be careful not to clear instance just because PluginHub can't resolve it.
             # The 'active_instance' (Name@hash) might be valid for stdio even if PluginHub fails.
 
-            session_id: str | None = None
             # Only validate via PluginHub if we are actually using HTTP transport.
             # For stdio transport, skip PluginHub entirely - we only need the instance ID.
             from transport.unity_transport import _is_http_transport
@@ -393,9 +389,10 @@ class UnityInstanceMiddleware(Middleware):
                         exc_info=True
                     )
 
-            await ctx.set_state("unity_instance", active_instance)
-            if session_id is not None:
-                await ctx.set_state("unity_session_id", session_id)
+        # Only set_active_instance writes the session pin. Shadow both routing
+        # values for this request, including when selection was declined.
+        await ctx.set_state("unity_session_id", session_id, serializable=False)
+        await ctx.set_state("unity_instance", active_instance, serializable=False)
 
     async def on_call_tool(self, context: MiddlewareContext, call_next):
         """Inject active Unity instance into tool context if available."""
