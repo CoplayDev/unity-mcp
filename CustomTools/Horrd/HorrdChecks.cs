@@ -52,6 +52,10 @@ namespace Horrd.Editor
             {
                 new JObject { ["action"] = "search", ["query"] = " " },
                 new JObject { ["action"] = "import", ["id"] = "../file" },
+                new JObject { ["action"] = "search", ["query"] = "chair", ["offset"] = -1 },
+                new JObject { ["action"] = "search", ["query"] = "chair", ["offset"] = 10 },
+                new JObject { ["action"] = "search", ["query"] = "chair", ["revision"] = "bad&limit=5" },
+                new JObject { ["action"] = "search", ["query"] = "chair", ["offset"] = 1000001, ["revision"] = new string('a', 64) },
                 new JObject { ["action"] = "delete" }
             })
             {

@@ -25,6 +25,10 @@ namespace Horrd.Editor
             public string action { get; set; }
             [ToolParameter("Public object name for search", Required = false)]
             public string query { get; set; }
+            [ToolParameter("Zero-based search offset from nextOffset", Required = false, DefaultValue = "0")]
+            public int offset { get; set; }
+            [ToolParameter("Catalog revision from the previous page, required for nonzero offsets", Required = false)]
+            public string revision { get; set; }
             [ToolParameter("Model ID from search for import", Required = false)]
             public string id { get; set; }
         }
@@ -46,6 +50,8 @@ namespace Horrd.Editor
         {
             using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(60));
             using var response = await Client.GetAsync(Origin + path, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            if ((int)response.StatusCode == 409)
+                throw new IOException("Catalog changed. Restart the search without offset or revision.");
             if ((int)response.StatusCode == 429)
                 throw new IOException("Horrd quota reached. Check https://horrd.com/v1/quota.");
             if ((int)response.StatusCode != 200)
@@ -86,13 +92,22 @@ namespace Horrd.Editor
                 {
                     if (string.IsNullOrWhiteSpace(p.query) || p.query.Length > 160)
                         return new ErrorResponse("Provide a short object name.");
+                    if (p.offset < 0 || p.offset > 1000000 || (p.offset > 0 && p.revision == null) ||
+                        (p.revision != null && !Regex.IsMatch(p.revision, @"\A[0-9a-f]{64}\z")))
+                        return new ErrorResponse("Use the previous nextOffset and revision, or omit both for a new search.");
                     var query = Uri.EscapeDataString(p.query.Trim());
-                    var json = await Fetch("/v1/assets?provider=horrd&kind=Model&limit=10&q=" + query);
-                    var items = JObject.Parse(Encoding.UTF8.GetString(json))["items"];
+                    var paging = $"&offset={p.offset}" + (p.revision == null ? "" : "&revision=" + p.revision);
+                    var json = await Fetch("/v1/assets?provider=horrd&kind=Model&limit=10&q=" + query + paging);
+                    var page = JObject.Parse(Encoding.UTF8.GetString(json));
+                    var items = page["items"];
                     var models = items.Where(item => Eligible(item) && item["files"].Values<string>().Contains("GLB"))
                         .Select(item => new { id = (string)item["id"], title = (string)item["title"],
                             license = "CC0-1.0", source = Origin + "/asset/" + (string)item["id"] }).ToArray();
-                    return new SuccessResponse("Horrd models", models);
+                    return new SuccessResponse("Horrd models", new
+                    {
+                        models, offset = p.offset, nextOffset = (int?)page["nextOffset"],
+                        revision = (string)page["revision"]
+                    });
                 }
                 if (p.action != "import" || !ValidId(p.id))
                     return new ErrorResponse("Use search with a query or import with a model ID.");
@@ -100,7 +115,7 @@ namespace Horrd.Editor
                 var asset = $"Assets/horrd-{p.id}.glb";
                 var destination = Path.Combine(Application.dataPath, Path.GetFileName(asset));
                 if (File.Exists(destination) || File.Exists(destination + ".meta"))
-                    return new ErrorResponse("Asset or metadata already exists. Choose another model.");
+                    return new ErrorResponse($"Asset or metadata already exists at {asset}. Check the Project window and reimport the existing GLB if needed.");
                 var record = JObject.Parse(Encoding.UTF8.GetString(await Fetch("/v1/assets/" + p.id)));
                 var file = record["files"]?["GLB"];
                 var path = $"/assets/files/{p.id}-model.glb";
@@ -122,7 +137,7 @@ namespace Horrd.Editor
                 finally { File.Delete(temp); }
                 AssetDatabase.ImportAsset(asset, ImportAssetOptions.ForceSynchronousImport);
                 if (AssetDatabase.LoadAssetAtPath<GameObject>(asset) == null)
-                    return new ErrorResponse($"Saved {asset} but Unity could not load it as a GameObject. Check glTFast.");
+                    return new ErrorResponse($"Saved {asset} but Unity could not load it as a GameObject. Check glTFast, then right-click the saved GLB in the Project window and choose Reimport.");
                 return new SuccessResponse("Imported Horrd model", new
                 {
                     asset, license = "CC0-1.0", source = Origin + "/asset/" + p.id

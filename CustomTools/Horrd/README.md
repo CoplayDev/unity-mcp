@@ -10,8 +10,21 @@ and editor asset import. It runs only in projects where you install it.
 
 ```sh
 unity-mcp editor custom-tool "horrd_models" --params '{"action":"search","query":"induction hob"}'
-unity-mcp editor custom-tool "horrd_models" --params '{"action":"import","id":"universal-home-326-collection7-cc0"}'
+unity-mcp --timeout 180 editor custom-tool "horrd_models" --params '{"action":"import","id":"universal-home-326-collection7-cc0"}'
 ```
+
+Search returns up to ten entries in `data.models`. For a broad search such as
+`chair`, keep the same query and pass `data.nextOffset` as `offset` and
+`data.revision` as `revision` on the next call. Stop when `nextOffset` is null
+or absent. If the catalog changes, restart without either parameter.
+
+The import example extends the CLI wait to 180 seconds. Each HTTP fetch can
+take up to 60 seconds before Unity processes the GLB. The server transport
+can time out earlier (30 seconds by default on the HTTP bridge). After a
+timeout, let the Editor finish and check the Project window and Console
+before retrying. If the file exists, verify glTFast is installed, then
+right-click the GLB and choose **Reimport**. Retry the command only if
+no file was saved and the previous operation has finished.
 
 Search sends your query to horrd.com. Use a generic object name without private
 project details. Import sends the selected ID, checks the original CC0 record,
