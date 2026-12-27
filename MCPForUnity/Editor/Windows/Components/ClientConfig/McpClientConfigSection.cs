@@ -559,7 +559,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             // An explicitly requested configuration operation owns the client until it completes.
             if (statusRefreshInFlight.Contains(client))
             {
-                if (ReferenceEquals(displayedClient, client)) return;
+                if (ReferenceEquals(displayedClient, client) && displayedContext?.IsCurrent == true) return;
                 ClearClientDetails(string.Empty);
                 ApplyStatusToUi(client, showChecking: true);
                 return;

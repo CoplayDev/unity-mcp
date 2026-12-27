@@ -174,6 +174,20 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [UnityTest]
+        public IEnumerator ResultThatCannotBeShown_IsReported_AndCheckedAgain()
+        {
+            var refresh = new EditorAsyncRefresh<int>(window.rootVisualElement, 30);
+            var expected = new InvalidOperationException("The result could not be shown.");
+            Exception reported = null;
+            int applied = 0;
+            refresh.Request("same", () => 1, (value, _) => throw expected, () => true, onFailure: ex => reported = ex);
+            yield return WaitFor(() => reported != null);
+            Assert.AreSame(expected, reported);
+            refresh.Request("same", () => 2, (value, _) => applied = value, () => true);
+            yield return WaitFor(() => applied == 2);
+        }
+
+        [UnityTest]
         public IEnumerator SupersededFault_DoesNotNotifyEitherFailureHandler()
         {
             var refresh = new EditorAsyncRefresh<int>(window.rootVisualElement, 30);

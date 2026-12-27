@@ -351,13 +351,29 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.IsFalse(open.enabledSelf || copy.enabledSelf);
             yield return EditorAsyncRefreshTests.WaitFor(() => path.value == second.GetConfigPath());
             Assert.IsTrue(open.enabledSelf && copy.enabledSelf);
-            var configuring = (HashSet<IMcpClientConfigurator>)typeof(McpClientConfigSection)
-                .GetField("statusRefreshInFlight", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(section);
-            configuring.Add(first);
+            MarkConfiguring(section, first);
             root.Q<DropdownField>("client-dropdown").value = "First";
             Assert.IsEmpty(path.value, "The other client's file was shown while this one is being configured.");
             Assert.IsFalse(open.enabledSelf || copy.enabledSelf);
             Assert.AreEqual("Checking...", root.Q<Label>("client-status").text);
+        }
+
+        [UnityTest]
+        public IEnumerator AddressChangedWhileConfiguring_ClearsTheEarlierText()
+        {
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0));
+            var client = WithConfig(new FixtureJsonClient("First"), "{}");
+            var section = ShowClient(client, out var root);
+            var text = root.Q<TextField>("config-json");
+            var copy = root.Q<Button>("copy-json-button");
+            yield return EditorAsyncRefreshTests.WaitFor(() => copy.enabledSelf);
+            MarkConfiguring(section, client);
+            section.UpdateManualConfiguration();
+            Assert.IsNotEmpty(text.value);
+            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8099");
+            section.UpdateManualConfiguration();
+            Assert.IsEmpty(text.value, "The text for the earlier address could still be copied.");
+            Assert.IsFalse(copy.enabledSelf);
         }
 
         [UnityTest]
@@ -446,6 +462,22 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual(probes, server.Probes, "Every redraw asked the replaced service again.");
             section.UpdateHttpServerCommandDisplay();
             Assert.AreEqual("package server command", root.Q<TextField>("http-server-command").value);
+        }
+
+        [UnityTest]
+        public IEnumerator ReplacedServerService_IsAskedOnceAfterTheAddressChanges()
+        {
+            var server = new ReplacedServer();
+            MCPServiceLocator.Register<IServerManagementService>(server);
+            MCPServiceLocator.Register<IBridgeControlService>(new FixtureBridge());
+            var root = CreateRoot("Connection", "McpConnectionSection");
+            var section = UninitializedSection<McpConnectionSection>(root);
+            InitializeLocalTransport(root);
+            section.UpdateConnectionStatus();
+            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8099");
+            for (int i = 0; i < 5; i++) section.UpdateConnectionStatus();
+            Assert.AreEqual(2, server.Probes, "The queued check asked the replaced service again.");
+            yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<Button>("start-http-server-button").text == "Stop Server");
         }
 
         [Test]
@@ -668,6 +700,10 @@ namespace MCPForUnityTests.Editor.Windows
             window.rootVisualElement.Add(root);
             return root;
         }
+
+        private static void MarkConfiguring(McpClientConfigSection section, IMcpClientConfigurator client) =>
+            ((HashSet<IMcpClientConfigurator>)typeof(McpClientConfigSection)
+                .GetField("statusRefreshInFlight", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(section)).Add(client);
 
         private static T UninitializedSection<T>(VisualElement root)
         {

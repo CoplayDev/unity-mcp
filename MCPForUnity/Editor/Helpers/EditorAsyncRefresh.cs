@@ -42,7 +42,8 @@ namespace MCPForUnity.Editor.Helpers
         }
 
         /// <summary>True while a request for this key starts no new work.</summary>
-        internal bool Covers(string key) => HasResult(key) || IsRunning(key);
+        internal bool Covers(string key) =>
+            HasResult(key) || IsRunning(key) || (pendingWork != null && requestedKey == key);
 
         private bool HasResult(string key) =>
             cachedKey == key && EditorApplication.timeSinceStartup - completedAt < ttlSeconds;
@@ -64,12 +65,11 @@ namespace MCPForUnity.Editor.Helpers
                 if (stillCurrent()) onResult(cached, false);
                 return;
             }
-            pendingWork = work;
+            // A focus event with the same inputs joins the running or queued request.
+            if (!IsRunning(key)) pendingWork ??= work;
             if (task == null) Start();
             else
             {
-                // A focus event with the same inputs joins the existing request.
-                if (IsRunning(key)) pendingWork = null;
                 EditorApplication.update -= Poll;
                 EditorApplication.update += Poll;
             }
@@ -108,7 +108,9 @@ namespace MCPForUnity.Editor.Helpers
             {
                 // Avoid including private file contents, paths or credentials in refresh logs.
                 if (current) McpLog.Warn("Window refresh failed; retry the refresh after checking your settings.");
-                if (current && completed.IsFaulted && onFailure != null)
+                // A result that could not be shown is not kept, so the next request checks again.
+                if (current) cachedKey = null;
+                if (current && onFailure != null)
                 {
                     try { onFailure(ex); }
                     catch (Exception)
