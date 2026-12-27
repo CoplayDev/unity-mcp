@@ -6,6 +6,7 @@ from mcp.types import ToolAnnotations
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 from services.tools.utils import coerce_bool, normalize_vector3
+from services.tools.refresh_unity import send_mutation
 from transport.unity_transport import send_with_unity_instance
 from transport.legacy.unity_connection import async_send_command_with_retry
 from services.tools.preflight import preflight
@@ -118,6 +119,8 @@ async def manage_prefabs(
         return {"success": False, "message": "property_prefix is only supported by list_overrides; use property_path for writes."}
     if override_index is not None and override_index < 0:
         return {"success": False, "message": "override_index must be non-negative."}
+    if action == "apply_overrides" and prefab_path is not None and not prefab_path.strip():
+        return {"success": False, "message": "prefab_path must not be empty. Omit it to apply to the source prefab."}
 
     unity_instance = await get_unity_instance_from_context(ctx)
 
@@ -237,9 +240,13 @@ async def manage_prefabs(
             params["deleteChild"] = delete_child
 
         # Send command to Unity
-        response = await send_with_unity_instance(
-            async_send_command_with_retry, unity_instance, "manage_prefabs", params
-        )
+        if action in ("revert_overrides", "apply_overrides"):
+            # Not sent again after a lost reply: the same index could then select another override.
+            response = await send_mutation(ctx, unity_instance, "manage_prefabs", params)
+        else:
+            response = await send_with_unity_instance(
+                async_send_command_with_retry, unity_instance, "manage_prefabs", params
+            )
 
         # Return Unity response directly; ensure success field exists
         # Handle MCPResponse objects (returned on error) by converting to dict

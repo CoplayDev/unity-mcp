@@ -18,10 +18,11 @@ from services.registry import get_registered_tools
 def mock_unity(monkeypatch):
     captured: dict[str, object] = {}
 
-    async def fake_send(send_fn, unity_instance, tool_name, params):
+    async def fake_send(send_fn, unity_instance, tool_name, params, retry_on_reload=True):
         captured["unity_instance"] = unity_instance
         captured["tool_name"] = tool_name
         captured["params"] = params
+        captured["retry_on_reload"] = retry_on_reload
         return {"success": True, "message": "ok"}
 
     monkeypatch.setattr(
@@ -32,6 +33,8 @@ def mock_unity(monkeypatch):
         "services.tools.manage_prefabs.send_with_unity_instance",
         fake_send,
     )
+    # Override writes go through send_mutation, which looks the function up in its module.
+    monkeypatch.setattr("transport.unity_transport.send_with_unity_instance", fake_send)
     monkeypatch.setattr(
         "services.tools.manage_prefabs.preflight",
         AsyncMock(return_value=None),
@@ -92,6 +95,25 @@ class TestManagePrefabInstanceOverrides:
         ))
         assert result["success"] is False
         assert "property_path" in result["message"]
+        assert mock_unity == {}
+
+    @pytest.mark.parametrize("action,may_be_sent_again", [
+        ("list_overrides", True), ("revert_overrides", False), ("apply_overrides", False),
+    ])
+    def test_writes_are_not_sent_again_after_a_lost_reply(self, mock_unity, action, may_be_sent_again):
+        asyncio.run(manage_prefabs(
+            SimpleNamespace(), action=action, target="Player", override_type="added_component", override_index=0,
+        ))
+        assert mock_unity["params"]["action"] == action
+        assert mock_unity["retry_on_reload"] is may_be_sent_again
+
+    @pytest.mark.parametrize("prefab_path", ["", "  "])
+    def test_empty_apply_destination_is_rejected_before_send(self, mock_unity, prefab_path):
+        result = asyncio.run(manage_prefabs(
+            SimpleNamespace(), action="apply_overrides", target="Player", prefab_path=prefab_path,
+        ))
+        assert result["success"] is False
+        assert "prefab_path" in result["message"]
         assert mock_unity == {}
 
     def test_negative_override_index_is_rejected_before_send(self, mock_unity):
