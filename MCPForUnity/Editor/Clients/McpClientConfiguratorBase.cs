@@ -44,6 +44,29 @@ namespace MCPForUnity.Editor.Clients
             };
         }
 
+        /// <summary>
+        /// Main thread only. The worker never writes, so a stale entry it found is refreshed here. The worker's
+        /// paths and flags are reused because resolving them again would start uvx on this thread.
+        /// </summary>
+        internal void ApplyRefresh(ClientRefreshResult result, bool fresh)
+        {
+            client.status = result.Status;
+            client.configStatus = result.Message;
+            client.configuredTransport = result.Transport;
+            // Claude Code is re-registered through its CLI, which only an explicit action may start.
+            if (!fresh || this is ClaudeCliMcpConfigurator
+                || result.Status is not (McpStatus.VersionMismatch or McpStatus.IncorrectPath))
+                return;
+
+            RefreshContext = result.Context;
+            try { CheckStatus(attemptAutoRewrite: true); }
+            finally { RefreshContext = null; }
+            // The section caches this result, so it must describe the file as it is now.
+            result.Status = client.status;
+            result.Message = client.configStatus;
+            result.Transport = client.configuredTransport;
+        }
+
         internal sealed class ClientRefreshResult
         {
             internal McpStatus Status;

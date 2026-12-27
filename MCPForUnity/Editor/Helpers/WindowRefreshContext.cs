@@ -26,8 +26,9 @@ namespace MCPForUnity.Editor.Helpers
         internal IReadOnlyList<string> DevFlagList;
         internal bool HasProjectDirOverride, HasBackup;
         private Func<WindowPathResolution> resolvePaths;
-        private static readonly PathResolverService DefaultWindowPaths = new PathResolverService();
         internal string Key { get; private set; }
+        /// <summary>Main thread only. False once a captured setting has changed.</summary>
+        internal bool IsCurrent => CaptureSettings().Key == Key;
         internal ConfiguredTransport Transport => !UseHttp ? ConfiguredTransport.Stdio :
             Remote ? ConfiguredTransport.HttpRemote : ConfiguredTransport.Http;
         internal IList<string> FromArgs => AssetPathUtility.GetBetaServerFromArgsList(
@@ -37,7 +38,32 @@ namespace MCPForUnity.Editor.Helpers
 
         internal static WindowRefreshContext Capture()
         {
+            var context = CaptureSettings();
+            context.resolvePaths = CapturePaths();
+            return context;
+        }
+
+        private static Func<WindowPathResolution> CapturePaths()
+        {
+            var paths = MCPServiceLocator.Paths;
+            if (paths is IWindowPathResolver windowPaths) return windowPaths.CaptureWindowResolution();
+
+            // A replaced service makes no promise about threads. Ask it here, as the window did before.
+            string uvx = paths.GetUvxPath();
+            var resolution = new WindowPathResolution
+            {
+                HasOverride = paths.HasUvxPathOverride, HasFallback = paths.HasUvxPathFallback,
+                OverridePath = EditorPrefs.GetString(EditorPrefKeys.UvxPathOverride, string.Empty),
+                UvxPath = uvx, UvxValid = !string.IsNullOrEmpty(uvx) && paths.TryValidateUvxExecutable(uvx, out _),
+                ClaudePath = paths.GetClaudeCliPath()
+            };
+            return () => resolution;
+        }
+
+        private static WindowRefreshContext CaptureSettings()
+        {
             var package = PackageInfo.FindForAssembly(typeof(WindowRefreshContext).Assembly);
+            string projectDir = Path.GetDirectoryName(Application.dataPath);
             var context = new WindowRefreshContext
             {
                 UseHttp = EditorConfigurationCache.Instance.UseHttpTransport,
@@ -49,8 +75,8 @@ namespace MCPForUnity.Editor.Helpers
                 ApiKey = EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty),
                 SourceOverride = EditorPrefs.GetString(EditorPrefKeys.GitUrlOverride, string.Empty),
                 ProjectDirOverride = EditorPrefs.GetString(EditorPrefKeys.ClientProjectDirOverride, string.Empty),
-                UnityProjectDir = Path.GetDirectoryName(Application.dataPath),
-                ProjectDir = Path.GetDirectoryName(Application.dataPath),
+                UnityProjectDir = projectDir,
+                ProjectDir = projectDir,
                 Platform = Application.platform,
                 SystemRoot = MCPServiceLocator.Platform.GetSystemRoot(),
                 ForceRefresh = EditorPrefs.GetBool(EditorPrefKeys.DevModeForceServerRefresh, false),
@@ -68,10 +94,6 @@ namespace MCPForUnity.Editor.Helpers
             }
             context.LocalLaunchAllowed = HttpEndpointUtility.IsHttpLocalUrlAllowedForLaunch(
                 context.LocalUrl, out context.LocalLaunchError);
-            // Legacy implementations have no worker-safety contract. Display captured
-            // preference/system paths without calling their synchronous Unity APIs.
-            var windowPaths = MCPServiceLocator.Paths as IWindowPathResolver ?? DefaultWindowPaths;
-            context.resolvePaths = windowPaths.CaptureWindowResolution();
             // Keys stay in memory. They can contain credentials and must never be logged.
             context.Key = string.Join("\n", context.UseHttp, context.Remote, context.LocalUrl,
                 context.RemoteRpcUrl, context.ApiKey, context.SourceOverride, context.ProjectDirOverride,
@@ -102,7 +124,8 @@ namespace MCPForUnity.Editor.Helpers
                 ? PackageRoot.Replace('\\', '/') : "Not found (check Packages/manifest.json)";
             bool localSource = PackageSource.StartsWith("file://", StringComparison.OrdinalIgnoreCase) || Path.IsPathRooted(PackageSource);
             bool force = ForceRefresh || localSource;
-            bool offline = !force && ProbeOfflineCache(Paths.UvxPath, QuotedFromArgs);
+            // A cache check must not run a different executable when an explicit override failed.
+            bool offline = !force && !Paths.HasFallback && ProbeOfflineCache(Paths.UvxPath, QuotedFromArgs);
             DevFlags = AssetPathUtility.GetUvxDevFlags(force, offline);
             DevFlagList = DevFlags.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             return this;

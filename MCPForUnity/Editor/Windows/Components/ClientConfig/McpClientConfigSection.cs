@@ -49,6 +49,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         // Data
         private readonly List<IMcpClientConfigurator> configurators;
         private readonly HashSet<IMcpClientConfigurator> statusRefreshInFlight = new();
+        private readonly HashSet<IMcpClientConfigurator> checkedClients = new();
         private EditorAsyncRefresh<McpClientConfiguratorBase.ClientRefreshResult> clientRefresh;
         private WindowRefreshContext displayedContext;
         private int selectedClientIndex = 0;
@@ -555,33 +556,38 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         private void RefreshClientStatus(IMcpClientConfigurator client, bool forceImmediate = false)
         {
             // An explicitly requested configuration operation owns the client until it completes.
-            if (statusRefreshInFlight.Contains(client) || client is not McpClientConfiguratorBase baseClient) return;
+            if (statusRefreshInFlight.Contains(client)) return;
+            if (client is not McpClientConfiguratorBase baseClient)
+            {
+                // Only the shared base class can be checked from a copy, so other implementations stay on this thread.
+                MCPServiceLocator.Client.CheckClientStatus(client);
+                checkedClients.Add(client);
+                ShowClientDetails(client.GetConfigPath(), client.GetManualSnippet(), client.GetInstallationSteps());
+                ApplyStatusToUi(client);
+                return;
+            }
+
             var context = WindowRefreshContext.Capture();
             var work = baseClient.CaptureRefresh(context);
             string key = context.Key + "\n" + client.Id;
             clientRefresh ??= new EditorAsyncRefresh<McpClientConfiguratorBase.ClientRefreshResult>(Root, 45);
             ApplyStatusToUi(client, showChecking: true);
             copyJsonButton?.SetEnabled(false);
-            clientRefresh.Request(key, work, (result, _) =>
+            clientRefresh.Request(key, work, (result, fresh) =>
             {
-                baseClient.Client.status = result.Status;
-                baseClient.Client.configStatus = result.Message;
-                baseClient.Client.configuredTransport = result.Transport;
+                baseClient.ApplyRefresh(result, fresh);
+                checkedClients.Add(client);
                 displayedContext = result.Context;
-                configPathField.SetValueWithoutNotify(result.ConfigPath);
-                configJsonField.SetValueWithoutNotify(result.Snippet);
-                installationStepsLabel.text = result.Steps != null && result.Steps.Count > 0
-                    ? string.Join("\n", result.Steps.Select((step, i) => $"{i + 1}. {step}"))
-                    : "Configuration steps not available for this client.";
-                copyJsonButton?.SetEnabled(true);
+                ShowClientDetails(result.ConfigPath, result.Snippet, result.Steps);
                 UpdateClaudeCliPathVisibility();
                 UpdateClientProjectDirVisibility();
                 ApplyStatusToUi(client);
             }, () => selectedClientIndex >= 0 && selectedClientIndex < configurators.Count
                 && ReferenceEquals(configurators[selectedClientIndex], client)
-                && !statusRefreshInFlight.Contains(client) && WindowRefreshContext.Capture().Key == context.Key,
+                && !statusRefreshInFlight.Contains(client) && context.IsCurrent,
                 forceImmediate, onFailure: ex =>
                 {
+                    checkedClients.Add(client);
                     baseClient.Client.SetStatus(McpStatus.Error, $"Status check failed: {ex.Message}");
                     baseClient.Client.configuredTransport = ConfiguredTransport.Unknown;
                     // These fields still describe whichever client was shown last. Clear them and leave
@@ -595,6 +601,16 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                     clientProjectDirField.SetValueWithoutNotify("Unavailable");
                     ApplyStatusToUi(client);
                 });
+        }
+
+        private void ShowClientDetails(string configPath, string snippet, IList<string> steps)
+        {
+            configPathField.SetValueWithoutNotify(configPath);
+            configJsonField.SetValueWithoutNotify(snippet);
+            installationStepsLabel.text = steps != null && steps.Count > 0
+                ? string.Join("\n", steps.Select((step, i) => $"{i + 1}. {step}"))
+                : "Configuration steps not available for this client.";
+            copyJsonButton?.SetEnabled(true);
         }
 
         private void ApplyStatusToUi(IMcpClientConfigurator client, bool showChecking = false, string customMessage = null)
@@ -615,6 +631,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 clientStatusLabel.style.color = StyleKeyword.Null;
                 clientStatusIndicator.AddToClassList("warning");
                 configureButton.text = client.GetConfigureActionLabel();
+                // Configure replaces the entry. Wait until it has been read once, or a custom launch could be lost.
+                configureButton.SetEnabled(checkedClients.Contains(client));
                 return;
             }
 
@@ -661,6 +679,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
             clientStatusLabel.style.color = StyleKeyword.Null;
             configureButton.text = client.GetConfigureActionLabel();
+            configureButton.SetEnabled(true);
 
             // Notify listeners about the client's configured transport
             OnClientTransportDetected?.Invoke(client.DisplayName, client.ConfiguredTransport);

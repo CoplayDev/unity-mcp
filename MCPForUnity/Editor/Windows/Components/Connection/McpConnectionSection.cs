@@ -562,8 +562,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 new ServerCommandBuilder().TryBuildCommand(context, out _, out _, out string command, out string error);
                 return Tuple.Create(command, error);
             }, (result, _) => ApplyHttpServerCommand(result.Item1, result.Item2),
-                () => IsHttpLocalSelected() && TryGetLocalHttpLaunchPolicy(out _, out _)
-                    && WindowRefreshContext.Capture().Key == context.Key);
+                () => IsHttpLocalSelected() && TryGetLocalHttpLaunchPolicy(out _, out _) && context.IsCurrent);
         }
 
         private void ApplyHttpServerCommand(string command, string error)
@@ -663,6 +662,13 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 }
                 string url = HttpEndpointUtility.GetLocalBaseUrl();
                 var probe = LocalServerProbe;
+                var server = MCPServiceLocator.Server;
+                if (server.GetType() != typeof(ServerManagementService))
+                {
+                    // Only the built-in probe is known to be safe on a worker. Ask a replaced service on this thread.
+                    bool reachable = server.IsLocalHttpServerReachable();
+                    probe = _ => reachable;
+                }
                 localServerRefresh ??= new EditorAsyncRefresh<bool>(Root, 0.75);
                 localServerRefresh.Request(key, () => probe(url), (running, fresh) =>
                 {

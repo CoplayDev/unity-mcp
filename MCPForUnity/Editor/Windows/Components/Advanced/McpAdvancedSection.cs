@@ -340,8 +340,7 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
 
             var context = WindowRefreshContext.Capture();
             pathRefresh ??= new EditorAsyncRefresh<WindowRefreshContext>(Root, 30);
-            pathRefresh.Request(context.Key, context.Resolve, (result, _) => ApplyPathRefresh(result),
-                () => WindowRefreshContext.Capture().Key == context.Key);
+            pathRefresh.Request(context.Key, context.Resolve, (result, _) => ApplyPathRefresh(result), () => context.IsCurrent);
         }
 
         private void ApplyPathRefresh(WindowRefreshContext context)
