@@ -296,13 +296,15 @@ unity-mcp prefab revert-overrides "Player" --component Rigidbody --property-path
 unity-mcp prefab apply-overrides "Player" --component Rigidbody --property-path m_Mass
 
 # Select a structural override by kind and index from the listing
-unity-mcp prefab revert-overrides "Player" --override-type added_component --override-index 0
+unity-mcp prefab revert-overrides "Player" --component BoxCollider --override-type added_component --override-index 0
 ```
 
 Override writes affect the selected object and its components. Select children with
 `--child-path`, a hierarchy path, or an index from `overrides`; children are not
-changed implicitly. Applying changes the source prefab asset and can affect other
-instances. `--prefab-path` can select an ancestor prefab as the apply destination.
+changed implicitly. An index can shift when other overrides change; with
+`--component`, nothing is written if the entry at that index is another component.
+Applying changes the source prefab asset and can affect other instances.
+`--prefab-path` can select an ancestor prefab as the apply destination.
 `--include-defaults` includes instance-root placement; writes also require an exact
 `--property-path`. Removed GameObject overrides require a Unity version with that API.
 

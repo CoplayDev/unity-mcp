@@ -34,6 +34,32 @@ def _override_params(action: str, target: str, **options: Any) -> dict[str, Any]
     return params
 
 
+def _format_overrides(result: dict[str, Any], format_type: str) -> str:
+    """List each override with its values, which the generic text output cuts off."""
+    data = result.get("data")
+    if format_type != "text" or not result.get("success") or not isinstance(data, dict):
+        return format_output(result, format_type)
+
+    def value(change: dict[str, Any], side: str) -> str:
+        if not change.get(f"{side}ValueAvailable", True):
+            return "(not readable)"
+        return json.dumps(change.get(f"{side}Value"), ensure_ascii=False, default=str)
+
+    lines = [f"Instance: {data.get('instanceName')} (ID: {data.get('instanceId')})", f"Prefab: {data.get('prefabPath')}"]
+    groups = ("propertyOverrides", "addedComponents", "removedComponents", "addedGameObjects", "removedGameObjects")
+    entries = [entry for group in groups for entry in data.get(group) or []]
+    for entry in entries:
+        component = f" ({entry['componentType']})" if entry.get("componentType") else ""
+        lines.append(f"[{entry.get('overrideType')} {entry.get('overrideIndex')}] {entry.get('objectPath')}{component}")
+        lines.extend(f"  {change.get('propertyPath')}: {value(change, 'instance')} (prefab: {value(change, 'prefab')})"
+                     for change in entry.get("modifications") or [])
+    if not entries:
+        lines.append("No overrides.")
+    if data.get("removedGameObjectsSupported") is False:
+        lines.append("Removed GameObjects can't be listed in this Unity version.")
+    return "\n".join(lines)
+
+
 @prefab.command("overrides")
 @click.argument("target")
 @click.option("--child-path", help="Relative child path to inspect.")
@@ -54,7 +80,7 @@ def list_overrides(target: str, **options: Any) -> None:
     """
     config = get_config()
     result = run_command("manage_prefabs", _override_params("list_overrides", target, **options), config)
-    click.echo(format_output(result, config.format))
+    click.echo(_format_overrides(result, config.format))
 
 
 @prefab.command("revert-overrides")
