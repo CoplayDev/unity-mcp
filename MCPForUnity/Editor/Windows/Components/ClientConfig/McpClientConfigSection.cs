@@ -151,7 +151,6 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
             // Initialize the configuration display for the first selected client
             UpdateClientStatus();
-            UpdateManualConfiguration();
             UpdateClaudeCliPathVisibility();
             UpdateClientProjectDirVisibility();
             UpdateInstallSkillsVisibility();
@@ -178,7 +177,6 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                     EditorPrefs.SetString(EditorPrefKeys.LastSelectedClientId, configurators[selectedClientIndex].Id);
                 }
                 UpdateClientStatus();
-                UpdateManualConfiguration();
                 UpdateClaudeCliPathVisibility();
                 UpdateClientProjectDirVisibility();
                 UpdateInstallSkillsVisibility();
@@ -201,13 +199,16 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             copyJsonButton.clicked += OnCopyJsonClicked;
         }
 
-        public void UpdateClientStatus()
+        public void UpdateClientStatus() => UpdateSelectedClient(attemptAutoRewrite: true);
+
+        public void UpdateManualConfiguration() => UpdateSelectedClient(attemptAutoRewrite: false);
+
+        private void UpdateSelectedClient(bool attemptAutoRewrite)
         {
             if (selectedClientIndex < 0 || selectedClientIndex >= configurators.Count)
                 return;
 
-            var client = configurators[selectedClientIndex];
-            RefreshClientStatus(client);
+            RefreshClientStatus(configurators[selectedClientIndex], attemptAutoRewrite: attemptAutoRewrite);
         }
 
         private string GetStatusDisplayString(McpStatus status)
@@ -227,11 +228,6 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 McpStatus.VersionMismatch => "Version Mismatch",
                 _ => "Unknown",
             };
-        }
-
-        public void UpdateManualConfiguration()
-        {
-            UpdateClientStatus();
         }
 
         private void UpdateClaudeCliPathVisibility()
@@ -272,11 +268,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 // Pending display results were invalidated before bulk configuration.
                 // Recheck the selected client's files using the new configuration.
 
-                if (selectedClientIndex >= 0 && selectedClientIndex < configurators.Count)
-                {
-                    UpdateClientStatus();
-                    UpdateManualConfiguration();
-                }
+                UpdateClientStatus();
             }
             catch (Exception ex)
             {
@@ -303,7 +295,6 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             {
                 ApplyManualConfiguration(client);
                 RefreshClientStatus(client, forceImmediate: true);
-                UpdateManualConfiguration();
             }
             catch (Exception ex)
             {
@@ -567,7 +558,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             RefreshClientStatus(client, forceImmediate || client is not ClaudeCliMcpConfigurator);
         }
 
-        private void RefreshClientStatus(IMcpClientConfigurator client, bool forceImmediate = false)
+        private void RefreshClientStatus(IMcpClientConfigurator client, bool forceImmediate = false,
+            bool attemptAutoRewrite = true)
         {
             // An explicitly requested configuration operation owns the client until it completes.
             if (statusRefreshInFlight.Contains(client))
@@ -582,7 +574,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             if (client is not McpClientConfiguratorBase { RefreshesOnWorker: true } baseClient ||
                 (client is not ClaudeCliMcpConfigurator && service.GetType() != typeof(ClientConfigurationService)))
             {
-                service.CheckClientStatus(client);
+                if (attemptAutoRewrite) service.CheckClientStatus(client);
                 HasClientProjectDirOverride = ClaudeCliMcpConfigurator.HasClientProjectDirOverride;
                 ShowClientDetails(client, client.GetConfigPath(), client.GetManualSnippet(), client.GetInstallationSteps());
                 ApplyStatusToUi(client);
@@ -603,7 +595,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             copyJsonButton?.SetEnabled(false);
             clientRefresh.Request(key, work, (result, fresh) =>
             {
-                baseClient.ApplyRefresh(result, fresh);
+                baseClient.ApplyRefresh(result, fresh, attemptAutoRewrite);
                 displayedContext = result.Context;
                 HasClientProjectDirOverride = result.Context.HasProjectDirOverride;
                 ShowClientDetails(client, result.ConfigPath, result.Snippet, result.Steps);
@@ -623,7 +615,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                     claudeCliPath.SetValueWithoutNotify("Unavailable");
                     clientProjectDirField.SetValueWithoutNotify("Unavailable");
                     ApplyStatusToUi(client);
-                }, onOutdated: () => RefreshSelectedClient());
+                }, onOutdated: () => UpdateSelectedClient(attemptAutoRewrite));
         }
 
         private void ShowClientDetails(IMcpClientConfigurator client, string configPath, string snippet, IList<string> steps)

@@ -67,6 +67,7 @@ namespace MCPForUnityTests.Editor.Windows
             EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, false);
             string[] keys = { EditorPrefKeys.GitUrlOverride, EditorPrefKeys.UvxPathOverride,
                 EditorPrefKeys.ClaudeCliPathOverride, EditorPrefKeys.HttpBaseUrl, EditorPrefKeys.HttpTransportScope,
+                EditorPrefKeys.HttpRemoteBaseUrl, EditorPrefKeys.ApiKey,
                 EditorPrefKeys.ClientProjectDirOverride, EditorPrefKeys.LastSelectedClientId };
             foreach (string key in keys)
             {
@@ -187,6 +188,29 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual("Configure", action.text, "The previous registration still offered Unregister.");
             Assert.AreEqual(McpStatus.IncorrectPath, client.Status);
             Assert.AreEqual(replacement, File.ReadAllText(client.GetConfigPath()));
+        }
+
+        [UnityTest]
+        public IEnumerator ManualPreview_ShowsNewEndpointWithoutRewritingTheClient()
+        {
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0));
+            EditorPrefs.SetString(EditorPrefKeys.ApiKey, "fixture-preview-key");
+            EditorConfigurationCache.Instance.SetHttpTransportScope("remote");
+            HttpEndpointUtility.SaveBaseUrl("https://original.invalid");
+            const string original = "{'mcpServers':{'unityMCP':{'url':'https://original.invalid/mcp'}}}";
+            var client = WithConfig(new FixtureJsonClient(), original);
+            var section = ShowClient(client, out var root);
+            var copy = root.Q<Button>("copy-json-button");
+            yield return EditorAsyncRefreshTests.WaitFor(() => copy.enabledSelf);
+
+            HttpEndpointUtility.SaveBaseUrl("https://preview.invalid");
+            section.UpdateManualConfiguration();
+
+            yield return EditorAsyncRefreshTests.WaitFor(() => copy.enabledSelf);
+            StringAssert.Contains("preview.invalid", root.Q<TextField>("config-json").value);
+            string saved = File.ReadAllText(client.GetConfigPath());
+            StringAssert.DoesNotContain("fixture-preview-key", saved);
+            Assert.AreEqual(original, saved);
         }
 
         [UnityTest]
