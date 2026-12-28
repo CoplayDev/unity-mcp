@@ -39,7 +39,10 @@ def _with_unity_instance_param(tool):
     target = {
         "anyOf": [{"type": "string"}, {"type": "null"}],
         "default": None,
-        "description": "Unity Editor for this call only. Use Name@hash, a unique hash prefix, or a stdio port.",
+        "description": (
+            "Unity Editor for this call only. Prefer the full Name@hash from mcpforunity://instances. "
+            "Unique hash prefixes must include a non-digit. Digits alone specify a port (stdio only)."
+        ),
     }
     schema = {**params, "properties": {**properties, "unity_instance": target}}
     return tool.model_copy(update={"parameters": schema})
