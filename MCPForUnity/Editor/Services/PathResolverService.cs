@@ -14,7 +14,7 @@ namespace MCPForUnity.Editor.Services
     /// <summary>
     /// Implementation of path resolver service with override support
     /// </summary>
-    public class PathResolverService : IPathResolverService, IWindowPathResolver
+    public class PathResolverService : IPathResolverService
     {
         private bool _hasUvxPathFallback;
         private readonly object windowResolutionLock = new object();
@@ -22,7 +22,7 @@ namespace MCPForUnity.Editor.Services
         private DateTime windowResolvedAt;
         private WindowPathResolution windowResolution;
 
-        public Func<WindowPathResolution> CaptureWindowResolution()
+        internal Func<WindowPathResolution> CaptureWindowResolution()
         {
             string uvxOverride = EditorPrefs.GetString(EditorPrefKeys.UvxPathOverride, string.Empty);
             string claudeOverride = EditorPrefs.GetString(EditorPrefKeys.ClaudeCliPathOverride, string.Empty);
@@ -34,7 +34,8 @@ namespace MCPForUnity.Editor.Services
                 {
                     // Client repair can persist this path. Revalidate an explicit override on each new worker check.
                     bool hasOverride = !string.IsNullOrEmpty(uvxOverride);
-                    if (!hasOverride && key == windowResolutionKey && DateTime.UtcNow - windowResolvedAt < TimeSpan.FromSeconds(30))
+                    if (!hasOverride && key == windowResolutionKey && DateTime.UtcNow - windowResolvedAt < TimeSpan.FromSeconds(30)
+                        && (!Path.IsPathRooted(windowResolution.UvxPath) || File.Exists(windowResolution.UvxPath)))
                         return windowResolution;
                     bool validOverride = hasOverride && TryValidateUvxExecutable(uvxOverride, out _);
                     string uvx = validOverride ? uvxOverride : ResolveUvxFromSystem();

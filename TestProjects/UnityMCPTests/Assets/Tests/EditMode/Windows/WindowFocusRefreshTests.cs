@@ -259,6 +259,23 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [UnityTest]
+        public IEnumerator RemovedSystemUvx_DoesNotReplaceGeneratedLaunch()
+        {
+            UseStdio();
+            string uvx = Path.Combine(fixtureDir, "uvx");
+            File.WriteAllText(uvx, string.Empty);
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0) { Uvx = uvx, HasOverride = false });
+            string stale = StdioJson("uvx");
+            var client = WithConfig(new FixtureJsonClient(), stale);
+            var work = Task.Run(client.CaptureRefresh(WindowRefreshContext.Capture()));
+            yield return EditorAsyncRefreshTests.WaitFor(() => work.IsCompleted);
+            Assert.AreEqual(McpStatus.VersionMismatch, work.Result.Status);
+            File.Delete(uvx);
+            client.ApplyRefresh(work.Result, fresh: true);
+            Assert.AreEqual(stale, File.ReadAllText(client.GetConfigPath()));
+        }
+
+        [UnityTest]
         public IEnumerator ExistingEntries_AreReadOnAWorker_WithoutUnityApis()
         {
             UseStdio();
@@ -296,7 +313,9 @@ namespace MCPForUnityTests.Editor.Windows
             UseStdio();
             var paths = new SlowPathResolver(delay: 0);
             MCPServiceLocator.Register<IPathResolverService>(paths);
-            ShowClient(new PackageCliClient(), out var root);
+            MCPServiceLocator.Register<IClientConfigurationService>(new ReadOnlyClientService(new PackageCliClient()));
+            var root = CreateRoot("ClientConfig", "McpClientConfigSection");
+            new McpClientConfigSection(root);
             yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<Button>("copy-json-button").enabledSelf);
             Assert.AreEqual("Not Configured", root.Q<Label>("client-status").text);
             Assert.AreEqual("package-cli.json", root.Q<TextField>("config-path").value);
@@ -327,6 +346,15 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual("fixture-uvx", task.Result.Paths.UvxPath);
             Assert.IsTrue(task.Result.Paths.UvxValid);
             Assert.AreEqual(calls, paths.synchronousPathCalls);
+        }
+
+        [UnityTest]
+        public IEnumerator PathResolverSubclass_KeepsItsLauncherSelection()
+        {
+            MCPServiceLocator.Register<IPathResolverService>(new PackagePathResolver());
+            var task = Task.Run(WindowRefreshContext.Capture().Resolve);
+            yield return EditorAsyncRefreshTests.WaitFor(() => task.IsCompleted);
+            Assert.AreEqual("package-uvx", task.Result.Paths.UvxPath);
         }
 
         [Test]
@@ -969,11 +997,17 @@ namespace MCPForUnityTests.Editor.Windows
             public Task ReregisterToolsAsync() => Task.CompletedTask;
         }
 
+        private sealed class PackagePathResolver : PathResolverService, IPathResolverService
+        {
+            string IPathResolverService.GetUvxPath() => "package-uvx";
+        }
+
         private sealed class SlowPathResolver : MainThreadPathResolver, IWindowPathResolver
         {
             private readonly int delay;
             public SlowPathResolver(int delay = 500) { this.delay = delay; }
             internal string Uvx = "fixture-uvx";
+            internal bool HasOverride = true;
             internal bool Fallback;
             internal Exception Failure;
             internal volatile bool validationCompleted;
@@ -984,7 +1018,7 @@ namespace MCPForUnityTests.Editor.Windows
                 Thread.Sleep(delay);
                 validationCompleted = true;
                 if (Failure != null) throw Failure;
-                return new WindowPathResolution { HasOverride = true, HasFallback = Fallback, UvxPath = Uvx, UvxValid = true };
+                return new WindowPathResolution { HasOverride = HasOverride, HasFallback = Fallback, UvxPath = Uvx, UvxValid = true };
             };
         }
 

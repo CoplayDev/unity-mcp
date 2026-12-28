@@ -46,6 +46,9 @@ namespace MCPForUnity.Editor.Helpers
         private static Func<WindowPathResolution> CapturePaths()
         {
             var paths = MCPServiceLocator.Paths;
+            // Subclasses can reimplement IPathResolverService, so only the built-in service opts in implicitly.
+            if (paths.GetType() == typeof(PathResolverService))
+                return ((PathResolverService)paths).CaptureWindowResolution();
             if (paths is IWindowPathResolver windowPaths) return windowPaths.CaptureWindowResolution();
 
             // A replaced service makes no promise about threads. Ask it here, as the window did before.

@@ -565,7 +565,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 ApplyStatusToUi(client, showChecking: true);
                 return;
             }
-            // A replacement service owns the file check and may forbid automatic repairs.
+            // A replacement service owns file checks. Claude CLI has always used its own read-only worker.
             var service = MCPServiceLocator.Client;
             if (client is not McpClientConfiguratorBase { RefreshesOnWorker: true } baseClient ||
                 (client is not ClaudeCliMcpConfigurator && service.GetType() != typeof(ClientConfigurationService)))
