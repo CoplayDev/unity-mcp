@@ -493,7 +493,12 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
 
         internal static bool TryReconfigureClient(IMcpClientConfigurator client)
         {
-            if (client.CheckStatus(attemptAutoRewrite: false) != McpStatus.Configured) return false;
+            var status = client.CheckStatus(attemptAutoRewrite: false);
+            // A changed URL or key still belongs to an existing HTTP registration.
+            bool staleHttp = status == McpStatus.IncorrectPath
+                && client is ClaudeCliMcpConfigurator { HasHttpRegistration: true }
+                && EditorConfigurationCache.Instance.UseHttpTransport;
+            if (status != McpStatus.Configured && !staleHttp) return false;
             if (client is JsonFileMcpConfigurator json)
             {
                 bool useHttp = json.Client.SupportsHttpTransport && EditorConfigurationCache.Instance.UseHttpTransport;

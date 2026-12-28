@@ -193,6 +193,23 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(1, claude.RegisterCalls);
         }
 
+        [TestCase(McpStatus.IncorrectPath, ConfiguredTransport.HttpRemote, true)]
+        [TestCase(McpStatus.IncorrectPath, ConfiguredTransport.Http, true)]
+        [TestCase(McpStatus.IncorrectPath, ConfiguredTransport.Stdio, false)]
+        [TestCase(McpStatus.NotConfigured, ConfiguredTransport.Unknown, false)]
+        [TestCase(McpStatus.Error, ConfiguredTransport.HttpRemote, false)]
+        public void Reconfigure_RepairsOnlyExistingStaleClaudeHttpEntries(
+            McpStatus status, ConfiguredTransport transport, bool expected)
+        {
+            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+            EditorConfigurationCache.Instance.Refresh();
+            var claude = new TestClaude { ReportedStatus = status };
+            claude.Client.configuredTransport = transport;
+            Assert.AreEqual(expected, McpToolsSection.TryReconfigureClient(claude));
+            Assert.AreEqual(expected ? 1 : 0, claude.RegisterCalls);
+            Assert.IsFalse(claude.Unregistered);
+        }
+
         [Test]
         public void Reconfigure_RegistersOnceWithoutTogglingOffFirst()
         {

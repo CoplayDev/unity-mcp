@@ -29,6 +29,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         private VisualElement clientStatusIndicator;
         private Label clientStatusLabel;
         private Button configureButton;
+        private Button unregisterClaudeButton;
         private Button installSkillsButton;
         private VisualElement claudeCliPathRow;
         private TextField claudeCliPath;
@@ -85,6 +86,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             clientStatusIndicator = Root.Q<VisualElement>("client-status-indicator");
             clientStatusLabel = Root.Q<Label>("client-status");
             configureButton = Root.Q<Button>("configure-button");
+            unregisterClaudeButton = Root.Q<Button>("unregister-claude-button");
             installSkillsButton = Root.Q<Button>("install-skills-button");
             claudeCliPathRow = Root.Q<VisualElement>("claude-cli-path-row");
             claudeCliPath = Root.Q<TextField>("claude-cli-path");
@@ -180,6 +182,12 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
             configureAllButton.clicked += OnConfigureAllClientsClicked;
             configureButton.clicked += OnConfigureClicked;
+            unregisterClaudeButton.clicked += () =>
+            {
+                if (selectedClientIndex >= 0 && selectedClientIndex < configurators.Count
+                    && configurators[selectedClientIndex] is ClaudeCliMcpConfigurator { HasHttpRegistration: true } claude)
+                    ConfigureClaudeCliAsync(claude, unregister: true);
+            };
             installSkillsButton.clicked += OnInstallSkillsClicked;
             browseClaudeButton.clicked += OnBrowseClaudeClicked;
             browseProjectDirButton.clicked += OnBrowseProjectDirClicked;
@@ -338,7 +346,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             // Handle CLI configurators asynchronously
             if (client is ClaudeCliMcpConfigurator)
             {
-                ConfigureClaudeCliAsync(client);
+                ConfigureClaudeCliAsync(client, unregister: client.Status == McpStatus.Configured);
                 return;
             }
 
@@ -369,14 +377,13 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 MCPServiceLocator.Client.ConfigureClient(client);
         }
 
-        private void ConfigureClaudeCliAsync(IMcpClientConfigurator client)
+        private void ConfigureClaudeCliAsync(IMcpClientConfigurator client, bool unregister)
         {
             if (statusRefreshInFlight.Contains(client))
                 return;
 
             statusRefreshInFlight.Add(client);
-            bool isCurrentlyConfigured = client.Status == McpStatus.Configured;
-            ApplyStatusToUi(client, showChecking: true, customMessage: isCurrentlyConfigured ? "Unregistering..." : "Configuring...");
+            ApplyStatusToUi(client, showChecking: true, customMessage: unregister ? "Unregistering..." : "Configuring...");
 
             // Capture ALL main-thread-only values before async task
             string projectDir = ClaudeCliMcpConfigurator.GetClientProjectDir();
@@ -404,6 +411,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             }
             catch { }
 
+            // Do not let Configure All race a queued write with different settings.
+            configureAllButton.SetEnabled(false);
             Task.Run(() =>
             {
                 try
@@ -414,7 +423,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                             projectDir, claudePath, pathPrepend,
                             useHttpTransport, httpUrl,
                             uvxPath, fromArgs, packageName, uvxDevFlags,
-                            apiKey, serverTransport, allowInsecureRemoteHttp, unregister: isCurrentlyConfigured);
+                            apiKey, serverTransport, allowInsecureRemoteHttp, unregister);
                     }
                     return (success: true, error: (string)null);
                 }
@@ -436,6 +445,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
                 EditorApplication.delayCall += () =>
                 {
+                    configureAllButton.SetEnabled(true);
                     statusRefreshInFlight.Remove(client);
                     lastStatusChecks.Remove(client);
 
@@ -725,6 +735,12 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             clientStatusIndicator.RemoveFromClassList("not-configured");
             clientStatusIndicator.RemoveFromClassList("warning");
 
+            // A stale or blocked HTTP entry can still be removed without writing a new endpoint.
+            unregisterClaudeButton.style.display = !showChecking
+                && client is ClaudeCliMcpConfigurator { HasHttpRegistration: true }
+                && client.Status is McpStatus.IncorrectPath or McpStatus.Error
+                ? DisplayStyle.Flex : DisplayStyle.None;
+
             if (showChecking)
             {
                 clientStatusLabel.text = customMessage ?? "Checking...";
@@ -783,7 +799,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
             // Show actionable transport conflicts without automatically replacing the entry.
             if ((client.Status == McpStatus.VersionMismatch
-                || (client is CodexMcpConfigurator or JsonFileMcpConfigurator && client.Status == McpStatus.Error))
+                || (client is CodexMcpConfigurator or JsonFileMcpConfigurator or ClaudeCliMcpConfigurator && client.Status == McpStatus.Error))
                 && client is McpClientConfiguratorBase baseConfigurator)
             {
                 string mismatchReason = baseConfigurator.Client.configStatus;

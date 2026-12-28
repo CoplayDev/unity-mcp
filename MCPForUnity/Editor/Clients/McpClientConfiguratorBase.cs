@@ -647,6 +647,8 @@ namespace MCPForUnity.Editor.Clients
         public override bool SupportsAutoConfigure => true;
         public override string GetConfigureActionLabel() => client.status == McpStatus.Configured ? "Unregister" : "Configure";
 
+        internal bool HasHttpRegistration => ConfiguredTransport is Models.ConfiguredTransport.Http or Models.ConfiguredTransport.HttpRemote;
+
         public override string GetConfigPath() => "Managed via Claude CLI";
 
         public override bool IsInstalled => MCPServiceLocator.Paths.IsClaudeCliDetected();
