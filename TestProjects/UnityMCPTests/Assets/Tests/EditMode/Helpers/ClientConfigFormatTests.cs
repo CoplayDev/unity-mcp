@@ -103,6 +103,33 @@ namespace MCPForUnityTests.Editor.Helpers
             });
         }
 
+        [TestCase("mcp", true)]
+        [TestCase("mcp", false)]
+        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers", true)]
+        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers", false)]
+        public void Configure_PreservesExistingEntryWhenSwitchIsUnsafe(string container, bool toStdio)
+        {
+            WithExistingHttpEntry(container, (client, entry, path) =>
+            {
+                if (toStdio)
+                {
+                    entry["headers"] = new JObject { ["Authorization"] = "fixture" };
+                    EditorPrefs.SetBool(UseHttpTransportPrefKey, false);
+                }
+                else
+                {
+                    EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "remote");
+                    EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, "");
+                }
+                EditorConfigCache.Instance.Refresh();
+                string original = entry.Root.ToString();
+                File.WriteAllText(path, original);
+                var error = Assert.Throws<System.InvalidOperationException>(client.Configure);
+                StringAssert.Contains(toStdio ? "authentication" : "URL", error.Message);
+                Assert.AreEqual(original, File.ReadAllText(path));
+            });
+        }
+
         private static void WithExistingHttpEntry(string container,
             System.Action<McpClientConfiguratorBase, JObject, string> check)
         {
@@ -111,6 +138,7 @@ namespace MCPForUnityTests.Editor.Helpers
             string path = Path.GetTempFileName();
             string scope = EditorPrefs.HasKey(EditorPrefKeys.HttpTransportScope) ? EditorPrefs.GetString(EditorPrefKeys.HttpTransportScope) : null;
             string url = EditorPrefs.HasKey(EditorPrefKeys.HttpBaseUrl) ? EditorPrefs.GetString(EditorPrefKeys.HttpBaseUrl) : null;
+            string remote = EditorPrefs.HasKey(EditorPrefKeys.HttpRemoteBaseUrl) ? EditorPrefs.GetString(EditorPrefKeys.HttpRemoteBaseUrl) : null;
             bool hadLock = EditorPrefs.HasKey(EditorPrefKeys.LockCursorConfig);
             bool locked = EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false);
             try
@@ -118,6 +146,7 @@ namespace MCPForUnityTests.Editor.Helpers
                 EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "local");
                 EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8080");
                 EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, false);
+                EditorConfigCache.Instance.Refresh();
                 client.Client.windowsConfigPath = client.Client.macConfigPath = client.Client.linuxConfigPath = path;
                 Assert.AreEqual(path, client.GetConfigPath());
                 var config = JObject.Parse(client.GetManualSnippet());
@@ -129,6 +158,8 @@ namespace MCPForUnityTests.Editor.Helpers
                 else EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, scope);
                 if (url == null) EditorPrefs.DeleteKey(EditorPrefKeys.HttpBaseUrl);
                 else EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, url);
+                if (remote == null) EditorPrefs.DeleteKey(EditorPrefKeys.HttpRemoteBaseUrl);
+                else EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, remote);
                 if (hadLock) EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, locked);
                 else EditorPrefs.DeleteKey(EditorPrefKeys.LockCursorConfig);
                 File.Delete(path);

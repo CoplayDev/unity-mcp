@@ -116,11 +116,16 @@ namespace MCPForUnity.Editor.Clients
         private static bool HasHttpCredentials(JObject entry) =>
             entry["headers"] != null || entry["oauth"] != null || entry["auth"] != null;
 
-        protected static void UpdateHttpEndpoint(JObject entry, string url)
+        protected static void ValidateEndpointChange(JObject entry)
         {
-            if ((string)entry["url"] != url && HasHttpCredentials(entry))
+            var transport = HttpEndpointUtility.GetCurrentServerTransport();
+            if (transport == ConfiguredTransport.HttpRemote && !HttpEndpointUtility.IsCurrentRemoteUrlAllowed(out var error))
+                throw new InvalidOperationException(error);
+
+            // Switching to stdio must not discard credentials or carry them to a later HTTP endpoint.
+            if (entry != null && HasHttpCredentials(entry)
+                && (transport == ConfiguredTransport.Stdio || (string)entry["url"] != HttpEndpointUtility.GetMcpRpcUrl()))
                 throw new InvalidOperationException("Update the client URL and authentication together in its configuration file.");
-            entry["url"] = url;
         }
 
         protected bool UrlsEqual(string a, string b)

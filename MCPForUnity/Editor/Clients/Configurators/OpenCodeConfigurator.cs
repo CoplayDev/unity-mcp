@@ -85,11 +85,13 @@ namespace MCPForUnity.Editor.Clients.Configurators
             var config = McpConfigurationHelper.ParseJsonConfig(original);
             if (original == null) config["$schema"] = SchemaUrl;
             var servers = ConfigJsonBuilder.EnsureObject(config, "mcp");
+            var entry = servers[ServerName] as JObject;
+            ValidateEndpointChange(entry);
             var desired = BuildServerEntry();
-            if (servers[ServerName] is JObject entry && entry["url"] != null
+            if (entry?["url"] != null
                 && (string)desired["type"] == RemoteType)
             {
-                UpdateHttpEndpoint(entry, (string)desired["url"]);
+                entry["url"] = desired["url"];
                 entry["type"] = RemoteType;
                 entry["enabled"] = true;
             }

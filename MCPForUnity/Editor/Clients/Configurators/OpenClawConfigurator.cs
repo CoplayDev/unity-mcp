@@ -106,10 +106,11 @@ namespace MCPForUnity.Editor.Clients.Configurators
             pluginEntry["enabled"] = true;
             JObject pluginConfig = ConfigJsonBuilder.EnsureObject(pluginEntry, "config");
             JObject server = FindUnityServer(pluginConfig["servers"]);
+            ValidateEndpointChange(server);
             if (server != null && ResolveTransport(server) != ConfiguredTransport.Stdio
                 && HttpEndpointUtility.GetCurrentServerTransport() != ConfiguredTransport.Stdio)
             {
-                UpdateHttpEndpoint(server, HttpEndpointUtility.GetMcpRpcUrl());
+                server["url"] = HttpEndpointUtility.GetMcpRpcUrl();
                 server["enabled"] = true;
             }
             else
