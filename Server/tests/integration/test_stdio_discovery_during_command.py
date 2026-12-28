@@ -204,3 +204,36 @@ def test_handshake_rechecks_port_owner_even_if_old_status_remains(bridge, tmp_pa
     with pytest.raises(ConnectionError):
         pool.get_connection("Demo@abc123")
     assert not bridge.commands
+
+
+@pytest.mark.asyncio
+async def test_cached_reload_returns_retry_without_reconnecting(bridge, tmp_path, monkeypatch) -> None:
+    pool = UnityConnectionPool()
+    monkeypatch.setattr(unity_connection, "_unity_connection_pool", pool)
+    conn = pool.get_connection()
+    status = tmp_path / ".unity-mcp"
+    status.mkdir()
+    (status / "unity-mcp-status-abc123.json").write_text('{"reloading":true}')
+    assert unity_connection._is_reloading_response(conn.send_command("get_editor_state", {}))
+    bridge.close()
+
+    response = await unity_connection.async_send_command_with_retry("get_editor_state", {}, max_retries=0)
+    assert response.hint == "retry"
+    assert conn.sock is None
+
+
+def test_handshake_checks_the_socket_even_if_retry_updates_cached_port(bridge, tmp_path, monkeypatch) -> None:
+    conn = UnityConnectionPool().get_connection()
+    conn.disconnect()
+    bridge.finish_command.set()
+
+    def move_during_handshake(sock: socket.socket) -> None:
+        # Simulate a concurrent retry publishing the new port after the dial.
+        conn.port = sock.getpeername()[1] - 1
+        (tmp_path / "unity-mcp-status-abc123.json").write_text(
+            json.dumps({"unity_port": conn.port, "project_path": "C:/Demo/Assets"}))
+
+    monkeypatch.setattr(conn, "_prepare_socket", move_during_handshake)
+    with pytest.raises(ConnectionError):
+        conn.send_command("manage_gameobject", {"action": "create"}, max_attempts=0)
+    assert not bridge.commands
