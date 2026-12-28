@@ -4,6 +4,7 @@ using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Windows;
+using MCPForUnity.Editor.Windows.Components.Tools;
 using NUnit.Framework;
 using UnityEditor;
 
@@ -16,23 +17,21 @@ namespace MCPForUnityTests.Editor.Services
         {
             public bool Installed = true;
             public McpStatus ReportedStatus;
-            public int ConfigureCalls;
+            public int RegisterCalls;
             public bool Unregistered;
+            public bool PublishConfiguredAfterCheck;
             public override bool IsInstalled => Installed;
 
             public override McpStatus CheckStatus(bool attemptAutoRewrite = true)
             {
                 Assert.IsFalse(attemptAutoRewrite);
                 Client.SetStatus(ReportedStatus);
-                return Status;
+                // Simulate an older window check publishing its result before the write.
+                if (PublishConfiguredAfterCheck) Client.SetStatus(McpStatus.Configured);
+                return ReportedStatus;
             }
 
-            public override void Configure()
-            {
-                ConfigureCalls++;
-                if (Status == McpStatus.Configured)
-                    base.Configure();
-            }
+            internal override void Register() => RegisterCalls++;
 
             public override void Unregister() => Unregistered = true;
         }
@@ -66,9 +65,9 @@ namespace MCPForUnityTests.Editor.Services
                 new[] { configured, mismatch, missing }, legacyMigration);
 
             Assert.IsFalse(configured.Unregistered);
-            Assert.AreEqual(0, configured.ConfigureCalls);
-            Assert.AreEqual(1, mismatch.ConfigureCalls);
-            Assert.AreEqual(0, missing.ConfigureCalls);
+            Assert.AreEqual(0, configured.RegisterCalls);
+            Assert.AreEqual(1, mismatch.RegisterCalls);
+            Assert.AreEqual(0, missing.RegisterCalls);
             Assert.AreEqual(1, summary.SuccessCount);
             Assert.AreEqual(2, summary.SkippedCount);
             Assert.AreEqual(0, summary.FailureCount);
@@ -85,7 +84,7 @@ namespace MCPForUnityTests.Editor.Services
 
             var summary = ClientConfigurationService.ConfigureDetectedClients(new[] { claude }, legacyMigration);
 
-            Assert.AreEqual(expectedCalls, claude.ConfigureCalls);
+            Assert.AreEqual(expectedCalls, claude.RegisterCalls);
             Assert.AreEqual(expectedCalls, summary.SuccessCount);
             Assert.AreEqual(1 - expectedCalls, summary.SkippedCount);
         }
@@ -168,7 +167,28 @@ namespace MCPForUnityTests.Editor.Services
             MCPSetupWindow.ConfigureSelectedClient(claude);
 
             Assert.IsFalse(claude.Unregistered);
-            Assert.AreEqual(expectedCalls, claude.ConfigureCalls);
+            Assert.AreEqual(expectedCalls, claude.RegisterCalls);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void SetupNeverTogglesOffARegistrationAfterAConcurrentStatusUpdate(bool wizard)
+        {
+            var claude = new TestClaude { ReportedStatus = McpStatus.IncorrectPath, PublishConfiguredAfterCheck = true };
+            if (wizard) MCPSetupWindow.ConfigureSelectedClient(claude);
+            else ClientConfigurationService.ConfigureDetectedClients(new[] { claude }, legacyMigration: false);
+
+            Assert.IsFalse(claude.Unregistered);
+            Assert.AreEqual(1, claude.RegisterCalls);
+        }
+
+        [Test]
+        public void Reconfigure_RegistersOnceWithoutTogglingOffFirst()
+        {
+            var claude = new TestClaude { ReportedStatus = McpStatus.Configured };
+            Assert.IsTrue(McpToolsSection.TryReconfigureClient(claude));
+            Assert.IsFalse(claude.Unregistered);
+            Assert.AreEqual(1, claude.RegisterCalls);
         }
 
         [Test]

@@ -1018,7 +1018,20 @@ namespace MCPForUnity.Editor.Clients
             client.configuredTransport = Models.ConfiguredTransport.Unknown;
         }
 
-        private void Register()
+        internal bool RegisterIfNeeded(bool legacyMigration = false)
+        {
+            var status = CheckStatus(attemptAutoRewrite: false);
+            // A failed read also looks unconfigured. Leave it for explicit setup.
+            if (status == McpStatus.Configured ||
+                (legacyMigration && status is McpStatus.NotConfigured or McpStatus.IncorrectPath))
+                return false;
+
+            // Setup must never toggle registration based on a later window status update.
+            Register();
+            return true;
+        }
+
+        internal virtual void Register()
         {
             var pathService = MCPServiceLocator.Paths;
             string claudePath = pathService.GetClaudeCliPath();

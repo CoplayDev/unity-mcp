@@ -93,18 +93,17 @@ namespace MCPForUnity.Editor.Services
                             continue;
                         }
                     }
-                    else
+                    else if (configurator is ClaudeCliMcpConfigurator claude)
                     {
-                        var status = configurator.CheckStatus(attemptAutoRewrite: false);
-                        // Configure toggles a working Claude registration off. An unreadable file
-                        // also looks unconfigured, so never register from scratch during migration.
-                        if (configurator is ClaudeCliMcpConfigurator &&
-                            (status == McpStatus.Configured ||
-                             (legacyMigration && status is McpStatus.NotConfigured or McpStatus.IncorrectPath)))
+                        if (!claude.RegisterIfNeeded(legacyMigration))
                         {
                             summary.SkippedCount++;
                             continue;
                         }
+                    }
+                    else
+                    {
+                        configurator.CheckStatus(attemptAutoRewrite: false);
                         ConfigureWithTransportCoercion(configurator);
                     }
                     summary.SuccessCount++;

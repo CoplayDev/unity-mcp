@@ -503,10 +503,11 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
                 return useHttp && json.RefreshHttpIfCurrent();
             }
 
-            // Claude CLI toggles registration, so unregister before re-registering.
-            if (client is ClaudeCliMcpConfigurator)
+            // Register validates the new command before replacing the existing entry.
+            if (client is ClaudeCliMcpConfigurator claude)
+                claude.Register();
+            else
                 MCPServiceLocator.Client.ConfigureClient(client);
-            MCPServiceLocator.Client.ConfigureClient(client);
             return true;
         }
 

@@ -193,11 +193,10 @@ namespace MCPForUnity.Editor.Windows
 
         internal static void ConfigureSelectedClient(IMcpClientConfigurator client)
         {
-            // The wizard shares the startup status cache. Never toggle a working CLI registration off.
-            if (client is ClaudeCliMcpConfigurator && client.CheckStatus(attemptAutoRewrite: false) == McpStatus.Configured)
-                return;
-
-            MCPServiceLocator.Client.ConfigureClient(client);
+            if (client is ClaudeCliMcpConfigurator claude)
+                claude.RegisterIfNeeded();
+            else
+                MCPServiceLocator.Client.ConfigureClient(client);
         }
 
         private void OnConfigureSelectedClicked()
