@@ -163,6 +163,33 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [UnityTest]
+        public IEnumerator FocusAfterExternalEdit_DiscardsTheInFlightRegistration()
+        {
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0));
+            using var release = new ManualResetEventSlim(false);
+            int reads = 0;
+            var client = new FixtureJsonClient();
+            client.AfterWorkerRead = () => { Interlocked.Increment(ref reads); release.Wait(5000); };
+            WithConfig(client, "{'mcpServers':{'unityMCP':{'url':'http://127.0.0.1:8080/mcp'}}}");
+            var section = ShowClient(client, out var root);
+            var action = root.Q<Button>("configure-button");
+            const string replacement = "{'mcpServers':{'unityMCP':{'url':'http://127.0.0.1:2/mcp','headers':{'X-Fixture':'keep'}}}}";
+            try
+            {
+                yield return EditorAsyncRefreshTests.WaitFor(() => Volatile.Read(ref reads) == 1);
+                File.WriteAllText(client.GetConfigPath(), replacement);
+                section.RefreshSelectedClient();
+                Assert.IsFalse(action.enabledSelf);
+            }
+            finally { release.Set(); }
+
+            yield return EditorAsyncRefreshTests.WaitFor(() => action.enabledSelf);
+            Assert.AreEqual("Configure", action.text, "The previous registration still offered Unregister.");
+            Assert.AreEqual(McpStatus.IncorrectPath, client.Status);
+            Assert.AreEqual(replacement, File.ReadAllText(client.GetConfigPath()));
+        }
+
+        [UnityTest]
         public IEnumerator ClientRefresh_UpdatesStaleHttpEndpoint()
             => AssertStaleEntryIsUpdated(new FixtureJsonClient(),
                 "{\"mcpServers\":{\"unityMCP\":{\"url\":\"http://127.0.0.1:1/mcp\"}}}",
@@ -940,6 +967,12 @@ namespace MCPForUnityTests.Editor.Windows
         {
             public FixtureJsonClient(string name = "Refresh Fixture") : base(new McpClient { name = name }) { }
             internal override bool RefreshesOnWorker => true;
+            internal Action AfterWorkerRead;
+            internal override void CheckStatusForWindow()
+            {
+                base.CheckStatusForWindow();
+                AfterWorkerRead?.Invoke();
+            }
             public override IList<string> GetInstallationSteps() => new[] { "Use the fixture config." };
         }
 

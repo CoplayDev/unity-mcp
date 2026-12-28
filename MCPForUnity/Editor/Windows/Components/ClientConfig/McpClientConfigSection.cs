@@ -231,7 +231,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
         public void UpdateManualConfiguration()
         {
-            RefreshSelectedClient();
+            UpdateClientStatus();
         }
 
         private void UpdateClaudeCliPathVisibility()
@@ -559,8 +559,12 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
         public void RefreshSelectedClient(bool forceImmediate = false)
         {
-            if (selectedClientIndex >= 0 && selectedClientIndex < configurators.Count)
-                RefreshClientStatus(configurators[selectedClientIndex], forceImmediate);
+            if (selectedClientIndex < 0 || selectedClientIndex >= configurators.Count)
+                return;
+
+            // A check started before focus returned may have read a registration that was replaced externally.
+            var client = configurators[selectedClientIndex];
+            RefreshClientStatus(client, forceImmediate || client is not ClaudeCliMcpConfigurator);
         }
 
         private void RefreshClientStatus(IMcpClientConfigurator client, bool forceImmediate = false)
@@ -589,7 +593,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             var work = baseClient.CaptureRefresh(context);
             string key = context.Key + "\n" + client.Id;
             clientRefresh ??= new EditorAsyncRefresh<McpClientConfiguratorBase.ClientRefreshResult>(Root, 45);
-            // A file can change outside Unity. Recheck it on focus, but join a check already in flight.
+            // Ordinary UI updates can share an in-flight read, but should not reuse a cached file.
             if (client is not ClaudeCliMcpConfigurator && clientRefresh.HasResult(key))
                 clientRefresh.Invalidate();
             // The path and text on screen may belong to another client or to earlier settings.
