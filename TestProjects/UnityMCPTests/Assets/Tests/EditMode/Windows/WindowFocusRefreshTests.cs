@@ -202,6 +202,63 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [UnityTest]
+        public IEnumerator CodexRecheck_UsesThePathOfTheRemainingRegistration()
+        {
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0));
+            string project = Path.Combine(fixtureDir, "project.toml");
+            File.WriteAllText(project, "[mcp_servers.unityMCP]\nurl = \"http://127.0.0.1:1/mcp\"\n");
+            var client = WithConfig(new FixtureCodexClient(project),
+                "[mcp_servers.unityMCP]\nurl = \"http://127.0.0.1:8080/mcp\"\n");
+            Assert.AreEqual(McpStatus.IncorrectPath, client.CheckStatus(false));
+            Assert.AreEqual(project, client.GetConfigPath());
+            var work = Task.Run(client.CaptureRefresh(WindowRefreshContext.Capture()));
+            yield return EditorAsyncRefreshTests.WaitFor(() => work.IsCompleted);
+            Assert.AreEqual(McpStatus.IncorrectPath, work.Result.Status);
+            File.Delete(project);
+
+            client.ApplyRefresh(work.Result, fresh: true);
+            Assert.AreEqual(McpStatus.Configured, work.Result.Status);
+            Assert.AreNotEqual(project, client.GetConfigPath());
+            Assert.AreEqual(client.GetConfigPath(), work.Result.ConfigPath);
+        }
+
+        [UnityTest]
+        public IEnumerator ReplacementClientService_CanDeclineAutomaticRepair()
+        {
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0));
+            const string stale = "{\"mcpServers\":{\"unityMCP\":{\"url\":\"http://127.0.0.1:1/mcp\"}}}";
+            var client = WithConfig(new FixtureJsonClient(), stale);
+            var service = new ReadOnlyClientService(client);
+            MCPServiceLocator.Register<IClientConfigurationService>(service);
+            var root = CreateRoot("ClientConfig", "McpClientConfigSection");
+            new McpClientConfigSection(root);
+            yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<Label>("client-status").text != "Checking...");
+            Assert.AreEqual(stale, File.ReadAllText(client.GetConfigPath()));
+            Assert.AreEqual(McpStatus.IncorrectPath, client.Status);
+        }
+
+        [UnityTest]
+        public IEnumerator RemovedUvxOverride_DoesNotReplaceGeneratedLaunch()
+        {
+            if (Application.platform == RuntimePlatform.WindowsEditor) Assert.Ignore("Unix executable fixture.");
+            UseStdio();
+            var paths = new PathResolverService();
+            MCPServiceLocator.Register<IPathResolverService>(paths);
+            string uvx = WriteScript("uvx", "printf 'uvx 0.8.0\\n'\n");
+            EditorPrefs.SetString(EditorPrefKeys.UvxPathOverride, uvx);
+            var first = Task.Run(paths.CaptureWindowResolution());
+            yield return EditorAsyncRefreshTests.WaitFor(() => first.IsCompleted);
+            Assert.AreEqual(uvx, first.Result.UvxPath);
+            File.Delete(uvx);
+
+            var stale = StdioJson("uvx");
+            var client = WithConfig(new FixtureJsonClient(), stale);
+            ShowClient(client, out var root);
+            yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<Label>("client-status").text != "Checking...");
+            Assert.AreEqual(stale, File.ReadAllText(client.GetConfigPath()));
+        }
+
+        [UnityTest]
         public IEnumerator ExistingEntries_AreReadOnAWorker_WithoutUnityApis()
         {
             UseStdio();
@@ -347,9 +404,8 @@ namespace MCPForUnityTests.Editor.Windows
             MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver());
             var first = WithConfig(new FixtureJsonClient("First"), "{}");
             var second = WithConfig(new FixtureJsonClient("Second"), "{}");
-            MCPServiceLocator.Register<IClientConfigurationService>(new FixtureClientService(first, second));
             var root = CreateRoot("ClientConfig", "McpClientConfigSection");
-            var section = new McpClientConfigSection(root);
+            var section = new McpClientConfigSection(root, new[] { first, second });
             var path = root.Q<TextField>("config-path");
             Button open = root.Q<Button>("open-file-button"), copy = root.Q<Button>("copy-path-button");
             yield return EditorAsyncRefreshTests.WaitFor(() => path.value == first.GetConfigPath());
@@ -716,9 +772,8 @@ namespace MCPForUnityTests.Editor.Windows
 
         private McpClientConfigSection ShowClient(IMcpClientConfigurator client, out VisualElement root)
         {
-            MCPServiceLocator.Register<IClientConfigurationService>(new FixtureClientService(client));
             root = CreateRoot("ClientConfig", "McpClientConfigSection");
-            return new McpClientConfigSection(root);
+            return new McpClientConfigSection(root, new[] { client });
         }
 
         private static void InitializeLocalTransport(VisualElement root)
@@ -873,17 +928,16 @@ namespace MCPForUnityTests.Editor.Windows
             public string GetSystemRoot() => OnMainThread("Fixture Windows");
         }
 
-        private sealed class FixtureClientService : IClientConfigurationService
+        private sealed class ReadOnlyClientService : IClientConfigurationService
         {
             private readonly IMcpClientConfigurator[] clients;
-            public FixtureClientService(params IMcpClientConfigurator[] clients) { this.clients = clients; }
+            public ReadOnlyClientService(params IMcpClientConfigurator[] clients) { this.clients = clients; }
             public IReadOnlyList<IMcpClientConfigurator> GetAllClients() => clients;
             public void ConfigureClient(IMcpClientConfigurator _) => Assert.Fail("Refresh attempted configuration.");
             public ClientConfigurationSummary ConfigureAllDetectedClients() => throw new InvalidOperationException();
             public bool CheckClientStatus(IMcpClientConfigurator checkedClient, bool attemptAutoRewrite = true)
             {
-                Assert.IsFalse(checkedClient is McpClientConfiguratorBase { RefreshesOnWorker: true }, "Refresh checked a shared client on the UI thread.");
-                checkedClient.CheckStatus(attemptAutoRewrite);
+                checkedClient.CheckStatus(attemptAutoRewrite: false);
                 return true;
             }
         }

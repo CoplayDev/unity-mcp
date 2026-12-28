@@ -77,7 +77,12 @@ namespace MCPForUnity.Editor.Clients
                 if (this is ClaudeCliMcpConfigurator
                     || result.Status is not (McpStatus.VersionMismatch or McpStatus.IncorrectPath))
                     return;
+                // The executable may disappear after the worker validated it.
+                if (result.Transport == ConfiguredTransport.Stdio && RefreshContext.Paths is { HasOverride: true } paths &&
+                    (!paths.UvxValid || paths.HasFallback || (Path.IsPathRooted(paths.UvxPath) && !File.Exists(paths.UvxPath))))
+                    return;
                 CheckStatus(attemptAutoRewrite: true);
+                result.ConfigPath = GetConfigPath();
             }
             finally { RefreshContext = null; }
             // The section caches this result, so it must describe the file as it is now.

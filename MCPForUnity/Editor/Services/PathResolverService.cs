@@ -32,9 +32,10 @@ namespace MCPForUnity.Editor.Services
             {
                 lock (windowResolutionLock)
                 {
-                    if (key == windowResolutionKey && DateTime.UtcNow - windowResolvedAt < TimeSpan.FromSeconds(30))
-                        return windowResolution;
+                    // Client repair can persist this path. Revalidate an explicit override on each new worker check.
                     bool hasOverride = !string.IsNullOrEmpty(uvxOverride);
+                    if (!hasOverride && key == windowResolutionKey && DateTime.UtcNow - windowResolvedAt < TimeSpan.FromSeconds(30))
+                        return windowResolution;
                     bool validOverride = hasOverride && TryValidateUvxExecutable(uvxOverride, out _);
                     string uvx = validOverride ? uvxOverride : ResolveUvxFromSystem();
                     if (!hasOverride && string.IsNullOrEmpty(uvx)) uvx = "uvx";

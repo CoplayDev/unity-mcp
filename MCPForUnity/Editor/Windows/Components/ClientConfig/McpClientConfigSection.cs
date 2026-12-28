@@ -71,10 +71,12 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         public VisualElement Root { get; private set; }
         public bool HasClientProjectDirOverride { get; private set; }
 
-        public McpClientConfigSection(VisualElement root)
+        public McpClientConfigSection(VisualElement root) : this(root, MCPServiceLocator.Client.GetAllClients()) { }
+
+        internal McpClientConfigSection(VisualElement root, IEnumerable<IMcpClientConfigurator> clients)
         {
             Root = root;
-            configurators = MCPServiceLocator.Client.GetAllClients().ToList();
+            configurators = clients.ToList();
             CacheUIElements();
             InitializeUI();
             RegisterCallbacks();
@@ -563,9 +565,12 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 ApplyStatusToUi(client, showChecking: true);
                 return;
             }
-            if (client is not McpClientConfiguratorBase { RefreshesOnWorker: true } baseClient)
+            // A replacement service owns the file check and may forbid automatic repairs.
+            var service = MCPServiceLocator.Client;
+            if (client is not McpClientConfiguratorBase { RefreshesOnWorker: true } baseClient ||
+                (client is not ClaudeCliMcpConfigurator && service.GetType() != typeof(ClientConfigurationService)))
             {
-                MCPServiceLocator.Client.CheckClientStatus(client);
+                service.CheckClientStatus(client);
                 HasClientProjectDirOverride = ClaudeCliMcpConfigurator.HasClientProjectDirOverride;
                 ShowClientDetails(client, client.GetConfigPath(), client.GetManualSnippet(), client.GetInstallationSteps());
                 ApplyStatusToUi(client);
@@ -592,6 +597,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 ApplyStatusToUi(client);
             }, () => selectedClientIndex >= 0 && selectedClientIndex < configurators.Count
                 && ReferenceEquals(configurators[selectedClientIndex], client)
+                && ReferenceEquals(service, MCPServiceLocator.Client)
                 && !statusRefreshInFlight.Contains(client) && context.IsCurrent,
                 forceImmediate, onFailure: ex =>
                 {
