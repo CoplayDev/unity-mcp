@@ -49,7 +49,6 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         // Data
         private readonly List<IMcpClientConfigurator> configurators;
         private readonly HashSet<IMcpClientConfigurator> statusRefreshInFlight = new();
-        private readonly HashSet<IMcpClientConfigurator> checkedClients = new();
         private EditorAsyncRefresh<McpClientConfiguratorBase.ClientRefreshResult> clientRefresh;
         private WindowRefreshContext displayedContext;
         private IMcpClientConfigurator displayedClient;
@@ -567,7 +566,6 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             if (client is not McpClientConfiguratorBase { RefreshesOnWorker: true } baseClient)
             {
                 MCPServiceLocator.Client.CheckClientStatus(client);
-                checkedClients.Add(client);
                 HasClientProjectDirOverride = ClaudeCliMcpConfigurator.HasClientProjectDirOverride;
                 ShowClientDetails(client, client.GetConfigPath(), client.GetManualSnippet(), client.GetInstallationSteps());
                 ApplyStatusToUi(client);
@@ -586,7 +584,6 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             clientRefresh.Request(key, work, (result, fresh) =>
             {
                 baseClient.ApplyRefresh(result, fresh);
-                checkedClients.Add(client);
                 displayedContext = result.Context;
                 HasClientProjectDirOverride = result.Context.HasProjectDirOverride;
                 ShowClientDetails(client, result.ConfigPath, result.Snippet, result.Steps);
@@ -598,7 +595,6 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 && !statusRefreshInFlight.Contains(client) && context.IsCurrent,
                 forceImmediate, onFailure: ex =>
                 {
-                    checkedClients.Add(client);
                     baseClient.Client.SetStatus(McpStatus.Error, $"Status check failed: {ex.Message}");
                     baseClient.Client.configuredTransport = ConfiguredTransport.Unknown;
                     ClearClientDetails("Configuration details are unavailable because the status check failed.");
@@ -657,8 +653,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 clientStatusLabel.style.color = StyleKeyword.Null;
                 clientStatusIndicator.AddToClassList("warning");
                 configureButton.text = client.GetConfigureActionLabel();
-                // Configure replaces the entry. Wait until it has been read once, or a custom launch could be lost.
-                configureButton.SetEnabled(checkedClients.Contains(client));
+                // The previous action may target a different project or transport.
+                configureButton.SetEnabled(false);
                 return;
             }
 
@@ -705,7 +701,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
             clientStatusLabel.style.color = StyleKeyword.Null;
             configureButton.text = client.GetConfigureActionLabel();
-            configureButton.SetEnabled(true);
+            // A failed lookup clears the details. A reported mismatch still permits repair.
+            configureButton.SetEnabled(ReferenceEquals(displayedClient, client));
 
             // Notify listeners about the client's configured transport
             OnClientTransportDetected?.Invoke(client.DisplayName, client.ConfiguredTransport);

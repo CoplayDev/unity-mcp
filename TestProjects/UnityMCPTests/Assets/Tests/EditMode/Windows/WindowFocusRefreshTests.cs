@@ -395,6 +395,39 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [UnityTest]
+        public IEnumerator ChangingClaudeProject_DisablesThePreviousActionUntilRechecked()
+        {
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0));
+            var section = ShowClient(new PackageCliClient(), out var root);
+            var action = root.Q<Button>("configure-button");
+            yield return EditorAsyncRefreshTests.WaitFor(() => action.enabledSelf);
+            section.RefreshSelectedClient();
+            Assert.IsTrue(action.enabledSelf, "A current cached result is immediately usable.");
+
+            EditorPrefs.SetString(EditorPrefKeys.ClientProjectDirOverride, fixtureDir);
+            section.RefreshSelectedClient();
+            Assert.IsFalse(action.enabledSelf, "The previous project's action was still available.");
+            yield return EditorAsyncRefreshTests.WaitFor(() => action.enabledSelf);
+            StringAssert.Contains(fixtureDir, root.Q<TextField>("client-project-dir").value);
+        }
+
+        [UnityTest]
+        public IEnumerator FailedClientCheck_DisablesConfigureUntilRetrySucceeds()
+        {
+            var paths = new SlowPathResolver(delay: 0) { Failure = new InvalidOperationException("Path lookup failed.") };
+            MCPServiceLocator.Register<IPathResolverService>(paths);
+            LogAssert.Expect(LogType.Warning, new Regex("Window refresh failed"));
+            var section = ShowClient(new PackageCliClient(), out var root);
+            var action = root.Q<Button>("configure-button");
+            yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<Label>("client-status").text == "Error");
+            Assert.IsFalse(action.enabledSelf, "The client could not be read.");
+
+            paths.Failure = null;
+            section.RefreshSelectedClient();
+            yield return EditorAsyncRefreshTests.WaitFor(() => action.enabledSelf);
+        }
+
+        [UnityTest]
         public IEnumerator CommandForEarlierSettings_IsNotOfferedDuringOrAfterAFailedCheck()
         {
             var paths = new SlowPathResolver(delay: 0);
