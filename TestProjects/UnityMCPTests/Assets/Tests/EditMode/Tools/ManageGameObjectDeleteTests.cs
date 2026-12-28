@@ -391,13 +391,16 @@ namespace MCPForUnityTests.Editor.Tools
                 ["searchMethod"] = "by_name"
             };
 
+            // Never undo work from an earlier test if deletion stops registering an undo.
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
             var result = ManageGameObject.HandleCommand(p);
             var resultObj = result as JObject ?? JObject.FromObject(result);
             Assert.IsTrue(resultObj.Value<bool>("success"), resultObj.ToString());
             Assert.IsNull(GameObject.Find("UndoRoundtrip"), "Object should be deleted before undo");
             testObjects.Remove(target);
 
-            Undo.PerformUndo();
+            Undo.RevertAllDownToGroup(group);
 
             var restored = GameObject.Find("UndoRoundtrip");
             Assert.IsNotNull(restored, "Undo should restore deleted GameObject");
