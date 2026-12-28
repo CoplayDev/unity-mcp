@@ -95,8 +95,9 @@ namespace MCPForUnityTests.Editor.Services
         [TestCase(8081, false, "", true, McpStatus.Configured)]
         [TestCase(8080, true, "current", false, McpStatus.Configured)]
         [TestCase(8080, true, "previous", false, McpStatus.IncorrectPath)]
+        [TestCase(8080, true, "current", false, McpStatus.IncorrectPath, "MCP")]
         public void ClaudeHttpStatus_ChecksOnlyTheCurrentWorkspaceAndScope(
-            int port, bool remote, string header, bool projectOverride, McpStatus expected)
+            int port, bool remote, string header, bool projectOverride, McpStatus expected, string path = "mcp")
         {
             string project = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
             try
@@ -104,7 +105,7 @@ namespace MCPForUnityTests.Editor.Services
                 string dir = Directory.CreateDirectory(Path.Combine(project, ".claude")).FullName;
                 File.WriteAllText(Path.Combine(dir, "mcp.json"),
                     "{'mcpServers':{'UnityMCP':{'type':'http','url':'http://127.0.0.1:" + port +
-                    "/mcp','headers':{'x-api-key':'" + header + "'}}}}");
+                    "/" + path + "','headers':{'x-api-key':'" + header + "'}}}}");
 
                 var claude = new ClaudeCodeConfigurator();
                 var status = claude.CheckStatusWithProjectDir(project, true, "fixture-claude",
@@ -124,7 +125,7 @@ namespace MCPForUnityTests.Editor.Services
         public void ClaudeRegistration_RejectsInvalidHttpEndpointsBeforeCleanup(string url)
         {
             Assert.Throws<System.InvalidOperationException>(() =>
-                ClaudeCodeConfigurator.BuildHttpRegistrationArgs(url, null));
+                ClaudeCodeConfigurator.BuildHttpRegistrationArgs(url, null, true, false, "claude"));
         }
 
         [TestCase("http://127.0.0.1:8080/mcp", null, "")]
@@ -132,7 +133,28 @@ namespace MCPForUnityTests.Editor.Services
         public void ClaudeRegistration_PreservesHttpCommandAndOptionalHeader(string url, string key, string header)
         {
             Assert.AreEqual($"mcp add --scope local --transport http UnityMCP {url}{header}",
-                ClaudeCodeConfigurator.BuildHttpRegistrationArgs(url, key));
+                ClaudeCodeConfigurator.BuildHttpRegistrationArgs(url, key, key != null, false, "claude"));
+        }
+
+        [Test]
+        public void ClaudeRegistration_RemoteHttpRequiresExplicitOptIn()
+        {
+            const string url = "http://example.org/mcp";
+            Assert.Throws<System.InvalidOperationException>(() =>
+                ClaudeCodeConfigurator.BuildHttpRegistrationArgs(url, null, true, false, "claude"));
+            Assert.DoesNotThrow(() =>
+                ClaudeCodeConfigurator.BuildHttpRegistrationArgs(url, null, true, true, "claude"));
+        }
+
+        [Test]
+        public void ClaudeRegistration_PreservesLiteralCharactersOnlyForRemoteHeaders()
+        {
+            const string url = "https://example.org/mcp";
+            const string sample = "synthetic-$`!";
+            string remote = ClaudeCodeConfigurator.BuildHttpRegistrationArgs(url, sample, true, false, "claude");
+            string local = ClaudeCodeConfigurator.BuildHttpRegistrationArgs(url, sample, false, false, "claude");
+            Assert.IsTrue(remote.EndsWith($" --header \"X-API-Key: {sample}\"", System.StringComparison.Ordinal));
+            Assert.IsFalse(local.Contains("--header"));
         }
 
         [TestCase(McpStatus.Configured, 0)]

@@ -386,6 +386,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             var (uvxPath, _, packageName) = AssetPathUtility.GetUvxCommandParts();
             string fromArgs = AssetPathUtility.GetBetaServerFromArgs(quoteFromPath: true);
             string uvxDevFlags = AssetPathUtility.GetUvxDevFlags();
+            var serverTransport = HttpEndpointUtility.GetCurrentServerTransport();
+            bool allowInsecureRemoteHttp = HttpEndpointUtility.AllowInsecureRemoteHttp();
             string apiKey = EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty);
 
             // Compute pathPrepend on main thread
@@ -408,12 +410,11 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 {
                     if (client is ClaudeCliMcpConfigurator cliConfigurator)
                     {
-                        var serverTransport = HttpEndpointUtility.GetCurrentServerTransport();
                         cliConfigurator.ConfigureWithCapturedValues(
                             projectDir, claudePath, pathPrepend,
                             useHttpTransport, httpUrl,
                             uvxPath, fromArgs, packageName, uvxDevFlags,
-                            apiKey, serverTransport);
+                            apiKey, serverTransport, allowInsecureRemoteHttp);
                     }
                     return (success: true, error: (string)null);
                 }

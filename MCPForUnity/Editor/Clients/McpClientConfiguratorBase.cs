@@ -783,7 +783,9 @@ namespace MCPForUnity.Editor.Clients
                 {
                     var headers = serverConfig["headers"] as JObject;
                     string key = headers?.GetValue(AuthConstants.ApiKeyHeader, StringComparison.OrdinalIgnoreCase)?.ToString();
-                    if (!UrlsEqual(serverConfig["url"]?.ToString(), expectedUrl) ||
+                    // Uri normalizes the host and scheme but preserves case-sensitive paths and queries.
+                    if (!Uri.TryCreate(serverConfig["url"]?.ToString(), UriKind.Absolute, out var registered) ||
+                        !Uri.TryCreate(expectedUrl, UriKind.Absolute, out var expected) || !registered.Equals(expected) ||
                         (isRemoteScope && (key ?? string.Empty) != (expectedApiKey ?? string.Empty)))
                     {
                         client.SetStatus(McpStatus.IncorrectPath);
@@ -902,6 +904,13 @@ namespace MCPForUnity.Editor.Clients
             string uvxPath, string fromArgs, string packageName, string uvxDevFlags,
             string apiKey,
             Models.ConfiguredTransport serverTransport)
+            => ConfigureWithCapturedValues(projectDir, claudePath, pathPrepend, useHttpTransport, httpUrl,
+                uvxPath, fromArgs, packageName, uvxDevFlags, apiKey, serverTransport, allowInsecureRemoteHttp: false);
+
+        internal void ConfigureWithCapturedValues(
+            string projectDir, string claudePath, string pathPrepend, bool useHttpTransport, string httpUrl,
+            string uvxPath, string fromArgs, string packageName, string uvxDevFlags,
+            string apiKey, Models.ConfiguredTransport serverTransport, bool allowInsecureRemoteHttp)
         {
             if (client.status == McpStatus.Configured)
             {
@@ -911,11 +920,12 @@ namespace MCPForUnity.Editor.Clients
             {
                 RegisterWithCapturedValues(projectDir, claudePath, pathPrepend,
                     useHttpTransport, httpUrl, uvxPath, fromArgs, packageName, uvxDevFlags,
-                    apiKey, serverTransport);
+                    apiKey, serverTransport, allowInsecureRemoteHttp);
             }
         }
 
-        internal static string BuildHttpRegistrationArgs(string httpUrl, string apiKey)
+        internal static string BuildHttpRegistrationArgs(string httpUrl, string apiKey,
+            bool remote, bool allowInsecureRemoteHttp, string claudePath)
         {
             // An empty remote base URL produces "/mcp". Reject it before removing any registrations.
             if (!Uri.TryCreate(httpUrl, UriKind.Absolute, out var uri) ||
@@ -923,10 +933,26 @@ namespace MCPForUnity.Editor.Clients
                 string.IsNullOrEmpty(uri.Host))
                 throw new InvalidOperationException("Set a valid HTTP or HTTPS server URL before configuring Claude Code.");
 
+            if (remote && !HttpEndpointUtility.IsRemoteUrlAllowed(uri, allowInsecureRemoteHttp, out string error))
+                throw new InvalidOperationException(error);
+
             string args = $"mcp add --scope local --transport http UnityMCP {httpUrl}";
-            if (!string.IsNullOrEmpty(apiKey))
-                args += $" --header \"{AuthConstants.ApiKeyHeader}: {SanitizeShellHeaderValue(apiKey)}\"";
-            return args;
+            if (!remote || string.IsNullOrEmpty(apiKey)) return args;
+
+            bool windows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
+            // cmd.exe can expand variables or end the quoted argument inside a batch shim.
+            if (apiKey.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0 ||
+                (windows && Path.GetExtension(claudePath)?.ToLowerInvariant() is ".cmd" or ".bat" &&
+                 apiKey.IndexOfAny(new[] { '"', '%', '!' }) >= 0))
+                throw new InvalidOperationException("Cannot pass this API key safely. Check the key or use the native Claude executable.");
+
+            // ProcessStartInfo.Arguments: Mono on Unix consumes doubled backslashes.
+            // Windows only requires doubling before an embedded quote or the closing quote.
+            string value = windows
+                ? System.Text.RegularExpressions.Regex.Replace(apiKey, @"\\+(?=""|$)", "$&$&")
+                : apiKey.Replace("\\", "\\\\");
+            value = value.Replace("\"", "\\\"");
+            return $"{args} --header \"{AuthConstants.ApiKeyHeader}: {value}\"";
         }
 
         /// <summary>
@@ -937,7 +963,7 @@ namespace MCPForUnity.Editor.Clients
             bool useHttpTransport, string httpUrl,
             string uvxPath, string fromArgs, string packageName, string uvxDevFlags,
             string apiKey,
-            Models.ConfiguredTransport serverTransport)
+            Models.ConfiguredTransport serverTransport, bool allowInsecureRemoteHttp)
         {
             if (string.IsNullOrEmpty(claudePath))
             {
@@ -947,8 +973,8 @@ namespace MCPForUnity.Editor.Clients
             string args;
             if (useHttpTransport)
             {
-                args = BuildHttpRegistrationArgs(httpUrl,
-                    serverTransport == Models.ConfiguredTransport.HttpRemote ? apiKey : null);
+                args = BuildHttpRegistrationArgs(httpUrl, apiKey,
+                    serverTransport == Models.ConfiguredTransport.HttpRemote, allowInsecureRemoteHttp, claudePath);
             }
             else
             {
@@ -963,6 +989,8 @@ namespace MCPForUnity.Editor.Clients
             // Now add the registration
             if (!ExecPath.TryRun(claudePath, args, projectDir, out var stdout, out var stderr, 15000, pathPrepend))
             {
+                if (useHttpTransport && args.Contains(" --header "))
+                    throw new InvalidOperationException("Claude Code registration failed. CLI output omitted to protect the API key.");
                 throw new InvalidOperationException($"Failed to register with Claude Code:\n{stderr}\n{stdout}");
             }
 
@@ -1004,8 +1032,10 @@ namespace MCPForUnity.Editor.Clients
             string args;
             if (useHttpTransport)
             {
+                bool remote = HttpEndpointUtility.IsRemoteScope();
                 args = BuildHttpRegistrationArgs(HttpEndpointUtility.GetMcpRpcUrl(),
-                    HttpEndpointUtility.IsRemoteScope() ? EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty) : null);
+                    remote ? EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty) : null,
+                    remote, HttpEndpointUtility.AllowInsecureRemoteHttp(), claudePath);
             }
             else
             {
@@ -1047,6 +1077,8 @@ namespace MCPForUnity.Editor.Clients
             // Now add the registration with the current transport mode
             if (!ExecPath.TryRun(claudePath, args, projectDir, out var stdout, out var stderr, 15000, pathPrepend))
             {
+                if (useHttpTransport && args.Contains(" --header "))
+                    throw new InvalidOperationException("Claude Code registration failed. CLI output omitted to protect the API key.");
                 throw new InvalidOperationException($"Failed to register with Claude Code:\n{stderr}\n{stdout}");
             }
 
