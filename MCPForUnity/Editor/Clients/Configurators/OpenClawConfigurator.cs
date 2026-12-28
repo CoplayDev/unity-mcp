@@ -75,7 +75,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
 
                 bool matches = ServerMatchesCurrentEndpoint(unityServer)
                     || (attemptAutoRewrite && (string)unityServer["transport"] == HttpTransportName
-                        && (string)unityServer["toolPrefix"] == ServerName
+                        && HasExpectedPrefix(unityServer)
                         && TryRefreshLocalHttpPort(unityServer, original));
                 client.SetStatus(matches ? McpStatus.Configured : McpStatus.IncorrectPath);
                 client.configuredTransport = matches ? ResolveTransport(unityServer) : ConfiguredTransport.Unknown;
@@ -343,6 +343,11 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 }
             }
 
+            return HasExpectedPrefix(server);
+        }
+
+        private static bool HasExpectedPrefix(JObject server)
+        {
             string toolPrefix = server["toolPrefix"]?.ToString();
             return string.IsNullOrWhiteSpace(toolPrefix) ||
                    string.Equals(toolPrefix, ServerName, StringComparison.OrdinalIgnoreCase);

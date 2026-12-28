@@ -102,6 +102,9 @@ namespace MCPForUnityTests.Editor.Helpers
                 entry["url"] = "https://custom.invalid/mcp";
                 CheckUnchanged();
                 entry["url"] = "http://127.0.0.1:8822/mcp";
+                EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://fixture@127.0.0.1:8080");
+                CheckUnchanged();
+                EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8080");
                 EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, true);
                 CheckUnchanged();
                 Assert.Throws<System.InvalidOperationException>(client.Configure);
@@ -133,6 +136,24 @@ namespace MCPForUnityTests.Editor.Helpers
                 var error = Assert.Throws<System.InvalidOperationException>(client.Configure);
                 StringAssert.Contains(toStdio ? "authentication" : "URL", error.Message);
                 Assert.AreEqual(original, File.ReadAllText(path));
+            });
+        }
+
+        [TestCase(null)]
+        [TestCase("UnityMCP")]
+        public void OpenClaw_RefreshesPortWithoutChangingAnAcceptedPrefix(string prefix)
+        {
+            const string container = "plugins.entries.openclaw-mcp-bridge.config.servers";
+            WithExistingHttpEntry(container, (client, entry, path) =>
+            {
+                if (prefix == null) entry.Remove("toolPrefix");
+                else entry["toolPrefix"] = prefix;
+                string expected = (string)entry["url"];
+                entry["url"] = "http://127.0.0.1:8822/mcp";
+                File.WriteAllText(path, entry.Root.ToString());
+                Assert.AreEqual(McpStatus.Configured, client.CheckStatus());
+                entry["url"] = expected;
+                Assert.IsTrue(JToken.DeepEquals(entry.Root, JObject.Parse(File.ReadAllText(path))));
             });
         }
 

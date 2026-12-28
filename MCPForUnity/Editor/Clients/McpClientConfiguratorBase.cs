@@ -105,7 +105,9 @@ namespace MCPForUnity.Editor.Clients
                 || !Uri.TryCreate((string)entry["url"], UriKind.Absolute, out var oldUrl)
                 || !Uri.TryCreate(HttpEndpointUtility.GetMcpRpcUrl(), UriKind.Absolute, out var current)
                 || !HttpEndpointUtility.IsLoopbackHost(oldUrl.Host)
-                || oldUrl.Port == current.Port || new UriBuilder(oldUrl) { Port = current.Port }.Uri != current
+                || oldUrl.Port == current.Port
+                // Uri equality ignores credentials and fragments. Only the port may change.
+                || new UriBuilder(oldUrl) { Port = current.Port }.Uri.AbsoluteUri != current.AbsoluteUri
                 || entry["command"] != null || HasHttpCredentials(entry, oldUrl) || !CanRefresh(original))
                 return false;
 
