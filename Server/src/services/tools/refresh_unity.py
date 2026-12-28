@@ -211,6 +211,14 @@ async def refresh_unity(
     if not response_dict.get("success", True):
         hint = response_dict.get("hint")
         err = (response_dict.get("error") or response_dict.get("message") or "").lower()
+        # These preflight responses mean Unity never received the command.
+        # A later ready snapshot cannot confirm a refresh that was never sent.
+        details = response_dict.get("data")
+        if hint == "retry" and isinstance(details, dict) and details.get("reason") in (
+            "no_unity_session", "stale_connection", "reloading",
+        ):
+            return MCPResponse(**response_dict)
+
         reason = _extract_response_reason(response_dict)
 
         # Connection closed/timeout during compile = refresh was triggered, Unity is reloading

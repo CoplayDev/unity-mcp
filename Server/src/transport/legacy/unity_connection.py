@@ -347,6 +347,7 @@ class UnityConnection:
                     success=False,
                     error="Unity is reloading; please retry",
                     hint="retry",
+                    data={"reason": "reloading"},
                 )
         except Exception as exc:
             logger.debug(f"Preflight status check failed: {exc}")

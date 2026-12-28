@@ -19,7 +19,7 @@ COMPILE_START = {
         "hint": "Poll editor state until ready.",
     },
 }
-DISCONNECT = {"success": False, "error": "Connection closed before reading expected bytes"}
+DISCONNECT = {"success": False, "error": "Connection closed during domain reload", "hint": "retry"}
 READY = {"data": {"advice": {"ready_for_tools": True}}}
 COMPILING = {"data": {"advice": {"ready_for_tools": False, "blocking_reasons": ["compiling"]}}}
 
@@ -108,3 +108,27 @@ async def test_stale_snapshot_does_not_confirm_readiness_or_force_a_timeout(tran
     assert result.data["ready_confirmed"] is False
     assert result.data["resulting_state"] == "unknown"
     assert "editor is ready" not in result.message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["no_unity_session", "stale_connection", "reloading"])
+async def test_preflight_rejection_keeps_retry_hint_and_dirty_state(transport, monkeypatch, reason):
+    from services.state.external_changes_scanner import ExternalChangesState
+
+    send, get_state = transport
+    send.return_value = {
+        "success": False, "error": "Unity unavailable", "hint": "retry",
+        "data": {"reason": reason, "retry_after_ms": 250},
+    }
+    ctx = DummyContext()
+    await ctx.set_state("unity_instance", "Game@aaaa")
+    state = ExternalChangesState(dirty=True)
+    monkeypatch.setitem(mod.external_changes_scanner._states, "Game@aaaa", state)
+
+    result = await mod.refresh_unity(ctx, compile="request")
+
+    send.assert_awaited_once()
+    get_state.assert_not_awaited()
+    assert not result.success and result.hint == "retry"
+    assert result.data == send.return_value["data"]
+    assert state.dirty
