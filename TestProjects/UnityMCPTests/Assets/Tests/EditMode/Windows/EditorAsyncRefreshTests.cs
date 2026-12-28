@@ -104,15 +104,22 @@ namespace MCPForUnityTests.Editor.Windows
         public IEnumerator ExpiredCache_Refreshes_AndMarksOnlyNewCompletionsFresh()
         {
             var refresh = new EditorAsyncRefresh<bool>(window.rootVisualElement, 0.05);
-            int runs = 0, failures = 0;
+            int runs = 0, failures = 0, cached = 0;
             Func<bool> work = () => { Interlocked.Increment(ref runs); return false; };
-            Action<bool, bool> apply = (value, fresh) => { if (fresh && !value) failures++; };
-            refresh.Request("endpoint", work, apply, () => true);
+            Action<bool, bool> apply = (value, fresh) =>
+            {
+                if (fresh && !value) failures++;
+                if (!fresh && !value) cached++;
+            };
+            refresh.Request("endpoint", work, (value, fresh) =>
+            {
+                apply(value, fresh);
+                // Read the cache in the completion callback. The next editor frame may outlast the TTL.
+                refresh.Request("endpoint", work, apply, () => true);
+            }, () => true);
             yield return WaitFor(() => failures == 1);
-            for (int i = 0; i < 20; i++) refresh.Request("endpoint", work, apply, () => true);
-            Assert.AreEqual(1, failures, "Cached failures counted as new probes.");
-            double expires = EditorApplication.timeSinceStartup + 0.1;
-            while (EditorApplication.timeSinceStartup < expires) yield return null;
+            Assert.AreEqual(1, cached);
+            yield return WaitFor(() => !refresh.HasResult("endpoint"));
             refresh.Request("endpoint", work, apply, () => true);
             yield return WaitFor(() => failures == 2);
             Assert.AreEqual(2, runs);
