@@ -27,7 +27,11 @@ _middleware_lock = RLock()
 def _with_unity_instance_param(tool):
     """Advertise the per-call argument consumed by middleware without changing the registered tool."""
     params = getattr(tool, "parameters", None)
-    if not isinstance(params, dict) or tool.name == "set_active_instance":
+    # Session and server metadata do not use the per-call target. The custom
+    # tool dispatcher does, even though it is also registered server-side.
+    if not isinstance(params, dict) or tool.name in {
+        "set_active_instance", "debug_request_context", "manage_script_capabilities", "manage_tools",
+    }:
         return tool
     properties = params.get("properties", {})
     if "unity_instance" in properties:

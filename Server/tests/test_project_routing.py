@@ -31,6 +31,12 @@ def local_hub(monkeypatch: pytest.MonkeyPatch) -> PluginRegistry:
 
 @pytest.mark.asyncio
 async def test_list_tools_exposes_optional_per_call_target(local_hub: PluginRegistry) -> None:
+    from services.tools.debug_request_context import debug_request_context
+    from services.tools.execute_custom_tool import execute_custom_tool
+    from services.tools.manage_script import manage_script_capabilities
+    from services.tools.manage_tools import manage_tools
+    from services.tools.set_active_instance import set_active_instance
+
     await local_hub.register("sa", "Game", "aaaa", "6000")
     await local_hub.register("sb", "Game", "bbbb", "6000")
     server = FastMCP("routing-schema")
@@ -40,9 +46,9 @@ async def test_list_tools_exposes_optional_per_call_target(local_hub: PluginRegi
     async def target(ctx: Context, action: str) -> str:
         return f"{action}:{await ctx.get_state('unity_instance')}"
 
-    @server.tool
-    async def set_active_instance(instance: str) -> None:
-        pass
+    non_routed_tools = (debug_request_context, manage_script_capabilities, manage_tools, set_active_instance)
+    for tool in (*non_routed_tools, execute_custom_tool):
+        server.tool(tool)
 
     @server.tool
     async def custom(unity_instance: str = "custom") -> None:
@@ -53,11 +59,16 @@ async def test_list_tools_exposes_optional_per_call_target(local_hub: PluginRegi
         schema = schemas["target"]
         assert schema["properties"]["unity_instance"]["default"] is None
         assert schema["required"] == ["action"]
-        assert "unity_instance" not in schemas["set_active_instance"]["properties"]
+        for tool in non_routed_tools:
+            assert "unity_instance" not in schemas[tool.__name__]["properties"], tool.__name__
+        assert "unity_instance" in schemas["execute_custom_tool"]["properties"]
         assert schemas["custom"]["properties"]["unity_instance"]["default"] == "custom"
         assert "unity_instance" not in (await server.get_tool("target")).parameters["properties"]
+        await client.call_tool("set_active_instance", {"instance": "Game@aaaa"})
         result = await client.call_tool("target", {"action": "read", "unity_instance": "bbbb"})
         assert result.data == "read:Game@bbbb"
+        diagnostic = await client.call_tool("debug_request_context", {})
+        assert diagnostic.data["data"]["session_state"]["active_instance"] == "Game@aaaa"
 
 
 @pytest.mark.asyncio
