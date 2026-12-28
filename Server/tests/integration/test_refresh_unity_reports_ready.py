@@ -1,6 +1,7 @@
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 
 from services.tools import refresh_unity as mod
 
@@ -24,6 +25,13 @@ READY = {"data": {"advice": {"ready_for_tools": True}}}
 COMPILING = {"data": {"advice": {"ready_for_tools": False, "blocking_reasons": ["compiling"]}}}
 
 
+@pytest_asyncio.fixture
+async def target():
+    ctx = DummyContext()
+    await ctx.set_state("unity_instance", "Game@aaaa")
+    return ctx
+
+
 @pytest.fixture
 def transport(monkeypatch):
     monkeypatch.setattr(mod, "_in_pytest", lambda: False)
@@ -36,12 +44,12 @@ def transport(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reply", [COMPILE_START, DISCONNECT])
-async def test_refresh_reports_ready_only_after_waiting(transport, reply):
+async def test_refresh_reports_ready_only_after_waiting(transport, reply, target):
     send, get_state = transport
     send.return_value = reply
     get_state.side_effect = [COMPILING, COMPILING, READY]
 
-    result = await mod.refresh_unity(DummyContext(), compile="request")
+    result = await mod.refresh_unity(target, compile="request")
 
     send.assert_awaited_once()
     assert get_state.await_count == 3
@@ -81,13 +89,13 @@ async def test_no_wait_does_not_claim_ready(transport, reply):
 
 
 @pytest.mark.asyncio
-async def test_refresh_does_not_claim_deferred_compilation_finished(transport):
+async def test_refresh_does_not_claim_deferred_compilation_finished(transport, target):
     send, _ = transport
     send.return_value = {"success": True, "data": {
         "compile_requested": True, "compile_started": False, "resulting_state": "idle",
     }}
 
-    result = await mod.refresh_unity(DummyContext(), compile="request")
+    result = await mod.refresh_unity(target, compile="request")
 
     assert result.data["ready_confirmed"] is True
     assert result.data["compile_started"] is False
@@ -95,13 +103,13 @@ async def test_refresh_does_not_claim_deferred_compilation_finished(transport):
 
 
 @pytest.mark.asyncio
-async def test_stale_snapshot_does_not_confirm_readiness_or_force_a_timeout(transport):
+async def test_stale_snapshot_does_not_confirm_readiness_or_force_a_timeout(transport, target):
     _, get_state = transport
     get_state.return_value = {"data": {"advice": {
         "ready_for_tools": False, "blocking_reasons": ["stale_status"],
     }}}
 
-    result = await mod.refresh_unity(DummyContext(), compile="request")
+    result = await mod.refresh_unity(target, compile="request")
 
     get_state.assert_awaited_once()
     assert result.success
@@ -111,24 +119,42 @@ async def test_stale_snapshot_does_not_confirm_readiness_or_force_a_timeout(tran
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["no_unity_session", "stale_connection", "reloading"])
-async def test_preflight_rejection_keeps_retry_hint_and_dirty_state(transport, monkeypatch, reason):
+@pytest.mark.parametrize("failure", [
+    *[{"error": "Unity unavailable", "hint": "retry", "data": {"reason": reason, "retry_after_ms": 250}}
+      for reason in ("no_unity_session", "stale_connection", "reloading")],
+    {"error": "Could not connect to Unity"},
+    {"error": "WebSocket send failed", "hint": "retry"},
+])
+async def test_failed_dispatch_preserves_error_and_dirty_state(transport, monkeypatch, target, failure):
     from services.state.external_changes_scanner import ExternalChangesState
 
     send, get_state = transport
-    send.return_value = {
-        "success": False, "error": "Unity unavailable", "hint": "retry",
-        "data": {"reason": reason, "retry_after_ms": 250},
-    }
-    ctx = DummyContext()
-    await ctx.set_state("unity_instance", "Game@aaaa")
+    send.return_value = {"success": False, **failure}
     state = ExternalChangesState(dirty=True)
     monkeypatch.setitem(mod.external_changes_scanner._states, "Game@aaaa", state)
 
-    result = await mod.refresh_unity(ctx, compile="request")
+    result = await mod.refresh_unity(target, compile="request")
 
     send.assert_awaited_once()
     get_state.assert_not_awaited()
-    assert not result.success and result.hint == "retry"
-    assert result.data == send.return_value["data"]
+    assert not result.success and result.error == failure["error"]
+    assert result.hint == failure.get("hint")
+    assert result.data == failure.get("data")
     assert state.dirty
+
+
+@pytest.mark.asyncio
+async def test_refresh_without_a_bound_target_cannot_confirm_a_new_default(transport, monkeypatch):
+    from services.state.external_changes_scanner import ExternalChangesState
+
+    # A accepted the request, but the only connected editor is now B.
+    _, get_state = transport
+    monkeypatch.setattr(mod.editor_state, "infer_single_instance_id", AsyncMock(return_value="Other@bbbb"))
+    other = ExternalChangesState(dirty=True)
+    monkeypatch.setitem(mod.external_changes_scanner._states, "Other@bbbb", other)
+
+    result = await mod.refresh_unity(DummyContext(), compile="request")
+
+    assert result.success and not result.data["ready_confirmed"]
+    get_state.assert_not_awaited()
+    assert other.dirty

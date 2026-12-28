@@ -219,41 +219,25 @@ async def refresh_unity(
         ):
             return MCPResponse(**response_dict)
 
-        reason = _extract_response_reason(response_dict)
-
-        # Connection closed/timeout during compile = refresh was triggered, Unity is reloading
-        # This is SUCCESS, not failure - don't return error to prevent Claude Code from retrying
-        is_connection_lost = (
-            "connection closed" in err
-            or "disconnected" in err
-            or "aborted" in err  # WinError 10053: connection aborted
-            or "timeout" in err
-            or reason == "reloading"
-        )
-
-        if is_connection_lost and compile == "request":
-            # EXPECTED BEHAVIOR: When compile="request", Unity triggers domain reload which
-            # causes connection to close mid-command. This is NOT a failure - the refresh
-            # was successfully triggered. Treating this as success prevents Claude Code from
-            # retrying unnecessarily (which would cause multiple domain reloads - issue #577).
-            # The subsequent wait_for_ready loop (below) will verify Unity becomes ready.
-            logger.info("refresh_unity: Connection lost during compile (expected - domain reload triggered)")
+        # A retry hint alone also covers connection and send failures. Only
+        # recover a lost reply, without re-sending a compile request (#577).
+        lost_reply = is_connection_lost_after_send(response_dict) or "superseded by" in err
+        if compile == "request" and (
+            lost_reply or "timeout" in err or _extract_response_reason(response_dict) == "reloading"
+        ):
             recovered_from_disconnect = True
-        elif hint == "retry" or "could not connect" in err:
-            # Retryable error - proceed to wait loop if wait_for_ready
-            if not wait_for_ready:
-                return MCPResponse(**response_dict)
+        elif wait_for_ready and hint == "retry" and lost_reply:
             recovered_from_disconnect = True
         else:
-            # Non-recoverable error - connection issue unrelated to domain reload
-            logger.warning(f"refresh_unity: Non-recoverable error (compile={compile}): {err[:100]}")
             return MCPResponse(**response_dict)
 
     # Optional server-side wait loop (defensive): if Unity tool doesn't wait or returns quickly,
     # poll the canonical editor_state resource until ready or timeout.
     ready_confirmed = None
     waited_s = 0.0
-    if wait_for_ready:
+    # Without a request-bound target, another editor can become the default
+    # during reload. Its readiness and dirty state belong to that editor.
+    if wait_for_ready and unity_instance:
         ready_confirmed, waited_s = await wait_for_editor_ready(ctx, timeout_s=60.0)
 
         # If we timed out without confirming readiness, log and return failure
@@ -265,13 +249,8 @@ async def refresh_unity(
                 data={"timeout": True, "wait_seconds": 60.0},
             )
 
-    # After readiness is restored, clear any external-dirty flag for this instance so future tools can proceed cleanly.
-    try:
-        inst = unity_instance or await editor_state.infer_single_instance_id(ctx)
-        if inst:
-            external_changes_scanner.clear_dirty(inst)
-    except Exception:
-        pass
+    if unity_instance:
+        external_changes_scanner.clear_dirty(unity_instance)
 
     if not wait_for_ready and not recovered_from_disconnect:
         return MCPResponse(**response_dict) if isinstance(response, dict) else response
@@ -293,10 +272,11 @@ async def refresh_unity(
     else:
         message = "Refresh requested; editor readiness was not confirmed."
         data["resulting_state"] = "unknown"
-        data["hint"] = (
-            "The last editor snapshot was stale. Check editor state if the next call reports Unity is busy."
-            if wait_for_ready else
-            "Poll the mcpforunity://editor/state resource until data.advice.ready_for_tools is true."
-        )
+        if wait_for_ready and not unity_instance:
+            data["hint"] = "Select the refreshed Unity instance before checking editor state."
+        elif wait_for_ready:
+            data["hint"] = "The last editor snapshot was stale. Check editor state if the next call reports Unity is busy."
+        else:
+            data["hint"] = "Poll the mcpforunity://editor/state resource until data.advice.ready_for_tools is true."
 
     return MCPResponse(success=True, message=message, data=data)
