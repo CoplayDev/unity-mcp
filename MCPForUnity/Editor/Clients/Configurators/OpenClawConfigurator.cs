@@ -111,6 +111,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 && HttpEndpointUtility.GetCurrentServerTransport() != ConfiguredTransport.Stdio)
             {
                 server["url"] = HttpEndpointUtility.GetMcpRpcUrl();
+                server["toolPrefix"] = ServerName;
                 server["enabled"] = true;
             }
             else

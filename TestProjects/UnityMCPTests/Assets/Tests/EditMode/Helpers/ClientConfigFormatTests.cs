@@ -130,6 +130,22 @@ namespace MCPForUnityTests.Editor.Helpers
             });
         }
 
+        [Test]
+        public void OpenClaw_OnlyExplicitSetupRepairsMismatchedPrefix()
+        {
+            WithExistingHttpEntry("plugins.entries.openclaw-mcp-bridge.config.servers", (client, entry, path) =>
+            {
+                entry["toolPrefix"] = "other";
+                string original = entry.Root.ToString();
+                File.WriteAllText(path, original);
+                Assert.AreEqual(McpStatus.IncorrectPath, client.CheckStatus());
+                Assert.AreEqual(original, File.ReadAllText(path));
+
+                client.Configure();
+                Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+            });
+        }
+
         private static void WithExistingHttpEntry(string container,
             System.Action<McpClientConfiguratorBase, JObject, string> check)
         {
