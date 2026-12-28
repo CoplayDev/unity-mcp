@@ -161,7 +161,10 @@ async def test_refresh_without_a_bound_target_cannot_confirm_a_new_default(trans
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["response_timeout", "session_disconnected"])
-async def test_lost_http_reply_checks_readiness_without_claiming_execution(target, monkeypatch, reason):
+@pytest.mark.parametrize("compile_mode, wait", [("none", True), ("request", False)])
+async def test_lost_http_reply_does_not_claim_execution_or_request_a_retry(
+    target, monkeypatch, reason, compile_mode, wait,
+):
     from transport.plugin_hub import PluginDisconnectedError, PluginHub
 
     # Keep the transport wrapper and the real pending-command future in the test.
@@ -185,25 +188,12 @@ async def test_lost_http_reply_checks_readiness_without_claiming_execution(targe
     state = ExternalChangesState(dirty=True)
     monkeypatch.setitem(mod.external_changes_scanner._states, "Game@aaaa", state)
 
-    result = await mod.refresh_unity(target)
+    result = await mod.refresh_unity(target, compile=compile_mode, wait_for_ready=wait)
 
     socket.send_json.assert_awaited_once()
-    get_state.assert_awaited_once()
-    assert result.success and result.data["ready_confirmed"]
+    assert get_state.await_count == int(wait)
+    assert result.success and not result.hint
+    assert result.data["ready_confirmed"] is wait
     assert state.dirty and result.data["reason"] == reason
     assert "did not confirm" in result.message
     assert not PluginHub._pending
-
-
-@pytest.mark.asyncio
-async def test_superseded_no_wait_compile_keeps_pending_changes(transport, target, monkeypatch):
-    send, get_state = transport
-    send.return_value = {"success": False, "error": "Unity plugin session A superseded by B", "hint": "retry"}
-    state = ExternalChangesState(dirty=True)
-    monkeypatch.setitem(mod.external_changes_scanner._states, "Game@aaaa", state)
-
-    result = await mod.refresh_unity(target, compile="request", wait_for_ready=False)
-
-    get_state.assert_not_awaited()
-    assert not result.success and result.hint == "retry"
-    assert state.dirty

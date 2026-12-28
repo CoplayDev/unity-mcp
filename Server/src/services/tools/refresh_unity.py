@@ -225,13 +225,11 @@ async def refresh_unity(
         reason = _extract_response_reason(response_dict)
         if reason in ("response_timeout", "session_disconnected"):
             unconfirmed_reason = reason
-        lost_reply = is_connection_lost_after_send(response_dict) or reason == "response_timeout"
+        lost_reply = unconfirmed_reason is not None or is_connection_lost_after_send(response_dict)
         compile_disconnect = compile == "request" and (
             lost_reply or (hint != "retry" and ("timeout" in err or reason == "reloading"))
         )
-        can_poll = wait_for_ready and unity_instance and hint == "retry" and (
-            lost_reply or reason == "session_disconnected"
-        )
+        can_poll = wait_for_ready and unity_instance and hint == "retry" and lost_reply
         if not (compile_disconnect or can_poll):
             return MCPResponse(**response_dict)
         recovered_from_disconnect = True
