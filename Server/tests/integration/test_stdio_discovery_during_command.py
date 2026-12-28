@@ -239,3 +239,18 @@ def test_handshake_checks_the_socket_even_if_retry_updates_cached_port(
     with pytest.raises(ConnectionError):
         conn.send_command("manage_gameobject", {"action": "create"}, max_attempts=0)
     assert not bridge.commands
+
+
+def test_create_expiring_during_handshake_is_not_sent(bridge: SingleClientBridge) -> None:
+    conn = unity_connection.UnityConnection(port=bridge.port)
+    bridge.finish_command.set()
+    with patch.object(unity_connection, "time", wraps=time) as clock:
+        clock.monotonic.return_value = 10.0
+
+        def expire_during_handshake(sock: socket.socket) -> None:
+            clock.monotonic.return_value = 12.0
+
+        with patch.object(conn, "_prepare_socket", expire_during_handshake), pytest.raises(TimeoutError):
+            conn.send_command("manage_gameobject", {"action": "create"}, max_attempts=0, deadline=11.0)
+    conn.disconnect()
+    assert not bridge.commands

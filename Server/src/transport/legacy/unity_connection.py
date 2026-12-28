@@ -165,6 +165,8 @@ class UnityConnection:
                 self.disconnect()
             if not self.connect(self._cap_to_deadline(config.connection_timeout, deadline)):
                 raise ConnectionError("Could not connect to Unity")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("Command exceeded total deadline before send")
             try:
                 yield
             except Exception:
