@@ -95,6 +95,10 @@ namespace MCPForUnityTests.Editor.Helpers
                 Assert.Throws<System.InvalidOperationException>(client.Configure);
                 Assert.AreEqual(entry.Root.ToString(Newtonsoft.Json.Formatting.None), File.ReadAllText(path));
                 entry.Remove("headers");
+                entry["url"] = "http://fixture@127.0.0.1:8822/mcp";
+                CheckUnchanged();
+                Assert.Throws<System.InvalidOperationException>(client.Configure);
+                Assert.AreEqual(entry.Root.ToString(Newtonsoft.Json.Formatting.None), File.ReadAllText(path));
                 entry["url"] = "https://custom.invalid/mcp";
                 CheckUnchanged();
                 entry["url"] = "http://127.0.0.1:8822/mcp";
@@ -145,6 +149,23 @@ namespace MCPForUnityTests.Editor.Helpers
 
                 client.Configure();
                 Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+            });
+        }
+
+        [Test]
+        public void OpenClaw_SwitchesMixedCaseLegacyServerWithoutDuplicatingIt()
+        {
+            const string container = "plugins.entries.openclaw-mcp-bridge.config.servers";
+            WithExistingHttpEntry(container, (client, entry, path) =>
+            {
+                var root = entry.Root;
+                var legacy = new JObject { ["name"] = "UnityMCP", ["transport"] = "stdio", ["command"] = "uvx" };
+                root.SelectToken(container).Replace(new JArray(legacy));
+                File.WriteAllText(path, root.ToString());
+                client.Configure();
+                var servers = (JObject)JObject.Parse(File.ReadAllText(path)).SelectToken(container);
+                Assert.AreEqual(1, servers.Count);
+                Assert.AreEqual("http", (string)servers["unityMCP"]["transport"]);
             });
         }
 

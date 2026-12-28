@@ -244,6 +244,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     continue;
                 }
 
+                // Use the same identity as the case-insensitive legacy lookup.
+                if (string.Equals(name, ServerName, StringComparison.OrdinalIgnoreCase)) name = ServerName;
                 normalized[name] = legacyServer;
             }
 

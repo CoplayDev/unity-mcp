@@ -104,17 +104,17 @@ namespace MCPForUnity.Editor.Clients
             if (HttpEndpointUtility.GetCurrentServerTransport() != ConfiguredTransport.Http
                 || !Uri.TryCreate((string)entry["url"], UriKind.Absolute, out var oldUrl)
                 || !Uri.TryCreate(HttpEndpointUtility.GetMcpRpcUrl(), UriKind.Absolute, out var current)
-                || !HttpEndpointUtility.IsLoopbackHost(oldUrl.Host) || oldUrl.UserInfo.Length != 0
+                || !HttpEndpointUtility.IsLoopbackHost(oldUrl.Host)
                 || oldUrl.Port == current.Port || new UriBuilder(oldUrl) { Port = current.Port }.Uri != current
-                || entry["command"] != null || HasHttpCredentials(entry) || !CanRefresh(original))
+                || entry["command"] != null || HasHttpCredentials(entry, oldUrl) || !CanRefresh(original))
                 return false;
 
             entry["url"] = current.AbsoluteUri;
             return McpConfigurationHelper.TryWriteJsonConfig(GetConfigPath(), original, (JObject)entry.Root);
         }
 
-        private static bool HasHttpCredentials(JObject entry) =>
-            entry["headers"] != null || entry["oauth"] != null || entry["auth"] != null;
+        private static bool HasHttpCredentials(JObject entry, Uri url) =>
+            !string.IsNullOrEmpty(url?.UserInfo) || entry["headers"] != null || entry["oauth"] != null || entry["auth"] != null;
 
         protected static void ValidateEndpointChange(JObject entry)
         {
@@ -123,9 +123,10 @@ namespace MCPForUnity.Editor.Clients
                 throw new InvalidOperationException(error);
 
             // Switching to stdio must not discard credentials or carry them to a later HTTP endpoint.
-            if (entry == null || !HasHttpCredentials(entry)) return;
-            if (transport == ConfiguredTransport.Stdio
-                || !Uri.TryCreate((string)entry["url"], UriKind.Absolute, out var previous)
+            if (entry == null) return;
+            Uri.TryCreate((string)entry["url"], UriKind.Absolute, out var previous);
+            if (!HasHttpCredentials(entry, previous)) return;
+            if (transport == ConfiguredTransport.Stdio || previous == null
                 || !Uri.TryCreate(HttpEndpointUtility.GetMcpRpcUrl(), UriKind.Absolute, out var current)
                 || previous.AbsoluteUri != current.AbsoluteUri)
                 throw new InvalidOperationException("Update the client URL and authentication together in its configuration file.");
