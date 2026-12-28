@@ -715,6 +715,30 @@ namespace MCPForUnityTests.Editor.Windows
             EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8081");
             section.UpdateConnectionStatus();
             Assert.AreEqual(0, GetDownPolls(section), "Endpoint change retained a failure streak.");
+            yield return EditorAsyncRefreshTests.WaitFor(() => GetDownPolls(section) == 1);
+        }
+
+        [UnityTest]
+        public IEnumerator OrphanCleanup_RechecksTheListenerBeforeStopping()
+        {
+            var bridge = new FixtureBridge { Running = true };
+            MCPServiceLocator.Register<IBridgeControlService>(bridge);
+            var root = CreateRoot("Connection", "McpConnectionSection");
+            var section = UninitializedSection<McpConnectionSection>(root);
+            InitializeLocalTransport(root);
+            int probes = 0;
+            int confirm = McpConnectionSection.OrphanedSessionDownPollThreshold + 1;
+            // Recover on the first confirmation, then stay offline for the next streak.
+            section.LocalServerProbe = _ => Interlocked.Increment(ref probes) == confirm;
+            double deadline = EditorApplication.timeSinceStartup + 10;
+            while (bridge.Stops == 0 && EditorApplication.timeSinceStartup < deadline)
+            {
+                section.UpdateConnectionStatus();
+                yield return null;
+            }
+            Assert.AreEqual(1, bridge.Stops);
+            Assert.GreaterOrEqual(Volatile.Read(ref probes), 2 * confirm,
+                "The bridge stopped despite a successful confirmation.");
         }
 
         [UnityTest]

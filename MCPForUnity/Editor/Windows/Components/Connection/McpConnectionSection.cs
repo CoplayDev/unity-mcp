@@ -392,9 +392,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             if (ShouldEndOrphanedSession(showLocalServerControls, isRunning, connectionToggleInProgress,
                     editorBusy, consecutiveServerDownPolls))
             {
-                McpLog.Info("Server no longer running; ending orphaned session.");
                 _ = EndOrphanedSessionAsync();
-                isRunning = false; // Update local state for the rest of this method
+                return; // Cleanup updates the UI after confirming the session state.
             }
 
             // For HTTP Local: show session toggle button only when server is running (so user can manually start/end session).
@@ -1030,6 +1029,20 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 connectionToggleInProgress = true;
                 connectionToggleButton?.SetEnabled(false);
 
+                // The listener may have recovered while the last negative result waited for an editor tick.
+                consecutiveServerDownPolls = 0;
+                var server = MCPServiceLocator.Server;
+                string key = GetConnectionRefreshKey();
+                string url = HttpEndpointUtility.GetLocalBaseUrl();
+                var probe = LocalServerProbe;
+                bool reachable = server.GetType() == typeof(ServerManagementService)
+                    ? await Task.Run(() => probe(url))
+                    : server.IsLocalHttpServerReachable();
+                if (key != GetConnectionRefreshKey() || !ReferenceEquals(server, MCPServiceLocator.Server)
+                    || EditorApplication.isCompiling || EditorApplication.isUpdating || reachable)
+                    return;
+
+                McpLog.Info("Server no longer running; ending orphaned session.");
                 // Clear resume flags to prevent getting stuck in "Resuming..." state
                 try { EditorPrefs.DeleteKey(EditorPrefKeys.ResumeStdioAfterReload); } catch { }
                 HttpBridgeReloadHandler.CancelPendingResume();
