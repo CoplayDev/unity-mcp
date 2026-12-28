@@ -96,8 +96,10 @@ namespace MCPForUnity.Editor.Services
                     else
                     {
                         var status = configurator.CheckStatus(attemptAutoRewrite: false);
-                        // Claude CLI's Configure action toggles an existing registration off.
-                        if (configurator is ClaudeCliMcpConfigurator && status == McpStatus.Configured)
+                        // Configure toggles a working Claude registration off. An unreadable file
+                        // also looks unconfigured, so never register from scratch during migration.
+                        if (configurator is ClaudeCliMcpConfigurator &&
+                            (status == McpStatus.Configured || (legacyMigration && status == McpStatus.NotConfigured)))
                         {
                             summary.SkippedCount++;
                             continue;

@@ -73,6 +73,19 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(0, summary.FailureCount);
         }
 
+        [TestCase(true, 0)]
+        [TestCase(false, 1)]
+        public void OnlyExplicitSetupRegistersAnUndetectedClaudeEntry(bool legacyMigration, int expectedCalls)
+        {
+            var claude = new TestClaude { ReportedStatus = McpStatus.NotConfigured };
+
+            var summary = ClientConfigurationService.ConfigureDetectedClients(new[] { claude }, legacyMigration);
+
+            Assert.AreEqual(expectedCalls, claude.ConfigureCalls);
+            Assert.AreEqual(expectedCalls, summary.SuccessCount);
+            Assert.AreEqual(1 - expectedCalls, summary.SkippedCount);
+        }
+
         [TestCase(McpStatus.Configured, 0)]
         [TestCase(McpStatus.Error, 1)]
         public void SetupWizard_RechecksCachedClaudeBeforeConfiguring(McpStatus current, int expectedCalls)
