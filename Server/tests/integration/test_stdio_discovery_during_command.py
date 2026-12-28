@@ -10,7 +10,7 @@ import struct
 import threading
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -244,13 +244,18 @@ def test_handshake_checks_the_socket_even_if_retry_updates_cached_port(
 def test_create_expiring_during_handshake_is_not_sent(bridge: SingleClientBridge) -> None:
     conn = unity_connection.UnityConnection(port=bridge.port)
     bridge.finish_command.set()
-    with patch.object(unity_connection, "time", wraps=time) as clock:
+    with (
+        socket.create_connection((conn.host, conn.port), timeout=2) as sock,
+        patch.object(unity_connection, "time", wraps=time) as clock,
+    ):
+        client = Mock(wraps=sock)
         clock.monotonic.return_value = 10.0
 
-        def expire_during_handshake(sock: socket.socket) -> None:
+        def handshake(size: int) -> bytes:
             clock.monotonic.return_value = 12.0
+            return sock.recv(size)
 
-        with patch.object(conn, "_prepare_socket", expire_during_handshake), pytest.raises(TimeoutError):
+        client.recv.side_effect = handshake
+        with patch.object(socket, "create_connection", return_value=client), pytest.raises(TimeoutError):
             conn.send_command("manage_gameobject", {"action": "create"}, max_attempts=0, deadline=11.0)
-    conn.disconnect()
-    assert not bridge.commands
+        client.sendall.assert_not_called()
