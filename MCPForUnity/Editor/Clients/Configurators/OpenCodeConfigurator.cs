@@ -102,7 +102,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 {
                     client.SetStatus(McpStatus.Configured);
                 }
-                else if (attemptAutoRewrite)
+                else if (attemptAutoRewrite && (CurrentTransport != ConfiguredTransport.Stdio || CanRepairStdio(null)))
                 {
                     Configure();
                 }

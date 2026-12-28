@@ -629,6 +629,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         {
             displayedClient = null;
             displayedContext = null;
+            OnClientTransportDetected?.Invoke(string.Empty, ConfiguredTransport.Unknown);
+            OnClientConfigMismatch?.Invoke(string.Empty, null);
             configPathField.SetValueWithoutNotify(string.Empty);
             configJsonField.SetValueWithoutNotify(string.Empty);
             installationStepsLabel.text = message;

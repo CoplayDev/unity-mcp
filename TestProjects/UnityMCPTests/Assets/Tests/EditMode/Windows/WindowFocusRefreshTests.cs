@@ -300,6 +300,29 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [UnityTest]
+        public IEnumerator RemovedUvx_DoesNotReplaceOpenCodeOrOpenClawHttpEntries()
+        {
+            string uvx = Path.Combine(fixtureDir, "uvx");
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0) { Uvx = uvx });
+            var clients = new McpClientConfiguratorBase[] { new OpenCodeConfigurator(), new OpenClawConfigurator() };
+            foreach (var client in clients)
+                WithConfig(client, JObject.Parse(client.GetManualSnippet()).ToString(Newtonsoft.Json.Formatting.None));
+            UseStdio();
+            foreach (var client in clients)
+            {
+                string original = File.ReadAllText(client.GetConfigPath());
+                File.WriteAllText(uvx, string.Empty);
+                var work = Task.Run(client.CaptureRefresh(WindowRefreshContext.Capture()));
+                yield return EditorAsyncRefreshTests.WaitFor(() => work.IsCompleted);
+                Assert.AreEqual(McpStatus.IncorrectPath, work.Result.Status, client.Id);
+                File.Delete(uvx);
+                client.ApplyRefresh(work.Result, fresh: true);
+                Assert.AreEqual(original, File.ReadAllText(client.GetConfigPath()), client.Id);
+                Assert.AreEqual(McpStatus.IncorrectPath, client.Status, client.Id);
+            }
+        }
+
+        [UnityTest]
         public IEnumerator BareUvx_UpdatesThePackageWithoutChangingTheLauncher()
         {
             UseStdio();
@@ -472,15 +495,24 @@ namespace MCPForUnityTests.Editor.Windows
             if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
                 Assert.Ignore("Dropdown changes require a live Editor panel.");
             MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver());
-            var first = WithConfig(new FixtureJsonClient("First"), "{}");
+            EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, true);
+            var first = WithConfig(new FixtureJsonClient("First"), StdioJson("uvx"));
             var second = WithConfig(new FixtureJsonClient("Second"), "{}");
             var root = CreateRoot("ClientConfig", "McpClientConfigSection");
             var section = new McpClientConfigSection(root, new[] { first, second });
+            var transport = ConfiguredTransport.Unknown;
+            string mismatch = null;
+            section.OnClientTransportDetected += (_, value) => transport = value;
+            section.OnClientConfigMismatch += (_, value) => mismatch = value;
             var path = root.Q<TextField>("config-path");
             Button open = root.Q<Button>("open-file-button"), copy = root.Q<Button>("copy-path-button");
             yield return EditorAsyncRefreshTests.WaitFor(() => path.value == first.GetConfigPath());
             Assert.IsTrue(open.enabledSelf && copy.enabledSelf);
+            Assert.AreEqual(ConfiguredTransport.Stdio, transport);
+            Assert.IsNotEmpty(mismatch);
             root.Q<DropdownField>("client-dropdown").value = "Second";
+            Assert.AreEqual(ConfiguredTransport.Unknown, transport);
+            Assert.IsNull(mismatch);
             Assert.IsEmpty(path.value, "Open would have used the previous client's file.");
             Assert.IsFalse(open.enabledSelf || copy.enabledSelf);
             yield return EditorAsyncRefreshTests.WaitFor(() => path.value == second.GetConfigPath());

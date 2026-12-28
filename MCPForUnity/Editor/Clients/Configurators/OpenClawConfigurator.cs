@@ -80,7 +80,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     return client.status;
                 }
 
-                if (attemptAutoRewrite)
+                if (attemptAutoRewrite && (CurrentTransport != ConfiguredTransport.Stdio
+                    || CanRepairStdio(unityServer["command"]?.ToString())))
                 {
                     Configure();
                 }
