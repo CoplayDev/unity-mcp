@@ -118,6 +118,23 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
+        [TestCase("/mcp")]
+        [TestCase("file:///mcp")]
+        [TestCase("")]
+        public void ClaudeRegistration_RejectsInvalidHttpEndpointsBeforeCleanup(string url)
+        {
+            Assert.Throws<System.InvalidOperationException>(() =>
+                ClaudeCodeConfigurator.BuildHttpRegistrationArgs(url, null));
+        }
+
+        [TestCase("http://127.0.0.1:8080/mcp", null, "")]
+        [TestCase("https://example.org/mcp", "current", " --header \"X-API-Key: current\"")]
+        public void ClaudeRegistration_PreservesHttpCommandAndOptionalHeader(string url, string key, string header)
+        {
+            Assert.AreEqual($"mcp add --scope local --transport http UnityMCP {url}{header}",
+                ClaudeCodeConfigurator.BuildHttpRegistrationArgs(url, key));
+        }
+
         [TestCase(McpStatus.Configured, 0)]
         [TestCase(McpStatus.Error, 1)]
         [TestCase(McpStatus.IncorrectPath, 1)]

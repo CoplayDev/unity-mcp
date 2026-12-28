@@ -915,6 +915,20 @@ namespace MCPForUnity.Editor.Clients
             }
         }
 
+        internal static string BuildHttpRegistrationArgs(string httpUrl, string apiKey)
+        {
+            // An empty remote base URL produces "/mcp". Reject it before removing any registrations.
+            if (!Uri.TryCreate(httpUrl, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+                string.IsNullOrEmpty(uri.Host))
+                throw new InvalidOperationException("Set a valid HTTP or HTTPS server URL before configuring Claude Code.");
+
+            string args = $"mcp add --scope local --transport http UnityMCP {httpUrl}";
+            if (!string.IsNullOrEmpty(apiKey))
+                args += $" --header \"{AuthConstants.ApiKeyHeader}: {SanitizeShellHeaderValue(apiKey)}\"";
+            return args;
+        }
+
         /// <summary>
         /// Thread-safe registration using pre-captured values.
         /// </summary>
@@ -933,17 +947,8 @@ namespace MCPForUnity.Editor.Clients
             string args;
             if (useHttpTransport)
             {
-                // Only include API key header for remote-hosted mode
-                // Use --scope local to register in the project-local config, avoiding conflicts with user-level config (#664)
-                if (serverTransport == Models.ConfiguredTransport.HttpRemote && !string.IsNullOrEmpty(apiKey))
-                {
-                    string safeKey = SanitizeShellHeaderValue(apiKey);
-                    args = $"mcp add --scope local --transport http UnityMCP {httpUrl} --header \"{AuthConstants.ApiKeyHeader}: {safeKey}\"";
-                }
-                else
-                {
-                    args = $"mcp add --scope local --transport http UnityMCP {httpUrl}";
-                }
+                args = BuildHttpRegistrationArgs(httpUrl,
+                    serverTransport == Models.ConfiguredTransport.HttpRemote ? apiKey : null);
             }
             else
             {
@@ -999,26 +1004,8 @@ namespace MCPForUnity.Editor.Clients
             string args;
             if (useHttpTransport)
             {
-                string httpUrl = HttpEndpointUtility.GetMcpRpcUrl();
-                // Only include API key header for remote-hosted mode
-                // Use --scope local to register in the project-local config, avoiding conflicts with user-level config (#664)
-                if (HttpEndpointUtility.IsRemoteScope())
-                {
-                    string apiKey = EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty);
-                    if (!string.IsNullOrEmpty(apiKey))
-                    {
-                        string safeKey = SanitizeShellHeaderValue(apiKey);
-                        args = $"mcp add --scope local --transport http UnityMCP {httpUrl} --header \"{AuthConstants.ApiKeyHeader}: {safeKey}\"";
-                    }
-                    else
-                    {
-                        args = $"mcp add --scope local --transport http UnityMCP {httpUrl}";
-                    }
-                }
-                else
-                {
-                    args = $"mcp add --scope local --transport http UnityMCP {httpUrl}";
-                }
+                args = BuildHttpRegistrationArgs(HttpEndpointUtility.GetMcpRpcUrl(),
+                    HttpEndpointUtility.IsRemoteScope() ? EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty) : null);
             }
             else
             {
