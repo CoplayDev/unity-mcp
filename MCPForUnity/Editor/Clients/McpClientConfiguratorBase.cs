@@ -647,6 +647,8 @@ namespace MCPForUnity.Editor.Clients
         public override bool SupportsAutoConfigure => true;
         public override string GetConfigureActionLabel() => client.status == McpStatus.Configured ? "Unregister" : "Configure";
 
+        internal bool HasHttpRegistration => ConfiguredTransport is Models.ConfiguredTransport.Http or Models.ConfiguredTransport.HttpRemote;
+
         public override string GetConfigPath() => "Managed via Claude CLI";
 
         public override bool IsInstalled => MCPServiceLocator.Paths.IsClaudeCliDetected();
@@ -683,7 +685,7 @@ namespace MCPForUnity.Editor.Clients
         /// </summary>
         public override McpStatus CheckStatus(bool attemptAutoRewrite = true)
         {
-            // Capture main-thread-only values before delegating to thread-safe method
+            // Capture main-thread-only values before delegating to worker-safe method
             string projectDir = GetClientProjectDir();
             bool useHttpTransport = EditorConfigurationCache.Instance.UseHttpTransport;
             // Resolve claudePath on the main thread (EditorPrefs access)
@@ -692,7 +694,10 @@ namespace MCPForUnity.Editor.Clients
             bool isRemoteScope = HttpEndpointUtility.IsRemoteScope();
             // Get expected package source for the installed package version (matches what Register() would use)
             string expectedPackageSource = GetExpectedPackageSourceForValidation();
-            return CheckStatusWithProjectDir(projectDir, useHttpTransport, claudePath, platform, isRemoteScope, expectedPackageSource, attemptAutoRewrite, HasClientProjectDirOverride);
+            return CheckStatusWithProjectDir(projectDir, useHttpTransport, claudePath, platform, isRemoteScope,
+                expectedPackageSource, HttpEndpointUtility.GetMcpRpcUrl(),
+                isRemoteScope ? EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty) : null,
+                HttpEndpointUtility.AllowInsecureRemoteHttp(), attemptAutoRewrite, HasClientProjectDirOverride);
         }
 
         /// <summary>
@@ -700,22 +705,28 @@ namespace MCPForUnity.Editor.Clients
         /// Can be called from background threads because all main-thread-only values are passed as parameters.
         /// projectDir, useHttpTransport, claudePath, platform, isRemoteScope, and expectedPackageSource are REQUIRED
         /// (non-nullable where applicable) to enforce thread safety at compile time.
-        /// NOTE: attemptAutoRewrite is NOT fully thread-safe because Configure() requires the main thread.
+        /// NOTE: attemptAutoRewrite is NOT fully thread-safe because Register() requires the main thread.
         /// When called from a background thread, pass attemptAutoRewrite=false and handle re-registration
         /// on the main thread based on the returned status.
         /// </summary>
         internal McpStatus CheckStatusWithProjectDir(
             string projectDir, bool useHttpTransport, string claudePath, RuntimePlatform platform,
-            bool isRemoteScope, string expectedPackageSource,
-            bool attemptAutoRewrite = false, bool hasProjectDirOverride = false)
+            bool isRemoteScope, string expectedPackageSource, string expectedUrl, string expectedApiKey,
+            bool allowInsecureRemoteHttp, bool attemptAutoRewrite = false, bool hasProjectDirOverride = false)
         {
+            // The UI can refresh the shared client concurrently. Return this check's own decision.
+            McpStatus Report(McpStatus status, string message = null)
+            {
+                client.SetStatus(status, message);
+                return status;
+            }
+
             try
             {
                 if (string.IsNullOrEmpty(claudePath))
                 {
-                    client.SetStatus(McpStatus.NotConfigured, "Claude CLI not found");
                     client.configuredTransport = Models.ConfiguredTransport.Unknown;
-                    return client.status;
+                    return Report(McpStatus.NotConfigured, "Claude CLI not found");
                 }
 
                 // projectDir is required - no fallback to Application.dataPath
@@ -729,17 +740,15 @@ namespace MCPForUnity.Editor.Clients
                 var configResult = ReadClaudeCodeConfig(projectDir);
                 if (configResult.error != null)
                 {
-                    client.SetStatus(McpStatus.NotConfigured, configResult.error);
                     client.configuredTransport = Models.ConfiguredTransport.Unknown;
-                    return client.status;
+                    return Report(McpStatus.NotConfigured, configResult.error);
                 }
 
                 if (configResult.serverConfig == null)
                 {
                     // UnityMCP not found in config
-                    client.SetStatus(McpStatus.NotConfigured);
                     client.configuredTransport = Models.ConfiguredTransport.Unknown;
-                    return client.status;
+                    return Report(McpStatus.NotConfigured);
                 }
 
                 // UnityMCP is registered - check transport and version
@@ -773,6 +782,26 @@ namespace MCPForUnity.Editor.Clients
                 // in the overridden project, so skip this check.
                 bool hasTransportMismatch = !hasProjectDirOverride
                     && ((currentUseHttp && registeredWithStdio) || (!currentUseHttp && registeredWithHttp));
+
+                // A different workspace can intentionally use a different endpoint.
+                // Report stale HTTP details without running the CLI from a status check.
+                if (currentUseHttp && registeredWithHttp && !hasProjectDirOverride)
+                {
+                    if (!Uri.TryCreate(expectedUrl, UriKind.Absolute, out var expected))
+                        return Report(McpStatus.IncorrectPath);
+                    if (isRemoteScope && !HttpEndpointUtility.IsRemoteUrlAllowed(expected, allowInsecureRemoteHttp, out var error))
+                        return Report(McpStatus.Error, error);
+
+                    var headers = serverConfig["headers"] as JObject;
+                    string key = headers?.GetValue(AuthConstants.ApiKeyHeader, StringComparison.OrdinalIgnoreCase)?.ToString();
+                    // Uri normalizes the host and scheme but preserves case-sensitive paths and queries.
+                    if (!Uri.TryCreate(serverConfig["url"]?.ToString(), UriKind.Absolute, out var registered) ||
+                        !registered.Equals(expected) ||
+                        (isRemoteScope && (key ?? string.Empty) != (expectedApiKey ?? string.Empty)))
+                    {
+                        return Report(McpStatus.IncorrectPath);
+                    }
+                }
 
                 // For stdio transport, also check package version
                 bool hasVersionMismatch = false;
@@ -811,7 +840,7 @@ namespace MCPForUnity.Editor.Clients
                 // If there's any mismatch and auto-rewrite is enabled, re-register
                 if (hasTransportMismatch || hasVersionMismatch)
                 {
-                    // Configure() requires main thread (accesses EditorPrefs, Application.dataPath)
+                    // Register() requires main thread (accesses EditorPrefs, Application.dataPath)
                     // Only attempt auto-rewrite if we're on the main thread
                     bool isMainThread = System.Threading.Thread.CurrentThread.ManagedThreadId == 1;
                     if (attemptAutoRewrite && isMainThread)
@@ -822,16 +851,13 @@ namespace MCPForUnity.Editor.Clients
                         McpLog.Info($"{reason}. Re-registering...");
                         try
                         {
-                            // Force re-register by ensuring status is not Configured (which would toggle to Unregister)
-                            client.SetStatus(McpStatus.IncorrectPath);
-                            Configure();
-                            return client.status;
+                            Register();
+                            return McpStatus.Configured;
                         }
                         catch (Exception ex)
                         {
                             McpLog.Warn($"Auto-reregister failed: {ex.Message}");
-                            client.SetStatus(McpStatus.IncorrectPath, $"Configuration mismatch. Click Configure to re-register.");
-                            return client.status;
+                            return Report(McpStatus.IncorrectPath, "Configuration mismatch. Click Configure to re-register.");
                         }
                     }
                     else
@@ -839,28 +865,21 @@ namespace MCPForUnity.Editor.Clients
                         if (hasTransportMismatch)
                         {
                             string errorMsg = $"Transport mismatch: Claude Code is registered with {(registeredWithHttp ? "HTTP" : "stdio")} but current setting is {(currentUseHttp ? "HTTP" : "stdio")}. Click Configure to re-register.";
-                            client.SetStatus(McpStatus.Error, errorMsg);
                             McpLog.Warn(errorMsg);
+                            return Report(McpStatus.Error, errorMsg);
                         }
-                        else
-                        {
-                            client.SetStatus(McpStatus.VersionMismatch, mismatchReason);
-                        }
-                        return client.status;
+                        return Report(McpStatus.VersionMismatch, mismatchReason);
                     }
                 }
 
-                client.SetStatus(McpStatus.Configured);
-                return client.status;
+                return Report(McpStatus.Configured);
             }
             catch (Exception ex)
             {
                 McpLog.Warn($"[Claude Code] CheckStatus exception: {ex.GetType().Name}: {ex.Message}");
-                client.SetStatus(McpStatus.Error, ex.Message);
                 client.configuredTransport = Models.ConfiguredTransport.Unknown;
+                return Report(McpStatus.Error, ex.Message);
             }
-
-            return client.status;
         }
 
         public override void Configure()
@@ -885,8 +904,16 @@ namespace MCPForUnity.Editor.Clients
             string uvxPath, string fromArgs, string packageName, string uvxDevFlags,
             string apiKey,
             Models.ConfiguredTransport serverTransport)
+            => ConfigureWithCapturedValues(projectDir, claudePath, pathPrepend, useHttpTransport, httpUrl,
+                uvxPath, fromArgs, packageName, uvxDevFlags, apiKey, serverTransport, allowInsecureRemoteHttp: false,
+                unregister: client.status == McpStatus.Configured);
+
+        internal void ConfigureWithCapturedValues(
+            string projectDir, string claudePath, string pathPrepend, bool useHttpTransport, string httpUrl,
+            string uvxPath, string fromArgs, string packageName, string uvxDevFlags,
+            string apiKey, Models.ConfiguredTransport serverTransport, bool allowInsecureRemoteHttp, bool unregister)
         {
-            if (client.status == McpStatus.Configured)
+            if (unregister)
             {
                 UnregisterWithCapturedValues(projectDir, claudePath, pathPrepend);
             }
@@ -894,8 +921,39 @@ namespace MCPForUnity.Editor.Clients
             {
                 RegisterWithCapturedValues(projectDir, claudePath, pathPrepend,
                     useHttpTransport, httpUrl, uvxPath, fromArgs, packageName, uvxDevFlags,
-                    apiKey, serverTransport);
+                    apiKey, serverTransport, allowInsecureRemoteHttp);
             }
+        }
+
+        internal static string BuildHttpRegistrationArgs(string httpUrl, string apiKey,
+            bool remote, bool allowInsecureRemoteHttp, string claudePath)
+        {
+            // An empty remote base URL produces "/mcp". Reject it before removing any registrations.
+            if (!Uri.TryCreate(httpUrl, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+                string.IsNullOrEmpty(uri.Host))
+                throw new InvalidOperationException("Set a valid HTTP or HTTPS server URL before configuring Claude Code.");
+
+            if (remote && !HttpEndpointUtility.IsRemoteUrlAllowed(uri, allowInsecureRemoteHttp, out string error))
+                throw new InvalidOperationException(error);
+
+            string args = $"mcp add --scope local --transport http UnityMCP \"{uri.AbsoluteUri}\"";
+            if (!remote || string.IsNullOrEmpty(apiKey)) return args;
+
+            bool windows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
+            // cmd.exe can expand variables or end the quoted argument inside a batch shim.
+            if (apiKey.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0 ||
+                (windows && Path.GetExtension(claudePath)?.ToLowerInvariant() is ".cmd" or ".bat" &&
+                 apiKey.IndexOfAny(new[] { '"', '%', '!' }) >= 0))
+                throw new InvalidOperationException("Cannot pass this API key safely. Check the key or use the native Claude executable.");
+
+            // ProcessStartInfo.Arguments: Mono on Unix consumes doubled backslashes.
+            // Windows only requires doubling before an embedded quote or the closing quote.
+            string value = windows
+                ? System.Text.RegularExpressions.Regex.Replace(apiKey, @"\\+(?=""|$)", "$&$&")
+                : apiKey.Replace("\\", "\\\\");
+            value = value.Replace("\"", "\\\"");
+            return $"{args} --header \"{AuthConstants.ApiKeyHeader}: {value}\"";
         }
 
         /// <summary>
@@ -906,7 +964,7 @@ namespace MCPForUnity.Editor.Clients
             bool useHttpTransport, string httpUrl,
             string uvxPath, string fromArgs, string packageName, string uvxDevFlags,
             string apiKey,
-            Models.ConfiguredTransport serverTransport)
+            Models.ConfiguredTransport serverTransport, bool allowInsecureRemoteHttp)
         {
             if (string.IsNullOrEmpty(claudePath))
             {
@@ -916,17 +974,8 @@ namespace MCPForUnity.Editor.Clients
             string args;
             if (useHttpTransport)
             {
-                // Only include API key header for remote-hosted mode
-                // Use --scope local to register in the project-local config, avoiding conflicts with user-level config (#664)
-                if (serverTransport == Models.ConfiguredTransport.HttpRemote && !string.IsNullOrEmpty(apiKey))
-                {
-                    string safeKey = SanitizeShellHeaderValue(apiKey);
-                    args = $"mcp add --scope local --transport http UnityMCP {httpUrl} --header \"{AuthConstants.ApiKeyHeader}: {safeKey}\"";
-                }
-                else
-                {
-                    args = $"mcp add --scope local --transport http UnityMCP {httpUrl}";
-                }
+                args = BuildHttpRegistrationArgs(httpUrl, apiKey,
+                    serverTransport == Models.ConfiguredTransport.HttpRemote, allowInsecureRemoteHttp, claudePath);
             }
             else
             {
@@ -941,6 +990,8 @@ namespace MCPForUnity.Editor.Clients
             // Now add the registration
             if (!ExecPath.TryRun(claudePath, args, projectDir, out var stdout, out var stderr, 15000, pathPrepend))
             {
+                if (useHttpTransport && args.Contains(" --header "))
+                    throw new InvalidOperationException("Claude Code registration failed. CLI output omitted to protect the API key.");
                 throw new InvalidOperationException($"Failed to register with Claude Code:\n{stderr}\n{stdout}");
             }
 
@@ -968,7 +1019,27 @@ namespace MCPForUnity.Editor.Clients
             client.configuredTransport = Models.ConfiguredTransport.Unknown;
         }
 
-        private void Register()
+        internal bool RegisterIfNeeded(bool legacyMigration = false)
+        {
+            var status = CheckStatus(attemptAutoRewrite: false);
+            // Migration may update a known outdated package, never switch transports or replace unreadable entries.
+            if (status == McpStatus.Configured || (legacyMigration && status != McpStatus.VersionMismatch))
+                return false;
+
+            // Setup must never toggle registration based on a later window status update.
+            RegisterForSetup();
+            return true;
+        }
+
+        internal void RegisterForSetup()
+        {
+            // These actions bypass ConfigureClient's local build cleanup.
+            if (!EditorConfigurationCache.Instance.UseHttpTransport)
+                AssetPathUtility.CleanLocalServerBuildArtifacts();
+            Register();
+        }
+
+        internal virtual void Register()
         {
             var pathService = MCPServiceLocator.Paths;
             string claudePath = pathService.GetClaudeCliPath();
@@ -982,26 +1053,10 @@ namespace MCPForUnity.Editor.Clients
             string args;
             if (useHttpTransport)
             {
-                string httpUrl = HttpEndpointUtility.GetMcpRpcUrl();
-                // Only include API key header for remote-hosted mode
-                // Use --scope local to register in the project-local config, avoiding conflicts with user-level config (#664)
-                if (HttpEndpointUtility.IsRemoteScope())
-                {
-                    string apiKey = EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty);
-                    if (!string.IsNullOrEmpty(apiKey))
-                    {
-                        string safeKey = SanitizeShellHeaderValue(apiKey);
-                        args = $"mcp add --scope local --transport http UnityMCP {httpUrl} --header \"{AuthConstants.ApiKeyHeader}: {safeKey}\"";
-                    }
-                    else
-                    {
-                        args = $"mcp add --scope local --transport http UnityMCP {httpUrl}";
-                    }
-                }
-                else
-                {
-                    args = $"mcp add --scope local --transport http UnityMCP {httpUrl}";
-                }
+                bool remote = HttpEndpointUtility.IsRemoteScope();
+                args = BuildHttpRegistrationArgs(HttpEndpointUtility.GetMcpRpcUrl(),
+                    remote ? EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty) : null,
+                    remote, HttpEndpointUtility.AllowInsecureRemoteHttp(), claudePath);
             }
             else
             {
@@ -1043,6 +1098,8 @@ namespace MCPForUnity.Editor.Clients
             // Now add the registration with the current transport mode
             if (!ExecPath.TryRun(claudePath, args, projectDir, out var stdout, out var stderr, 15000, pathPrepend))
             {
+                if (useHttpTransport && args.Contains(" --header "))
+                    throw new InvalidOperationException("Claude Code registration failed. CLI output omitted to protect the API key.");
                 throw new InvalidOperationException($"Failed to register with Claude Code:\n{stderr}\n{stdout}");
             }
 

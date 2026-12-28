@@ -281,14 +281,19 @@ namespace MCPForUnity.Editor.Helpers
                 return false;
             }
 
-            if (uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
+            return IsRemoteUrlAllowed(uri, uri.Scheme == Uri.UriSchemeHttp && AllowInsecureRemoteHttp(), out error);
+        }
 
-            if (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase))
+        // Worker-safe when the caller captures the opt-in on the Editor thread.
+        internal static bool IsRemoteUrlAllowed(Uri uri, bool allowInsecureRemoteHttp, out string error)
+        {
+            error = null;
+            if (uri.Scheme == Uri.UriSchemeHttps)
+                return true;
+
+            if (uri.Scheme == Uri.UriSchemeHttp)
             {
-                if (AllowInsecureRemoteHttp())
+                if (allowInsecureRemoteHttp)
                 {
                     return true;
                 }
