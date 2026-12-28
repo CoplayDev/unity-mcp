@@ -45,7 +45,7 @@ namespace MCPForUnity.Editor.Helpers
         internal bool Covers(string key) =>
             HasResult(key) || IsRunning(key) || (pendingWork != null && requestedKey == key);
 
-        private bool HasResult(string key) =>
+        internal bool HasResult(string key) =>
             cachedKey == key && EditorApplication.timeSinceStartup - completedAt < ttlSeconds;
 
         private bool IsRunning(string key) => task != null && runningKey == key && runningGeneration == generation;

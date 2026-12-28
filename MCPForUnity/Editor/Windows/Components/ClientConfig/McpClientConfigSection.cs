@@ -581,6 +581,9 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             var work = baseClient.CaptureRefresh(context);
             string key = context.Key + "\n" + client.Id;
             clientRefresh ??= new EditorAsyncRefresh<McpClientConfiguratorBase.ClientRefreshResult>(Root, 45);
+            // A file can change outside Unity. Recheck it on focus, but join a check already in flight.
+            if (client is not ClaudeCliMcpConfigurator && clientRefresh.HasResult(key))
+                clientRefresh.Invalidate();
             // The path and text on screen may belong to another client or to earlier settings.
             if (!ReferenceEquals(displayedClient, client) || displayedContext?.Key != context.Key)
                 ClearClientDetails(string.Empty);

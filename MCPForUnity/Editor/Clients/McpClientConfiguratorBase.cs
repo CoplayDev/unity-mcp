@@ -67,6 +67,8 @@ namespace MCPForUnity.Editor.Clients
             client.status = result.Status;
             client.configStatus = result.Message;
             client.configuredTransport = result.Transport;
+            if (this is CodexMcpConfigurator codex && result.ConfigPath != null)
+                codex.ApplyWindowPath(result.ConfigPath);
             if (!fresh) return;
 
             RefreshContext = result.Context;
@@ -76,11 +78,6 @@ namespace MCPForUnity.Editor.Clients
                 // Claude Code is re-registered through its CLI, which only an explicit action may start.
                 if (this is ClaudeCliMcpConfigurator
                     || result.Status is not (McpStatus.VersionMismatch or McpStatus.IncorrectPath))
-                    return;
-                // The executable may disappear after the worker validated it.
-                var paths = RefreshContext.Paths;
-                if (result.Transport == ConfiguredTransport.Stdio &&
-                    (!paths.UvxValid || paths.HasFallback || (Path.IsPathRooted(paths.UvxPath) && !File.Exists(paths.UvxPath))))
                     return;
                 CheckStatus(attemptAutoRewrite: true);
                 result.ConfigPath = GetConfigPath();
@@ -149,6 +146,17 @@ namespace MCPForUnity.Editor.Clients
 
         public abstract string GetManualSnippet();
         public abstract IList<string> GetInstallationSteps();
+
+        // Check the entry being written: it may have changed transport since the worker read it.
+        internal bool CanRepairStdio(string command)
+        {
+            var paths = RefreshContext?.Paths;
+            if (paths == null) return true;
+            if (paths.HasFallback) return false;
+            // A client can resolve its existing bare command even when Unity cannot.
+            if (!paths.HasOverride && command == "uvx" && paths.UvxPath == command) return true;
+            return paths.UvxValid && (!Path.IsPathRooted(paths.UvxPath) || File.Exists(paths.UvxPath));
+        }
 
         protected string GetUvxPathOrError()
         {
@@ -441,7 +449,8 @@ namespace MCPForUnity.Editor.Clients
             string current = McpConfigurationHelper.ExtractUvxUrl(args);
             string expected = ExpectedPackageSource;
             bool matches = McpConfigurationHelper.PathsEqual(current, expected);
-            if (attemptAutoRewrite && (forceRefresh || !matches) && CanRefresh(original))
+            if (attemptAutoRewrite && (forceRefresh || !matches) && CanRefresh(original)
+                && CanRepairStdio((string)entry["command"]))
             {
                 string uvx = RefreshContext == null ? MCPServiceLocator.Paths.GetUvxPath() : RefreshContext.Paths.UvxPath;
                 if (string.IsNullOrEmpty(uvx) || (RefreshContext?.Paths.HasFallback ?? MCPServiceLocator.Paths.HasUvxPathFallback))
@@ -615,6 +624,7 @@ namespace MCPForUnity.Editor.Clients
             Path.Combine(RefreshContext?.UnityProjectDir ?? Path.GetDirectoryName(Application.dataPath), ".codex", "config.toml");
 
         private string _projectRegistrationPath;
+        internal void ApplyWindowPath(string path) => _projectRegistrationPath = path == CurrentOsPath() ? null : path;
         public override string GetConfigPath() => _projectRegistrationPath ?? CurrentOsPath();
 
         public override bool IsInstalled => ParentDirectoryExists(CurrentOsPath()) || File.Exists(ProjectPath);
@@ -675,7 +685,7 @@ namespace MCPForUnity.Editor.Clients
                 // Only refresh a generated, user-scoped stdio launch. Project files
                 // may be checked into version control and belong to the project.
                 if (attemptAutoRewrite && user != null && _projectRegistrationPath == null &&
-                    CurrentTransport == ConfiguredTransport.Stdio &&
+                    CurrentTransport == ConfiguredTransport.Stdio && CanRepairStdio(command) &&
                     CodexConfigHelper.IsGeneratedStdio(user, args, configured, RefreshContext) &&
                     McpConfigurationHelper.ConfigureCodexClient(userPath, client, RefreshContext) == "Configured successfully")
                 {

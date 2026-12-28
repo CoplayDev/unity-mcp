@@ -194,11 +194,31 @@ namespace MCPForUnityTests.Editor.Windows
             string updated = File.ReadAllText(client.GetConfigPath());
             StringAssert.DoesNotContain(removed, updated);
             StringAssert.Contains(added, updated);
-            // Another focus reuses the cached result, which has to describe the updated file.
+            // Files can be changed by the client between consecutive focus events.
+            File.Delete(client.GetConfigPath());
             section.RefreshSelectedClient();
-            Assert.AreEqual(McpStatus.Configured, client.Status);
-            Assert.AreEqual(updated, File.ReadAllText(client.GetConfigPath()));
+            Assert.IsFalse(root.Q<Button>("configure-button").enabledSelf);
+            yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<Button>("configure-button").enabledSelf);
+            Assert.AreEqual(McpStatus.NotConfigured, client.Status);
+            Assert.IsFalse(File.Exists(client.GetConfigPath()));
             Assert.AreEqual(0, paths.synchronousPathCalls, "The update resolved executables on the UI thread.");
+        }
+
+        [UnityTest]
+        public IEnumerator CodexRefresh_UpdatesTheLiveProjectPath()
+        {
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0));
+            string project = Path.Combine(fixtureDir, ".codex", "config.toml");
+            Directory.CreateDirectory(Path.GetDirectoryName(project));
+            File.WriteAllText(project, "[mcp_servers.unityMCP]\nurl = \"http://127.0.0.1:8080/mcp\"\n");
+            var client = WithConfig(new CodexConfigurator(), "");
+            var context = WindowRefreshContext.Capture();
+            context.UnityProjectDir = fixtureDir;
+            var work = Task.Run(client.CaptureRefresh(context));
+            yield return EditorAsyncRefreshTests.WaitFor(() => work.IsCompleted);
+            Assert.AreEqual(McpStatus.Configured, work.Result.Status);
+            client.ApplyRefresh(work.Result, fresh: true);
+            Assert.AreEqual(project, client.GetConfigPath());
         }
 
         [UnityTest]
@@ -263,16 +283,35 @@ namespace MCPForUnityTests.Editor.Windows
         {
             UseStdio();
             string uvx = Path.Combine(fixtureDir, "uvx");
-            File.WriteAllText(uvx, string.Empty);
             MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0) { Uvx = uvx, HasOverride = false });
             string stale = StdioJson("uvx");
-            var client = WithConfig(new FixtureJsonClient(), stale);
+            const string http = "{\"mcpServers\":{\"unityMCP\":{\"url\":\"http://127.0.0.1:1/mcp\"}}}";
+            foreach (string original in new[] { stale, http })
+            {
+                File.WriteAllText(uvx, string.Empty);
+                var client = WithConfig(new FixtureJsonClient(), original);
+                var work = Task.Run(client.CaptureRefresh(WindowRefreshContext.Capture()));
+                yield return EditorAsyncRefreshTests.WaitFor(() => work.IsCompleted);
+                File.Delete(uvx);
+                File.WriteAllText(client.GetConfigPath(), stale);
+                client.ApplyRefresh(work.Result, fresh: true);
+                Assert.AreEqual(stale, File.ReadAllText(client.GetConfigPath()), original);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator BareUvx_UpdatesThePackageWithoutChangingTheLauncher()
+        {
+            UseStdio();
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0) { Uvx = "uvx", HasOverride = false, Valid = false });
+            var client = WithConfig(new FixtureJsonClient(), StdioJson("uvx"));
             var work = Task.Run(client.CaptureRefresh(WindowRefreshContext.Capture()));
             yield return EditorAsyncRefreshTests.WaitFor(() => work.IsCompleted);
-            Assert.AreEqual(McpStatus.VersionMismatch, work.Result.Status);
-            File.Delete(uvx);
             client.ApplyRefresh(work.Result, fresh: true);
-            Assert.AreEqual(stale, File.ReadAllText(client.GetConfigPath()));
+            Assert.AreEqual(McpStatus.Configured, client.Status);
+            var entry = JObject.Parse(File.ReadAllText(client.GetConfigPath()))["mcpServers"]["unityMCP"];
+            Assert.AreEqual("uvx", (string)entry["command"]);
+            StringAssert.DoesNotContain("==0.0.1", entry["args"].ToString());
         }
 
         [UnityTest]
@@ -357,14 +396,17 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual("package-uvx", task.Result.Paths.UvxPath);
         }
 
-        [Test]
-        public void FailedUvxOverride_DoesNotStartTheFallbackForACacheCheck()
+        [TestCase("local", true)]
+        [TestCase("remote", false)]
+        public void RemoteHttpOrFailedOverride_DoesNotStartTheLocalPackage(string scope, bool fallback)
         {
             if (Application.platform == RuntimePlatform.WindowsEditor) Assert.Ignore("Unix fixture; Windows uses the same condition.");
             EditorPrefs.DeleteKey(EditorPrefKeys.GitUrlOverride);
+            EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, scope);
+            EditorConfigurationCache.Instance.Refresh();
             string marker = Path.Combine(fixtureDir, "started");
             string script = WriteScript("uvx-fallback", $"touch \"{marker}\"\n");
-            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0) { Uvx = script, Fallback = true });
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0) { Uvx = script, Fallback = fallback });
             var context = WindowRefreshContext.Capture().Resolve();
             Assert.IsEmpty(context.DevFlags);
             Assert.IsFalse(File.Exists(marker), "The cache check started an executable the user did not select.");
@@ -1007,7 +1049,7 @@ namespace MCPForUnityTests.Editor.Windows
             private readonly int delay;
             public SlowPathResolver(int delay = 500) { this.delay = delay; }
             internal string Uvx = "fixture-uvx";
-            internal bool HasOverride = true;
+            internal bool HasOverride = true, Valid = true;
             internal bool Fallback;
             internal Exception Failure;
             internal volatile bool validationCompleted;
@@ -1018,7 +1060,7 @@ namespace MCPForUnityTests.Editor.Windows
                 Thread.Sleep(delay);
                 validationCompleted = true;
                 if (Failure != null) throw Failure;
-                return new WindowPathResolution { HasOverride = HasOverride, HasFallback = Fallback, UvxPath = Uvx, UvxValid = true };
+                return new WindowPathResolution { HasOverride = HasOverride, HasFallback = Fallback, UvxPath = Uvx, UvxValid = Valid };
             };
         }
 
