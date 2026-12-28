@@ -505,7 +505,7 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
 
             // Register validates the new command before replacing the existing entry.
             if (client is ClaudeCliMcpConfigurator claude)
-                claude.Register();
+                claude.RegisterForSetup();
             else
                 MCPServiceLocator.Client.ConfigureClient(client);
             return true;

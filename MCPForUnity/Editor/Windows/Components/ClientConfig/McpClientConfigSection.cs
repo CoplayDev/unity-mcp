@@ -658,6 +658,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 bool isRemoteScope = HttpEndpointUtility.IsRemoteScope();
                 string httpUrl = HttpEndpointUtility.GetMcpRpcUrl();
                 string apiKey = isRemoteScope ? EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty) : null;
+                bool allowInsecureRemoteHttp = HttpEndpointUtility.AllowInsecureRemoteHttp();
                 // Get expected package source based on installed package version and overrides.
                 string expectedPackageSource = GetExpectedPackageSourceForCurrentPackage();
                 bool hasProjectDirOverride = ClaudeCliMcpConfigurator.HasClientProjectDirOverride;
@@ -670,7 +671,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                     {
                         // Use thread-safe version with captured main-thread values
                         claudeConfigurator.CheckStatusWithProjectDir(projectDir, useHttpTransport, claudePath, platform,
-                            isRemoteScope, expectedPackageSource, httpUrl, apiKey,
+                            isRemoteScope, expectedPackageSource, httpUrl, apiKey, allowInsecureRemoteHttp,
                             attemptAutoRewrite: false, hasProjectDirOverride: hasProjectDirOverride);
                     }
                 }).ContinueWith(t =>

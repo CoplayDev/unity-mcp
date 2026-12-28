@@ -73,6 +73,8 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(0, summary.FailureCount);
         }
 
+        [TestCase(true, McpStatus.Error, 0)]
+        [TestCase(false, McpStatus.Error, 1)]
         [TestCase(true, McpStatus.NotConfigured, 0)]
         [TestCase(false, McpStatus.NotConfigured, 1)]
         [TestCase(true, McpStatus.IncorrectPath, 0)]
@@ -93,10 +95,11 @@ namespace MCPForUnityTests.Editor.Services
         [TestCase(8081, false, "", false, McpStatus.IncorrectPath)]
         [TestCase(8081, false, "", true, McpStatus.Configured)]
         [TestCase(8080, true, "current", false, McpStatus.Configured)]
+        [TestCase(8080, true, "current", false, McpStatus.Error, "mcp", false)]
         [TestCase(8080, true, "previous", false, McpStatus.IncorrectPath)]
         [TestCase(8080, true, "current", false, McpStatus.IncorrectPath, "MCP")]
         public void ClaudeHttpStatus_ChecksOnlyTheCurrentWorkspaceAndScope(
-            int port, bool remote, string header, bool projectOverride, McpStatus expected, string path = "mcp")
+            int port, bool remote, string header, bool projectOverride, McpStatus expected, string path = "mcp", bool allowHttp = true)
         {
             string project = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
             try
@@ -109,7 +112,7 @@ namespace MCPForUnityTests.Editor.Services
                 var claude = new ClaudeCodeConfigurator();
                 var status = claude.CheckStatusWithProjectDir(project, true, "fixture-claude",
                     UnityEngine.Application.platform, remote, "mcpforunityserver",
-                    "http://127.0.0.1:8080/mcp", "current", false, projectOverride);
+                    "http://127.0.0.1:8080/mcp", "current", allowHttp, false, projectOverride);
                 Assert.AreEqual(expected, status);
             }
             finally
@@ -189,6 +192,29 @@ namespace MCPForUnityTests.Editor.Services
             Assert.IsTrue(McpToolsSection.TryReconfigureClient(claude));
             Assert.IsFalse(claude.Unregistered);
             Assert.AreEqual(1, claude.RegisterCalls);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void LocalStdioSetup_CleansStaleBuildBeforeRegistering(bool wizard)
+        {
+            string root = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+            var stale = Directory.CreateDirectory(Path.Combine(root, "build")).FullName;
+            try
+            {
+                EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, root);
+                EditorConfigurationCache.Instance.SetUseHttpTransport(false);
+                var claude = new TestClaude { ReportedStatus = wizard ? McpStatus.NotConfigured : McpStatus.Configured };
+                if (wizard) MCPSetupWindow.ConfigureSelectedClient(claude);
+                else McpToolsSection.TryReconfigureClient(claude);
+                Assert.IsFalse(Directory.Exists(stale));
+                Assert.AreEqual(1, claude.RegisterCalls);
+            }
+            finally
+            {
+                EditorPrefs.DeleteKey(EditorPrefKeys.GitUrlOverride);
+                Directory.Delete(root, true);
+            }
         }
 
         [Test]
