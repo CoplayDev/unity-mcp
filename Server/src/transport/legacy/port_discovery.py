@@ -224,11 +224,12 @@ class PortDiscovery:
             return "Unknown"
 
     @staticmethod
-    def discover_all_unity_instances(connected_ports: Collection[int] = ()) -> list[UnityInstanceInfo]:
+    def discover_all_unity_instances(connected_ports: Collection[int] = (), *, probe: bool = True) -> list[UnityInstanceInfo]:
         """
         Discover all running Unity Editor instances by scanning status files.
 
         Args:
+            probe: Set False to resolve port ownership from status files only.
             connected_ports: Ports this process already has a live connection to.
                 They count as responding and are not probed, because the bridge
                 closes its current client when a new connection arrives.
@@ -276,7 +277,7 @@ class PortDiscovery:
 
                 # Verify port is actually responding
                 is_alive = isinstance(port, int) and (
-                    port in connected_ports
+                    not probe or port in connected_ports
                     or PortDiscovery._try_probe_unity_mcp(port))
 
                 if not is_alive:

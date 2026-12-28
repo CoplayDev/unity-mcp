@@ -148,3 +148,21 @@ def test_is_connected_does_not_race_with_connect(bridge):
     finally:
         connection.sock = original
     assert seen and all(seen), "connect() could start while the socket was being checked"
+
+
+def test_retry_never_follows_a_port_to_another_project(bridge, tmp_path, monkeypatch):
+    conn = UnityConnectionPool().get_connection()
+    bridge.finish_command.set()
+    receive = conn.receive_full_response
+
+    def lose_reply(sock):
+        receive(sock)
+        # The first create ran. Another editor now owns the same port.
+        (tmp_path / "unity-mcp-status-abc123.json").rename(tmp_path / "unity-mcp-status-def456.json")
+        monkeypatch.setattr(conn, "receive_full_response", receive)
+        raise ConnectionResetError("lost reply")
+
+    monkeypatch.setattr(conn, "receive_full_response", lose_reply)
+    with pytest.raises(ConnectionError):
+        conn.send_command("manage_gameobject", {"action": "create"}, max_attempts=1)
+    assert bridge.commands == ["manage_gameobject"]

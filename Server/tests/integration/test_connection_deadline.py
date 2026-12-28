@@ -116,7 +116,8 @@ def test_connection_failure_refreshes_cached_port_before_backoff(monkeypatch) ->
     instance_id = "Repro@deadbeef"
     discovered_port = 6400
 
-    def discover_instances(connected_ports: set[int]) -> list[UnityInstanceInfo]:
+    def discover_instances(*, probe: bool) -> list[UnityInstanceInfo]:
+        assert not probe
         return [
             UnityInstanceInfo(
                 id=instance_id,

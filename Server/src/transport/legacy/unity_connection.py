@@ -59,6 +59,8 @@ class UnityConnection:
             if self.sock:
                 return True
             try:
+                if self.instance_id:
+                    self.port = stdio_port_registry.get_port(self.instance_id)
                 # Bounded connect to avoid indefinite blocking
                 if connect_timeout is None:
                     connect_timeout = float(
@@ -455,40 +457,11 @@ class UnityConnection:
             except Exception as e:
                 logger.warning(
                     f"Unity communication attempt {attempt+1} failed: {e}")
+                self.disconnect()
                 try:
-                    if self.sock:
-                        self.sock.close()
-                finally:
-                    self.sock = None
-
-                # Re-discover the port for this specific instance
-                try:
-                    stdio_port_registry.get_instances(force_refresh=True)
-                    new_port: int | None = None
-                    if self.instance_id:
-                        # Try to rediscover the specific instance via shared registry
-                        refreshed_instance = stdio_port_registry.get_instance(
-                            self.instance_id)
-                        if refreshed_instance and isinstance(refreshed_instance.port, int):
-                            new_port = refreshed_instance.port
-                            logger.debug(
-                                f"Rediscovered instance {self.instance_id} on port {new_port}")
-                        else:
-                            logger.warning(
-                                f"Instance {self.instance_id} not found during reconnection; falling back to port scan",
-                            )
-
-                    # Fallback to registry default if instance-specific discovery failed
-                    if new_port is None:
-                        new_port = stdio_port_registry.get_port(
-                            self.instance_id)
-                        logger.info(
-                            f"Using Unity port from stdio_port_registry: {new_port}")
-
-                    if new_port != self.port:
-                        logger.info(
-                            f"Unity port changed {self.port} -> {new_port}")
-                    self.port = new_port
+                    if not self.instance_id:
+                        stdio_port_registry.get_instances(force_refresh=True)
+                    self.port = stdio_port_registry.get_port(self.instance_id)
                 except Exception as de:
                     logger.debug(f"Port discovery failed: {de}")
 
