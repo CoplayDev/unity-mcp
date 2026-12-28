@@ -13,6 +13,7 @@ import time
 import pytest
 
 from transport.legacy import unity_connection
+from transport.legacy.port_discovery import PortDiscovery
 from transport.legacy.stdio_port_registry import StdioPortRegistry
 from transport.legacy.unity_connection import UnityConnectionPool
 
@@ -166,3 +167,40 @@ def test_retry_never_follows_a_port_to_another_project(bridge, tmp_path, monkeyp
     with pytest.raises(ConnectionError):
         conn.send_command("manage_gameobject", {"action": "create"}, max_attempts=1)
     assert bridge.commands == ["manage_gameobject"]
+
+
+def test_scan_sees_connection_opened_after_discovery_started(bridge, monkeypatch):
+    pool = UnityConnectionPool()
+    pool.discover_all_instances()  # Cache the target before the overlapping scan.
+    scan = PortDiscovery.discover_all_unity_instances
+    connection = None
+
+    def open_before_scan(**kwargs):
+        nonlocal connection
+        monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", scan)
+        connection = pool.get_connection()
+        return scan(**kwargs)
+
+    monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", open_before_scan)
+    pool.discover_all_instances(force_refresh=True)
+    assert connection.is_connected()
+
+
+def test_handshake_rechecks_port_owner_even_if_old_status_remains(bridge, tmp_path, monkeypatch):
+    pool = UnityConnectionPool()
+    pool.discover_all_instances()
+    connect = socket.create_connection
+
+    def change_owner(*args, **kwargs):
+        sock = connect(*args, **kwargs)
+        # The old file has no heartbeat. The new owner reports one in UTC.
+        (tmp_path / "unity-mcp-status-def456.json").write_text(json.dumps({
+            "unity_port": bridge.port, "project_path": "C:/Other/Assets",
+            "last_heartbeat": "2099-01-01T00:00:00Z",
+        }))
+        return sock
+
+    monkeypatch.setattr(socket, "create_connection", change_owner)
+    with pytest.raises(ConnectionError):
+        pool.get_connection("Demo@abc123")
+    assert not bridge.commands

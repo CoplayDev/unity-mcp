@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 from transport.legacy.port_discovery import PortDiscovery
 import random
-import selectors
 import socket
 import struct
 import threading
@@ -53,8 +52,6 @@ class UnityConnection:
 
     def connect(self, connect_timeout: float | None = None) -> bool:
         """Establish a connection to the Unity Editor."""
-        if self.sock:
-            return True
         with self._conn_lock:
             if self.sock:
                 return True
@@ -67,6 +64,7 @@ class UnityConnection:
                         getattr(config, "connection_timeout", 1.0))
                 # We trust config.unity_host (default 127.0.0.1) but future improvements
                 # could dynamically prefer 'localhost' depending on OS resolver behavior.
+                PortDiscovery.register_connection(self)
                 self.sock = socket.create_connection(
                     (self.host, self.port), connect_timeout)
                 self._prepare_socket(self.sock)
@@ -111,6 +109,10 @@ class UnityConnection:
                                 'MCP for Unity handshake missing FRAMING=1; proceeding in legacy mode by configuration')
                 finally:
                     self.sock.settimeout(config.connection_timeout)
+                # A different project may have taken over while we waited for
+                # discovery or the handshake. Never send it the pending command.
+                if self.instance_id and stdio_port_registry.get_port(self.instance_id) != self.port:
+                    raise ConnectionError(f"Unity instance {self.instance_id!r} changed ports")
                 return True
             except Exception as e:
                 logger.error(f"Failed to connect to Unity: {str(e)}")
@@ -133,58 +135,35 @@ class UnityConnection:
                 self.sock = None
 
     def is_connected(self) -> bool:
-        """Whether Unity still has this connection open. Never disturbs a running command."""
+        """Keep discovery off a port while the connection or command is active."""
         if not self._conn_lock.acquire(blocking=False):
-            return True  # connecting
+            return True
+        if not self._io_lock.acquire(blocking=False):
+            self._conn_lock.release()
+            return True
         try:
-            if not self._io_lock.acquire(blocking=False):
-                return True  # waiting for a command's reply
-            try:
-                sock = self.sock
-                if sock is None:
-                    return False
-                with selectors.DefaultSelector() as selector:
-                    selector.register(sock, selectors.EVENT_READ)
-                    readable = selector.select(0)
-                # Readable but empty means the bridge closed it.
-                return not readable or bool(sock.recv(1, socket.MSG_PEEK))
-            except (OSError, ValueError):
+            sock = self.sock
+            if sock is None:
                 return False
+            timeout = sock.gettimeout()
+            try:
+                sock.setblocking(False)
+                return bool(sock.recv(1, socket.MSG_PEEK))
+            except BlockingIOError:
+                return True  # No pending data or EOF.
             finally:
-                self._io_lock.release()
+                sock.settimeout(timeout)
+        except (OSError, ValueError):
+            return False
         finally:
+            self._io_lock.release()
             self._conn_lock.release()
 
     def _ensure_live_connection(self) -> None:
-        """Detect and discard cleanly-closed sockets before sending.
-
-        A graceful domain reload closes the bridge's TCP connections (FIN), so a
-        non-blocking peek sees EOF and lets send_command reconnect instead of
-        writing to a dead socket. A half-open socket left without a FIN is not
-        caught here; that case is bounded by the per-command deadline and the
-        reloading-status preflight.
-        """
-        if not self.sock:
-            return
-        orig_blocking = None
-        try:
-            orig_blocking = self.sock.getblocking()
-            self.sock.setblocking(False)
-            data = self.sock.recv(1, socket.MSG_PEEK)
-            if not data:
-                raise ConnectionError("peer closed")
-        except BlockingIOError:
-            pass  # No data pending; socket is alive
-        except Exception:
+        """Discard sockets closed by Unity before attempting a write."""
+        if self.sock and not self.is_connected():
             logger.debug("Stale socket detected; will reconnect on next send")
-            try:
-                self.sock.close()
-            except Exception:
-                pass
-            self.sock = None
-        finally:
-            if self.sock and orig_blocking is not None:
-                self.sock.setblocking(orig_blocking)
+            self.disconnect()
 
     def _read_exact(self, sock: socket.socket, count: int) -> bytes:
         data = bytearray()
@@ -391,7 +370,7 @@ class UnityConnection:
                 self._ensure_live_connection()
                 # Ensure connected (handshake occurs within connect())
                 t_conn_start = time.time()
-                if not self.sock and not self.connect(self._cap_to_deadline(config.connection_timeout, deadline)):
+                if not self.connect(self._cap_to_deadline(config.connection_timeout, deadline)):
                     raise ConnectionError("Could not connect to Unity")
                 logger.info("[TIMING-STDIO] connect took %.3fs command=%s", time.time() - t_conn_start, command_type)
 
@@ -522,12 +501,6 @@ class UnityConnectionPool:
             logger.info(
                 f"Default Unity instance set from environment: {env_default}")
 
-    def connected_ports(self) -> set[int]:
-        """Ports with a live connection. Probing one would make the bridge drop that connection."""
-        with self._pool_lock:
-            connections = list(self._connections.values())
-        return {conn.port for conn in connections if conn.is_connected()}
-
     def discover_all_instances(self, force_refresh: bool = False) -> list[UnityInstanceInfo]:
         """
         Discover all running Unity Editor instances.
@@ -548,8 +521,7 @@ class UnityConnectionPool:
 
         # Scan for instances
         logger.debug("Scanning for Unity instances...")
-        instances = PortDiscovery.discover_all_unity_instances(
-            connected_ports=self.connected_ports())
+        instances = PortDiscovery.discover_all_unity_instances()
 
         # Update cache
         with self._pool_lock:
@@ -694,29 +666,20 @@ class UnityConnectionPool:
         # Resolve identifier to specific instance
         target = self._resolve_instance_id(instance_identifier, instances)
 
-        # Return existing connection or create new one
+        # Share one connection per editor, but never hold the pool lock during
+        # the handshake. Concurrent callers synchronize in connect().
         with self._pool_lock:
-            if target.id not in self._connections:
-                logger.info(
-                    f"Creating new connection to Unity instance: {target.id} (port {target.port})")
+            conn = self._connections.get(target.id)
+            if conn is None:
                 conn = UnityConnection(port=target.port, instance_id=target.id)
-                if not conn.connect():
-                    raise ConnectionError(
-                        f"Failed to connect to Unity instance '{target.id}' on port {target.port}. "
-                        f"Ensure the Unity Editor is running."
-                    )
                 self._connections[target.id] = conn
-            else:
-                # Update existing connection with instance_id and port if changed
-                conn = self._connections[target.id]
-                conn.instance_id = target.id
-                if conn.port != target.port:
-                    logger.info(
-                        f"Updating cached port for {target.id}: {conn.port} -> {target.port}")
-                    conn.port = target.port
-                logger.debug(f"Reusing existing connection to: {target.id}")
 
-            return self._connections[target.id]
+        if not conn.connect():
+            raise ConnectionError(
+                f"Failed to connect to Unity instance '{target.id}' on port {conn.port}. "
+                f"Ensure the Unity Editor is running."
+            )
+        return conn
 
     def disconnect_all(self):
         """Disconnect all active connections"""

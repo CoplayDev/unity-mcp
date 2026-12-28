@@ -22,11 +22,7 @@ class StdioPortRegistry:
         self._last_refresh: float = 0.0
 
     def _refresh_locked(self) -> None:
-        # Imported here because unity_connection imports this module.
-        from transport.legacy.unity_connection import get_unity_connection_pool
-
-        instances = PortDiscovery.discover_all_unity_instances(
-            connected_ports=get_unity_connection_pool().connected_ports())
+        instances = PortDiscovery.discover_all_unity_instances()
         self._instances = {inst.id: inst for inst in instances}
         self._last_refresh = time.time()
         logger.debug(
