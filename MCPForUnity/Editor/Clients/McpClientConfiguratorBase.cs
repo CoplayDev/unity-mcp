@@ -123,8 +123,11 @@ namespace MCPForUnity.Editor.Clients
                 throw new InvalidOperationException(error);
 
             // Switching to stdio must not discard credentials or carry them to a later HTTP endpoint.
-            if (entry != null && HasHttpCredentials(entry)
-                && (transport == ConfiguredTransport.Stdio || (string)entry["url"] != HttpEndpointUtility.GetMcpRpcUrl()))
+            if (entry == null || !HasHttpCredentials(entry)) return;
+            if (transport == ConfiguredTransport.Stdio
+                || !Uri.TryCreate((string)entry["url"], UriKind.Absolute, out var previous)
+                || !Uri.TryCreate(HttpEndpointUtility.GetMcpRpcUrl(), UriKind.Absolute, out var current)
+                || previous.AbsoluteUri != current.AbsoluteUri)
                 throw new InvalidOperationException("Update the client URL and authentication together in its configuration file.");
         }
 

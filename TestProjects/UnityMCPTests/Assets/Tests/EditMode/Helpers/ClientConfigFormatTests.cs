@@ -100,6 +100,8 @@ namespace MCPForUnityTests.Editor.Helpers
                 entry["url"] = "http://127.0.0.1:8822/mcp";
                 EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, true);
                 CheckUnchanged();
+                Assert.Throws<System.InvalidOperationException>(client.Configure);
+                Assert.AreEqual(entry.Root.ToString(Newtonsoft.Json.Formatting.None), File.ReadAllText(path));
             });
         }
 
@@ -143,6 +145,43 @@ namespace MCPForUnityTests.Editor.Helpers
 
                 client.Configure();
                 Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+            });
+        }
+
+        [Test]
+        public void OpenClaw_RejectsAmbiguousLegacyServersBeforeNormalization()
+        {
+            const string container = "plugins.entries.openclaw-mcp-bridge.config.servers";
+            WithExistingHttpEntry(container, (client, entry, path) =>
+            {
+                var root = entry.Root;
+                entry["name"] = "unityMCP";
+                entry["url"] = "https://other.invalid/mcp";
+                entry["headers"] = new JObject { ["Authorization"] = "fixture" };
+                var first = new JObject { ["name"] = "UnityMCP", ["transport"] = "stdio" };
+                root.SelectToken(container).Replace(new JArray(first, entry));
+                string original = root.ToString();
+                File.WriteAllText(path, original);
+                Assert.Throws<System.InvalidOperationException>(client.Configure);
+                Assert.AreEqual(original, File.ReadAllText(path));
+            });
+        }
+
+        [Test]
+        public void AuthenticatedSetup_AllowsSchemeCasingButNotPathChanges()
+        {
+            WithExistingHttpEntry("mcp", (client, entry, path) =>
+            {
+                entry["headers"] = new JObject { ["Authorization"] = "fixture" };
+                string url = (string)entry["url"];
+                entry["url"] = url.Replace("http:", "HTTP:");
+                File.WriteAllText(path, entry.Root.ToString());
+                client.Configure();
+                Assert.AreEqual("fixture", (string)JObject.Parse(File.ReadAllText(path)).SelectToken("mcp.unityMCP.headers.Authorization"));
+
+                entry["url"] = url.Replace("/mcp", "/MCP");
+                File.WriteAllText(path, entry.Root.ToString());
+                Assert.Throws<System.InvalidOperationException>(client.Configure);
             });
         }
 

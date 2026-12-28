@@ -77,7 +77,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
 
         public override void Configure()
         {
-            if (EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false)) return;
+            if (EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false))
+                throw new InvalidOperationException("Client configuration is locked.");
 
             string path = GetConfigPath();
             McpConfigurationHelper.EnsureConfigDirectoryExists(path);

@@ -92,7 +92,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
         public override void Configure()
         {
             if (EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false))
-                return;
+                throw new InvalidOperationException("Client configuration is locked.");
 
             string path = GetConfigPath();
             McpConfigurationHelper.EnsureConfigDirectoryExists(path);
@@ -170,6 +170,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 return serverMap[ServerName] as JObject;
             }
 
+            JObject found = null;
             if (serversToken is JArray legacyServers)
             {
                 foreach (JToken token in legacyServers)
@@ -183,12 +184,14 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     string name = server["name"]?.ToString();
                     if (string.Equals(name, ServerName, StringComparison.OrdinalIgnoreCase))
                     {
-                        return server;
+                        if (found != null)
+                            throw new InvalidOperationException("Multiple Unity MCP servers found. Remove the duplicate before configuring OpenClaw.");
+                        found = server;
                     }
                 }
             }
 
-            return null;
+            return found;
         }
 
         private JObject UpsertUnityServer(JToken serversToken)
