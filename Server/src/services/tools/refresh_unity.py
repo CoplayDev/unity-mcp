@@ -193,7 +193,7 @@ async def refresh_unity(
     }
 
     recovered_from_disconnect = False
-    response_timed_out = False
+    unconfirmed_reason = None
     # Don't retry on reload - refresh_unity triggers compilation/reload,
     # so retrying would cause multiple reloads (issue #577)
     response = await unity_transport.send_with_unity_instance(
@@ -223,13 +223,14 @@ async def refresh_unity(
         # A retry hint alone also covers connection and send failures. Only
         # recover a lost reply, without re-sending a compile request (#577).
         reason = _extract_response_reason(response_dict)
-        response_timed_out = reason == "response_timeout"
-        lost_reply = is_connection_lost_after_send(response_dict) or response_timed_out
+        if reason in ("response_timeout", "session_disconnected"):
+            unconfirmed_reason = reason
+        lost_reply = is_connection_lost_after_send(response_dict) or reason == "response_timeout"
         compile_disconnect = compile == "request" and (
             lost_reply or (hint != "retry" and ("timeout" in err or reason == "reloading"))
         )
         can_poll = wait_for_ready and unity_instance and hint == "retry" and (
-            lost_reply or "superseded by" in err
+            lost_reply or reason == "session_disconnected"
         )
         if not (compile_disconnect or can_poll):
             return MCPResponse(**response_dict)
@@ -253,16 +254,17 @@ async def refresh_unity(
                 data={"timeout": True, "wait_seconds": 60.0},
             )
 
-    # A queued command can expire before Unity executes it. A later idle
-    # snapshot confirms readiness only, so retain the pending changes.
-    if response_timed_out:
+    # A queued command can expire or lose its session before Unity executes it.
+    # An idle snapshot confirms readiness only, so retain pending changes.
+    if unconfirmed_reason:
         return MCPResponse(
             success=True,
             message="Unity did not confirm the refresh. " + (
                 "The editor is ready." if ready_confirmed else "Editor readiness is unknown."
             ),
             data={
-                "reason": "response_timeout", "ready_confirmed": ready_confirmed is True,
+                "reason": unconfirmed_reason, "ready_confirmed": ready_confirmed is True,
+                "recovered_from_disconnect": unconfirmed_reason == "session_disconnected",
                 "resulting_state": "idle" if ready_confirmed else "unknown",
                 "waited_seconds": round(waited_s, 1),
                 "hint": "Verify the expected changes before requesting another refresh.",
@@ -284,7 +286,8 @@ async def refresh_unity(
         data["waited_seconds"] = round(waited_s, 1)
     data["ready_confirmed"] = ready_confirmed is True
     if ready_confirmed:
-        message = "Refresh complete; editor is ready."
+        message = ("Connection restored; editor is ready." if recovered_from_disconnect
+                   else "Refresh complete; editor is ready.")
         data["resulting_state"] = "idle"
         data["hint"] = "No need to poll editor state before the next call."
         if data.get("compile_started") is False:

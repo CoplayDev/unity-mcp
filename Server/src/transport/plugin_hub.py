@@ -353,7 +353,10 @@ class PluginHub(WebSocketEndpoint):
                 result = await asyncio.wait_for(future, timeout=server_wait_s)
                 return result
             except PluginDisconnectedError as exc:
-                return MCPResponse(success=False, error=str(exc), hint="retry").model_dump()
+                return MCPResponse(
+                    success=False, error=str(exc), hint="retry",
+                    data={"reason": "session_disconnected"} if command_type == "refresh_unity" else None,
+                ).model_dump()
             except asyncio.TimeoutError:
                 if command_type == "refresh_unity":
                     # Only this timeout follows a successful send. The editor may still be importing.

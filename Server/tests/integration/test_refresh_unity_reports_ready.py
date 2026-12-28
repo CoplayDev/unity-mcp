@@ -160,17 +160,28 @@ async def test_refresh_without_a_bound_target_cannot_confirm_a_new_default(trans
 
 
 @pytest.mark.asyncio
-async def test_default_refresh_waits_after_http_reply_timeout(transport, target, monkeypatch):
-    from transport.plugin_hub import PluginHub
+@pytest.mark.parametrize("reason", ["response_timeout", "session_disconnected"])
+async def test_lost_http_reply_checks_readiness_without_claiming_execution(target, monkeypatch, reason):
+    from transport.plugin_hub import PluginDisconnectedError, PluginHub
 
-    # The websocket accepted the refresh, but the synchronous import outlived the reply budget.
+    # Keep the transport wrapper and the real pending-command future in the test.
+    monkeypatch.setattr(mod, "_in_pytest", lambda: False)
+    monkeypatch.setattr(mod.unity_transport, "_is_http_transport", lambda: True)
+    monkeypatch.setattr(mod.unity_transport, "_resolve_user_id_from_request", AsyncMock(return_value="test"))
+    monkeypatch.setattr(PluginHub, "_resolve_session_id", AsyncMock(return_value="session"))
+    monkeypatch.setattr(PluginHub, "_ensure_live_connection", AsyncMock(return_value=True))
     socket = AsyncMock()
+    if reason == "session_disconnected":
+        def drop_session(message):
+            future = PluginHub._pending[message["id"]]["future"]
+            future.set_exception(PluginDisconnectedError("Unity plugin session A superseded by B"))
+        socket.send_json.side_effect = drop_session
     monkeypatch.setattr(PluginHub, "_get_connection", AsyncMock(return_value=socket))
     monkeypatch.setattr(PluginHub, "_lock", asyncio.Lock())
     monkeypatch.setattr(PluginHub, "_pending", {})
     monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 0.01)
-    send, get_state = transport
-    send.return_value = await PluginHub.send_command("session", "refresh_unity", {})
+    get_state = AsyncMock(return_value=READY)
+    monkeypatch.setattr(mod.editor_state, "get_editor_state", get_state)
     state = ExternalChangesState(dirty=True)
     monkeypatch.setitem(mod.external_changes_scanner._states, "Game@aaaa", state)
 
@@ -179,7 +190,7 @@ async def test_default_refresh_waits_after_http_reply_timeout(transport, target,
     socket.send_json.assert_awaited_once()
     get_state.assert_awaited_once()
     assert result.success and result.data["ready_confirmed"]
-    assert state.dirty and result.data["reason"] == "response_timeout"
+    assert state.dirty and result.data["reason"] == reason
     assert "did not confirm" in result.message
     assert not PluginHub._pending
 
