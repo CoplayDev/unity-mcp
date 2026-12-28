@@ -93,6 +93,14 @@ namespace MCPForUnity.Editor.Services
                             continue;
                         }
                     }
+                    else if (configurator is ClaudeCliMcpConfigurator claude)
+                    {
+                        if (!claude.RegisterIfNeeded(legacyMigration))
+                        {
+                            summary.SkippedCount++;
+                            continue;
+                        }
+                    }
                     else
                     {
                         configurator.CheckStatus(attemptAutoRewrite: false);

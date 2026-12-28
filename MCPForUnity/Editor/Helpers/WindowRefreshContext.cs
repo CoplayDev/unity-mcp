@@ -14,7 +14,7 @@ namespace MCPForUnity.Editor.Helpers
     /// <summary>Editor-owned inputs captured before filesystem and executable discovery.</summary>
     internal sealed class WindowRefreshContext
     {
-        internal bool UseHttp, Remote, ForceRefresh, ProjectScopedTools, LocalLaunchAllowed;
+        internal bool UseHttp, Remote, AllowInsecureRemoteHttp, ForceRefresh, ProjectScopedTools, LocalLaunchAllowed;
         internal string LocalUrl, LocalRpcUrl, RemoteRpcUrl, RpcUrl, ApiKey, SystemRoot;
         internal string SourceOverride, PackageSource, PackageRoot, PackageVersion;
         // ProjectDir follows the Claude workspace override. UnityProjectDir never does.
@@ -75,6 +75,7 @@ namespace MCPForUnity.Editor.Helpers
                 LocalRpcUrl = HttpEndpointUtility.GetLocalMcpRpcUrl(),
                 RemoteRpcUrl = HttpEndpointUtility.GetRemoteMcpRpcUrl(),
                 RpcUrl = HttpEndpointUtility.GetMcpRpcUrl(),
+                AllowInsecureRemoteHttp = HttpEndpointUtility.AllowInsecureRemoteHttp(),
                 ApiKey = EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty),
                 SourceOverride = EditorPrefs.GetString(EditorPrefKeys.GitUrlOverride, string.Empty),
                 ProjectDirOverride = EditorPrefs.GetString(EditorPrefKeys.ClientProjectDirOverride, string.Empty),
@@ -104,7 +105,7 @@ namespace MCPForUnity.Editor.Helpers
                 context.ProjectDir, context.PackageVersion, context.PackageRoot, context.ForceRefresh,
                 context.ProjectScopedTools, context.DeploySource, context.BackupPath, context.LocalLaunchAllowed,
                 EditorPrefs.GetBool(EditorPrefKeys.AllowLanHttpBind, false),
-                EditorPrefs.GetBool(EditorPrefKeys.AllowInsecureRemoteHttp, false),
+                context.AllowInsecureRemoteHttp,
                 EditorPrefs.GetString(EditorPrefKeys.UvxPathOverride, string.Empty),
                 EditorPrefs.GetString(EditorPrefKeys.ClaudeCliPathOverride, string.Empty),
                 Environment.GetEnvironmentVariable("PATH"), Environment.GetEnvironmentVariable("CLAUDE_CLI"));

@@ -23,6 +23,31 @@ _diag = logging.getLogger("transport.unity_instance_middleware")
 _unity_instance_middleware = None
 _middleware_lock = RLock()
 
+
+def _with_unity_instance_param(tool):
+    """Advertise the per-call argument consumed by middleware without changing the registered tool."""
+    params = getattr(tool, "parameters", None)
+    # Session and server metadata do not use the per-call target. The custom
+    # tool dispatcher does, even though it is also registered server-side.
+    if not isinstance(params, dict) or tool.name in {
+        "set_active_instance", "debug_request_context", "manage_script_capabilities", "manage_tools",
+    }:
+        return tool
+    properties = params.get("properties", {})
+    if "unity_instance" in properties:
+        return tool
+    target = {
+        "anyOf": [{"type": "string"}, {"type": "null"}],
+        "default": None,
+        "description": (
+            "Unity Editor for this call only. Prefer the full Name@hash from mcpforunity://instances. "
+            "Unique hash prefixes must include a non-digit. Digits alone specify a port (stdio only)."
+        ),
+    }
+    schema = {**params, "properties": {**properties, "unity_instance": target}}
+    return tool.model_copy(update={"parameters": schema})
+
+
 def get_unity_instance_middleware() -> 'UnityInstanceMiddleware':
     """Get the global Unity instance middleware."""
     global _unity_instance_middleware
@@ -417,7 +442,7 @@ class UnityInstanceMiddleware(Middleware):
                 type(exc).__name__, exc,
             )
 
-        tools = await call_next(context)
+        tools = [_with_unity_instance_param(tool) for tool in await call_next(context)]
 
         tool_names_from_fastmcp = sorted(getattr(t, "name", "?") for t in tools)
         _diag.debug(
