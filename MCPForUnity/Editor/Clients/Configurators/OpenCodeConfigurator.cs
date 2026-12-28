@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using UnityEditor;
 
 namespace MCPForUnity.Editor.Clients.Configurators
 {
@@ -39,77 +41,31 @@ namespace MCPForUnity.Editor.Clients.Configurators
 
         public override string GetConfigPath() => CurrentOsPath();
 
-        /// <summary>
-        /// Attempts to load and parse the config file.
-        /// Returns null if file doesn't exist or cannot be read.
-        /// Returns parsed JObject if valid JSON found.
-        /// Logs warning if file exists but contains malformed JSON.
-        /// </summary>
-        private JObject TryLoadConfig(string path)
-        {
-            if (!File.Exists(path))
-                return null;
-
-            string content;
-            try
-            {
-                content = File.ReadAllText(path);
-            }
-            catch (Exception ex)
-            {
-                UnityEngine.Debug.LogWarning($"[OpenCodeConfigurator] Failed to read config file {path}: {ex.Message}");
-                return null;
-            }
-
-            try
-            {
-                return JsonConvert.DeserializeObject<JObject>(content) ?? new JObject();
-            }
-            catch (JsonException ex)
-            {
-                // Malformed JSON - log warning and return null.
-                // When Configure() receives null, it will do: TryLoadConfig(path) ?? new JObject()
-                // This creates a fresh empty JObject, which replaces the entire file with only the unityMCP section.
-                // Existing config sections are lost. To preserve sections, a different recovery strategy
-                // (e.g., line-by-line parsing, JSON repair, or manual user intervention) would be needed.
-                UnityEngine.Debug.LogWarning($"[OpenCodeConfigurator] Malformed JSON in {path}: {ex.Message}");
-                return null;
-            }
-        }
-
         public override McpStatus CheckStatus(bool attemptAutoRewrite = true)
         {
             try
             {
                 string path = GetConfigPath();
-                var config = TryLoadConfig(path);
-
-                if (config == null)
+                if (!File.Exists(path))
                 {
                     client.SetStatus(McpStatus.NotConfigured);
                     return client.status;
                 }
 
+                string original = File.ReadAllText(path);
+                var config = McpConfigurationHelper.ParseJsonConfig(original);
                 var unityMcp = config["mcp"]?[ServerName] as JObject;
 
-                if (unityMcp == null)
+                if (unityMcp == null || (bool?)unityMcp["enabled"] == false)
                 {
                     client.SetStatus(McpStatus.NotConfigured);
                     return client.status;
                 }
 
-                if (EntryMatchesCurrentTransport(unityMcp))
-                {
-                    client.SetStatus(McpStatus.Configured);
-                }
-                else if (attemptAutoRewrite)
-                {
-                    Configure();
-                }
-                else
-                {
-                    client.SetStatus(McpStatus.IncorrectPath);
-                }
+                bool matches = EntryMatchesCurrentTransport(unityMcp)
+                    || (attemptAutoRewrite && (string)unityMcp["type"] == RemoteType
+                        && TryRefreshLocalHttpPort(unityMcp, original));
+                client.SetStatus(matches ? McpStatus.Configured : McpStatus.IncorrectPath);
             }
             catch (Exception ex)
             {
@@ -121,33 +77,30 @@ namespace MCPForUnity.Editor.Clients.Configurators
 
         public override void Configure()
         {
-            try
+            if (EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false)) return;
+
+            string path = GetConfigPath();
+            McpConfigurationHelper.EnsureConfigDirectoryExists(path);
+            string original = File.Exists(path) ? File.ReadAllText(path) : null;
+            var config = McpConfigurationHelper.ParseJsonConfig(original);
+            if (original == null) config["$schema"] = SchemaUrl;
+            var servers = ConfigJsonBuilder.EnsureObject(config, "mcp");
+            var desired = BuildServerEntry();
+            if (servers[ServerName] is JObject entry && entry["url"] != null
+                && (string)desired["type"] == RemoteType)
             {
-                string path = GetConfigPath();
-                McpConfigurationHelper.EnsureConfigDirectoryExists(path);
-
-                // Load existing config or start fresh, preserving all other properties and MCP servers
-                var config = TryLoadConfig(path) ?? new JObject();
-
-                // Only add $schema if creating a new file
-                if (!File.Exists(path))
-                {
-                    config["$schema"] = SchemaUrl;
-                }
-
-                // Preserve existing mcp section and only update our server entry
-                var mcpSection = config["mcp"] as JObject ?? new JObject();
-                config["mcp"] = mcpSection;
-
-                mcpSection[ServerName] = BuildServerEntry();
-
-                McpConfigurationHelper.WriteAtomicFile(path, JsonConvert.SerializeObject(config, Formatting.Indented));
-                client.SetStatus(McpStatus.Configured);
+                UpdateHttpEndpoint(entry, (string)desired["url"]);
+                entry["type"] = RemoteType;
+                entry["enabled"] = true;
             }
-            catch (Exception ex)
+            else
             {
-                client.SetStatus(McpStatus.Error, ex.Message);
+                servers[ServerName] = desired;
             }
+
+            if (!McpConfigurationHelper.TryWriteJsonConfig(path, original, config))
+                throw new IOException("OpenCode configuration changed. Check the latest settings and try again.");
+            client.SetStatus(McpStatus.Configured);
         }
 
         public override string GetManualSnippet()

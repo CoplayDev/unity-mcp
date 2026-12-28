@@ -1,3 +1,5 @@
+using System.IO;
+using MCPForUnity.Editor.Clients;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -43,6 +45,94 @@ namespace MCPForUnityTests.Editor.Helpers
             else
                 EditorPrefs.DeleteKey(UseHttpTransportPrefKey);
             EditorConfigCache.Instance.Refresh();
+        }
+
+        [TestCase("mcp", true)]
+        [TestCase("mcp", false)]
+        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers", true)]
+        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers", false)]
+        public void Configure_UpdatesOnlyTheExistingEndpoint(string container, bool automatic)
+        {
+            WithExistingHttpEntry(container, (client, entry, path) =>
+            {
+                string expected = (string)entry["url"];
+                entry["url"] = "http://127.0.0.1:8822/mcp";
+                entry[container == "mcp" ? "timeout" : "requestTimeoutMs"] = 45678;
+                var servers = (JObject)entry.Root.SelectToken(container);
+                servers["other"] = new JObject { ["enabled"] = false };
+                var root = entry.Root;
+                File.WriteAllText(path, root.ToString());
+
+                if (automatic) client.CheckStatus();
+                else client.Configure();
+
+                entry["url"] = expected;
+                Assert.IsTrue(JToken.DeepEquals(root, JObject.Parse(File.ReadAllText(path))));
+                Assert.AreEqual(McpStatus.Configured, client.Status);
+            });
+        }
+
+        [TestCase("mcp")]
+        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers")]
+        public void AutomaticRefresh_PreservesProtectedEntries(string container)
+        {
+            WithExistingHttpEntry(container, (client, entry, path) =>
+            {
+                entry["url"] = "http://127.0.0.1:8822/mcp";
+                void CheckUnchanged()
+                {
+                    string original = entry.Root.ToString(Newtonsoft.Json.Formatting.None);
+                    File.WriteAllText(path, original);
+                    Assert.AreNotEqual(McpStatus.Configured, client.CheckStatus());
+                    Assert.AreEqual(original, File.ReadAllText(path));
+                }
+
+                entry["enabled"] = false;
+                CheckUnchanged();
+                entry["enabled"] = true;
+                entry["headers"] = new JObject { ["Authorization"] = "fixture" };
+                CheckUnchanged();
+                Assert.Throws<System.InvalidOperationException>(client.Configure);
+                Assert.AreEqual(entry.Root.ToString(Newtonsoft.Json.Formatting.None), File.ReadAllText(path));
+                entry.Remove("headers");
+                entry["url"] = "https://custom.invalid/mcp";
+                CheckUnchanged();
+                entry["url"] = "http://127.0.0.1:8822/mcp";
+                EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, true);
+                CheckUnchanged();
+            });
+        }
+
+        private static void WithExistingHttpEntry(string container,
+            System.Action<McpClientConfiguratorBase, JObject, string> check)
+        {
+            McpClientConfiguratorBase client = container == "mcp"
+                ? new OpenCodeConfigurator() : new OpenClawConfigurator();
+            string path = Path.GetTempFileName();
+            string scope = EditorPrefs.HasKey(EditorPrefKeys.HttpTransportScope) ? EditorPrefs.GetString(EditorPrefKeys.HttpTransportScope) : null;
+            string url = EditorPrefs.HasKey(EditorPrefKeys.HttpBaseUrl) ? EditorPrefs.GetString(EditorPrefKeys.HttpBaseUrl) : null;
+            bool hadLock = EditorPrefs.HasKey(EditorPrefKeys.LockCursorConfig);
+            bool locked = EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false);
+            try
+            {
+                EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "local");
+                EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8080");
+                EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, false);
+                client.Client.windowsConfigPath = client.Client.macConfigPath = client.Client.linuxConfigPath = path;
+                Assert.AreEqual(path, client.GetConfigPath());
+                var config = JObject.Parse(client.GetManualSnippet());
+                check(client, (JObject)config.SelectToken(container + ".unityMCP"), path);
+            }
+            finally
+            {
+                if (scope == null) EditorPrefs.DeleteKey(EditorPrefKeys.HttpTransportScope);
+                else EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, scope);
+                if (url == null) EditorPrefs.DeleteKey(EditorPrefKeys.HttpBaseUrl);
+                else EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, url);
+                if (hadLock) EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, locked);
+                else EditorPrefs.DeleteKey(EditorPrefKeys.LockCursorConfig);
+                File.Delete(path);
+            }
         }
 
         [Test]

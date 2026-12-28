@@ -54,7 +54,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     return client.status;
                 }
 
-                JObject root = LoadConfig(path);
+                string original = File.ReadAllText(path);
+                JObject root = McpConfigurationHelper.ParseJsonConfig(original);
                 JObject pluginEntry = root["plugins"]?["entries"]?[PluginName] as JObject;
                 JObject unityServer = FindUnityServer(pluginEntry?["config"]?["servers"]);
 
@@ -72,23 +73,12 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     return client.status;
                 }
 
-                bool matches = ServerMatchesCurrentEndpoint(unityServer);
-                if (matches)
-                {
-                    client.SetStatus(McpStatus.Configured);
-                    client.configuredTransport = ResolveTransport(unityServer);
-                    return client.status;
-                }
-
-                if (attemptAutoRewrite)
-                {
-                    Configure();
-                }
-                else
-                {
-                    client.SetStatus(McpStatus.IncorrectPath);
-                    client.configuredTransport = ConfiguredTransport.Unknown;
-                }
+                bool matches = ServerMatchesCurrentEndpoint(unityServer)
+                    || (attemptAutoRewrite && (string)unityServer["transport"] == HttpTransportName
+                        && (string)unityServer["toolPrefix"] == ServerName
+                        && TryRefreshLocalHttpPort(unityServer, original));
+                client.SetStatus(matches ? McpStatus.Configured : McpStatus.IncorrectPath);
+                client.configuredTransport = matches ? ResolveTransport(unityServer) : ConfiguredTransport.Unknown;
             }
             catch (Exception ex)
             {
@@ -107,25 +97,30 @@ namespace MCPForUnity.Editor.Clients.Configurators
             string path = GetConfigPath();
             McpConfigurationHelper.EnsureConfigDirectoryExists(path);
 
-            JObject root = File.Exists(path) ? LoadConfig(path) : new JObject();
+            string original = File.Exists(path) ? File.ReadAllText(path) : null;
+            JObject root = McpConfigurationHelper.ParseJsonConfig(original);
 
-            JObject plugins = root["plugins"] as JObject ?? new JObject();
-            root["plugins"] = plugins;
-
-            JObject entries = plugins["entries"] as JObject ?? new JObject();
-            plugins["entries"] = entries;
-
-            JObject pluginEntry = entries[PluginName] as JObject ?? new JObject();
-            entries[PluginName] = pluginEntry;
+            JObject plugins = ConfigJsonBuilder.EnsureObject(root, "plugins");
+            JObject entries = ConfigJsonBuilder.EnsureObject(plugins, "entries");
+            JObject pluginEntry = ConfigJsonBuilder.EnsureObject(entries, PluginName);
             pluginEntry["enabled"] = true;
+            JObject pluginConfig = ConfigJsonBuilder.EnsureObject(pluginEntry, "config");
+            JObject server = FindUnityServer(pluginConfig["servers"]);
+            if (server != null && ResolveTransport(server) != ConfiguredTransport.Stdio
+                && HttpEndpointUtility.GetCurrentServerTransport() != ConfiguredTransport.Stdio)
+            {
+                UpdateHttpEndpoint(server, HttpEndpointUtility.GetMcpRpcUrl());
+                server["enabled"] = true;
+            }
+            else
+            {
+                pluginConfig.Remove("timeout");  // removed in openclaw-mcp-bridge v2+
+                pluginConfig.Remove("retries");
+                pluginConfig["servers"] = UpsertUnityServer(pluginConfig["servers"]);
+            }
 
-            JObject pluginConfig = pluginEntry["config"] as JObject ?? new JObject();
-            pluginEntry["config"] = pluginConfig;
-            pluginConfig.Remove("timeout");  // removed in openclaw-mcp-bridge v2+
-            pluginConfig.Remove("retries");  // removed in openclaw-mcp-bridge v2+
-            pluginConfig["servers"] = UpsertUnityServer(pluginConfig["servers"]);
-
-            McpConfigurationHelper.WriteAtomicFile(path, root.ToString(Formatting.Indented));
+            if (!McpConfigurationHelper.TryWriteJsonConfig(path, original, root))
+                throw new IOException("OpenClaw configuration changed. Check the latest settings and try again.");
             client.SetStatus(McpStatus.Configured);
             client.configuredTransport = HttpEndpointUtility.GetCurrentServerTransport();
         }
@@ -165,25 +160,6 @@ namespace MCPForUnity.Editor.Clients.Configurators
             "OpenClaw exposes a proxy tool such as unityMCP__call for Unity MCP access",
             "Restart OpenClaw if the plugin does not hot-reload the new config"
         };
-
-        private JObject LoadConfig(string path)
-        {
-            string text = File.ReadAllText(path);
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                return new JObject();
-            }
-
-            try
-            {
-                return JsonConvert.DeserializeObject<JObject>(text) ?? new JObject();
-            }
-            catch (JsonException ex)
-            {
-                throw new InvalidOperationException(
-                    $"OpenClaw config contains non-JSON content and cannot be safely auto-edited: {ex.Message}");
-            }
-        }
 
         private JObject FindUnityServer(JToken serversToken)
         {
