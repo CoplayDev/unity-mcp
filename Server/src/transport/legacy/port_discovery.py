@@ -15,6 +15,7 @@ import glob
 import json
 import logging
 import os
+from collections.abc import Collection
 from datetime import datetime
 from pathlib import Path
 import socket
@@ -223,9 +224,14 @@ class PortDiscovery:
             return "Unknown"
 
     @staticmethod
-    def discover_all_unity_instances() -> list[UnityInstanceInfo]:
+    def discover_all_unity_instances(connected_ports: Collection[int] = ()) -> list[UnityInstanceInfo]:
         """
         Discover all running Unity Editor instances by scanning status files.
+
+        Args:
+            connected_ports: Ports this process already has a live connection to.
+                They count as responding and are not probed, because the bridge
+                closes its current client when a new connection arrives.
 
         Returns:
             List of UnityInstanceInfo objects for all discovered instances
@@ -269,8 +275,9 @@ class PortDiscovery:
                         pass
 
                 # Verify port is actually responding
-                is_alive = PortDiscovery._try_probe_unity_mcp(
-                    port) if isinstance(port, int) else False
+                is_alive = isinstance(port, int) and (
+                    port in connected_ports
+                    or PortDiscovery._try_probe_unity_mcp(port))
 
                 if not is_alive:
                     # If Unity says it's reloading and the status is fresh, don't drop the instance.

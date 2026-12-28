@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from transport.legacy.port_discovery import PortDiscovery
 import random
+import select
 import socket
 import struct
 import threading
@@ -128,6 +129,22 @@ class UnityConnection:
                 logger.error(f"Error disconnecting from Unity: {str(e)}")
             finally:
                 self.sock = None
+
+    def is_connected(self) -> bool:
+        """Whether Unity still has this connection open. Never disturbs a running command."""
+        if self._conn_lock.locked() or not self._io_lock.acquire(blocking=False):
+            return True  # connecting, or waiting for a command's reply
+        try:
+            sock = self.sock
+            if sock is None:
+                return False
+            readable, _, _ = select.select([sock], [], [], 0)
+            # Readable but empty means the bridge closed it.
+            return not readable or bool(sock.recv(1, socket.MSG_PEEK))
+        except (OSError, ValueError):
+            return False
+        finally:
+            self._io_lock.release()
 
     def _ensure_live_connection(self) -> None:
         """Detect and discard cleanly-closed sockets before sending.
@@ -545,7 +562,10 @@ class UnityConnectionPool:
 
         # Scan for instances
         logger.debug("Scanning for Unity instances...")
-        instances = PortDiscovery.discover_all_unity_instances()
+        with self._pool_lock:
+            connections = list(self._connections.values())
+        instances = PortDiscovery.discover_all_unity_instances(
+            connected_ports={conn.port for conn in connections if conn.is_connected()})
 
         # Update cache
         with self._pool_lock:

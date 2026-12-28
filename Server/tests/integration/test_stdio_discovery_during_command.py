@@ -1,0 +1,119 @@
+"""Instance discovery must not cut off a command that is waiting for its reply (#1574).
+
+Unity's stdio bridge serves one client: a new connection closes the previous one. Probing the
+port while a command was running lost the reply, and the retry made Unity run the command twice.
+"""
+
+import json
+import socket
+import struct
+import threading
+import time
+
+import pytest
+
+from transport.legacy.unity_connection import UnityConnectionPool
+
+
+class SingleClientBridge:
+    """Behaves like StdioBridgeHost.cs: a new connection closes the older ones."""
+
+    def __init__(self) -> None:
+        self.commands: list[str] = []
+        self.command_started = threading.Event()
+        self.finish_command = threading.Event()
+        self._closed = False
+        self._clients: list[socket.socket] = []
+        self._server = socket.create_server(("127.0.0.1", 0))
+        self.port: int = self._server.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def close(self) -> None:
+        self._closed = True
+        self._server.close()
+        self._drop(self._clients)
+
+    @staticmethod
+    def _drop(clients: list[socket.socket]) -> None:
+        for client in clients:
+            try:
+                client.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            client.close()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                client, _ = self._server.accept()
+            except OSError:
+                return
+            if self._closed:  # closing the listener does not wake accept() on every platform
+                client.close()
+                return
+            older, self._clients = self._clients, [client]
+            client.sendall(b"WELCOME UNITY-MCP 1 FRAMING=1\n")
+            self._drop(older)
+            threading.Thread(target=self._serve, args=(client,), daemon=True).start()
+
+    def _serve(self, client: socket.socket) -> None:
+        reader = client.makefile("rb")
+        try:
+            while header := reader.read(8):
+                payload = reader.read(struct.unpack(">Q", header)[0])
+                if payload == b"ping":
+                    result = {"message": "pong"}
+                else:
+                    self.commands.append(json.loads(payload)["type"])
+                    self.command_started.set()
+                    self.finish_command.wait(10)
+                    result = {"success": True}
+                reply = json.dumps({"status": "success", "result": result}, separators=(",", ":")).encode()
+                client.sendall(struct.pack(">Q", len(reply)) + reply)
+        except OSError:
+            pass
+
+
+@pytest.fixture
+def bridge(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNITY_MCP_STATUS_DIR", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    bridge = SingleClientBridge()
+    (tmp_path / "unity-mcp-status-abc123.json").write_text(
+        json.dumps({"unity_port": bridge.port, "project_path": "C:/Demo/Assets"}))
+    yield bridge
+    bridge.finish_command.set()
+    bridge.close()
+
+
+def test_discovery_leaves_running_command_alone(bridge):
+    pool = UnityConnectionPool()
+    connection = pool.get_connection()
+    results: list = []
+    worker = threading.Thread(
+        target=lambda: results.append(connection.send_command("manage_gameobject", {"action": "create"})))
+    worker.start()
+    assert bridge.command_started.wait(5)
+
+    instances = pool.discover_all_instances(force_refresh=True)
+    bridge.finish_command.set()
+    worker.join(15)
+
+    assert bridge.commands == ["manage_gameobject"], "Unity ran the command more than once"
+    assert results == [{"success": True}]
+    assert [instance.id for instance in instances] == ["Demo@abc123"]
+
+
+def test_discovery_drops_instance_once_unity_closes_the_connection(bridge):
+    pool = UnityConnectionPool()
+    connection = pool.get_connection()
+    assert connection.is_connected()
+
+    bridge.close()
+    deadline = time.monotonic() + 5
+    while connection.is_connected() and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    assert not connection.is_connected()
+    assert pool.discover_all_instances(force_refresh=True) == []
