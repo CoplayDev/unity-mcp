@@ -34,11 +34,12 @@ namespace MCPForUnity.Editor.Helpers
         }
 
         /// <summary>Discards the last result, the running check and the queued one.</summary>
-        internal void Invalidate()
+        internal void Invalidate(bool retryIfOutdated = true)
         {
             generation++;
             cachedKey = null;
             pendingWork = null;
+            if (!retryIfOutdated) onOutdated = null;
         }
 
         /// <summary>True while a request for this key starts no new work.</summary>

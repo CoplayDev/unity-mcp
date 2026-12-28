@@ -574,7 +574,9 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             if (client is not McpClientConfiguratorBase { RefreshesOnWorker: true } baseClient ||
                 (client is not ClaudeCliMcpConfigurator && service.GetType() != typeof(ClientConfigurationService)))
             {
-                if (attemptAutoRewrite) service.CheckClientStatus(client);
+                // A previous worker no longer owns the display or permission to retry a repair.
+                clientRefresh?.Invalidate(retryIfOutdated: false);
+                service.CheckClientStatus(client, attemptAutoRewrite);
                 HasClientProjectDirOverride = ClaudeCliMcpConfigurator.HasClientProjectDirOverride;
                 ShowClientDetails(client, client.GetConfigPath(), client.GetManualSnippet(), client.GetInstallationSteps());
                 ApplyStatusToUi(client);

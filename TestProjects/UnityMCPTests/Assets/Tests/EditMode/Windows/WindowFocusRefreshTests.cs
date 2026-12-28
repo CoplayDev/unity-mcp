@@ -214,6 +214,36 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [UnityTest]
+        public IEnumerator SwitchingToMainThreadPreview_DoesNotRetryThePreviousClientsRepair()
+        {
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
+                Assert.Ignore("Dropdown changes require a live Editor panel.");
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0));
+            using var release = new ManualResetEventSlim(false);
+            int finished = 0;
+            var first = new FixtureJsonClient("First");
+            first.AfterWorkerRead = () => { release.Wait(5000); Interlocked.Increment(ref finished); };
+            WithConfig(first, "{}");
+            const string original = "{'mcpServers':{'unityMCP':{'url':'http://127.0.0.1:8080/mcp'}}}";
+            var second = WithConfig(new FixtureJsonClient("Second") { UseWorker = false }, original);
+            var root = CreateRoot("ClientConfig", "McpClientConfigSection");
+            var section = new McpClientConfigSection(root, new[] { first, second });
+            try
+            {
+                root.Q<DropdownField>("client-dropdown").value = "Second";
+                Assert.AreEqual(McpStatus.Configured, second.Status);
+                HttpEndpointUtility.SaveBaseUrl("http://127.0.0.1:8099");
+                section.UpdateManualConfiguration();
+            }
+            finally { release.Set(); }
+
+            yield return EditorAsyncRefreshTests.WaitFor(() => Volatile.Read(ref finished) == 1);
+            for (int i = 0; i < 3; i++) yield return null;
+            Assert.AreEqual(original, File.ReadAllText(second.GetConfigPath()));
+            Assert.AreEqual("Configure", root.Q<Button>("configure-button").text);
+        }
+
+        [UnityTest]
         public IEnumerator ClientRefresh_UpdatesStaleHttpEndpoint()
             => AssertStaleEntryIsUpdated(new FixtureJsonClient(),
                 "{\"mcpServers\":{\"unityMCP\":{\"url\":\"http://127.0.0.1:1/mcp\"}}}",
@@ -302,10 +332,15 @@ namespace MCPForUnityTests.Editor.Windows
             var service = new ReadOnlyClientService(client);
             MCPServiceLocator.Register<IClientConfigurationService>(service);
             var root = CreateRoot("ClientConfig", "McpClientConfigSection");
-            new McpClientConfigSection(root);
+            var section = new McpClientConfigSection(root);
             yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<Label>("client-status").text != "Checking...");
             Assert.AreEqual(stale, File.ReadAllText(client.GetConfigPath()));
             Assert.AreEqual(McpStatus.IncorrectPath, client.Status);
+
+            HttpEndpointUtility.SaveBaseUrl("http://127.0.0.1:1");
+            section.UpdateManualConfiguration();
+            Assert.AreEqual(McpStatus.Configured, client.Status);
+            Assert.AreEqual("Unregister", root.Q<Button>("configure-button").text);
         }
 
         [UnityTest]
@@ -990,7 +1025,8 @@ namespace MCPForUnityTests.Editor.Windows
         private sealed class FixtureJsonClient : JsonFileMcpConfigurator
         {
             public FixtureJsonClient(string name = "Refresh Fixture") : base(new McpClient { name = name }) { }
-            internal override bool RefreshesOnWorker => true;
+            internal bool UseWorker = true;
+            internal override bool RefreshesOnWorker => UseWorker;
             internal Action AfterWorkerRead;
             internal override void CheckStatusForWindow()
             {
