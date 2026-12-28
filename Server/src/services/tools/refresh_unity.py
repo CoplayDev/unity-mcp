@@ -15,7 +15,6 @@ from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 import transport.unity_transport as unity_transport
 import transport.legacy.unity_connection as _legacy_conn
-from transport.legacy.unity_connection import _extract_response_reason
 from services.state.external_changes_scanner import external_changes_scanner
 import services.resources.editor_state as editor_state
 
@@ -166,7 +165,8 @@ async def verify_edit_by_sha(
 @mcp_for_unity_tool(
     description=(
         "Request a Unity asset database refresh and optionally a script compilation. With wait_for_ready "
-        "(the default), it waits through compilation and domain reload and reports whether readiness was confirmed."
+        "(the default), the server waits through compilation and domain reload for the selected editor. "
+        "Without a bound editor, verify readiness on the intended instance before continuing."
     ),
     annotations=ToolAnnotations(
         title="Refresh Unity",
@@ -204,33 +204,21 @@ async def refresh_unity(
         retry_on_reload=False,
     )
 
-    # Handle connection errors during refresh/compile gracefully.
-    # Unity disconnects during domain reload, which is expected behavior - not a failure.
-    # If we sent the command and connection closed, the refresh was likely triggered successfully.
-    # Convert MCPResponse to dict if needed
     response_dict = response if isinstance(response, dict) else (response.model_dump() if hasattr(response, "model_dump") else response.__dict__)
     if not response_dict.get("success", True):
-        hint = response_dict.get("hint")
-        err = (response_dict.get("error") or response_dict.get("message") or "").lower()
-        # These preflight responses mean Unity never received the command.
-        # A later ready snapshot cannot confirm a refresh that was never sent.
         details = response_dict.get("data")
-        if hint == "retry" and isinstance(details, dict) and details.get("reason") in (
-            "no_unity_session", "stale_connection", "reloading",
-        ):
-            return MCPResponse(**response_dict)
-
-        # A retry hint alone also covers connection and send failures. Only
-        # recover a lost reply, without re-sending a compile request (#577).
-        reason = _extract_response_reason(response_dict)
+        reason = details.get("reason") if isinstance(details, dict) else None
         if reason in ("response_timeout", "session_disconnected"):
             unconfirmed_reason = reason
-        lost_reply = unconfirmed_reason is not None or is_connection_lost_after_send(response_dict)
-        compile_disconnect = compile == "request" and (
-            lost_reply or (hint != "retry" and ("timeout" in err or reason == "reloading"))
+
+        # Older transports reported a dropped reply with a retry hint. Never
+        # infer delivery from a socket error alone (including WinError 10053).
+        legacy_disconnect = (
+            not reason and response_dict.get("hint") == "retry" and is_connection_lost_after_send(response_dict)
         )
-        can_poll = wait_for_ready and unity_instance and hint == "retry" and lost_reply
-        if not (compile_disconnect or can_poll):
+        if not (unconfirmed_reason or legacy_disconnect):
+            return MCPResponse(**response_dict)
+        if compile != "request" and not (wait_for_ready and unity_instance):
             return MCPResponse(**response_dict)
         recovered_from_disconnect = True
 

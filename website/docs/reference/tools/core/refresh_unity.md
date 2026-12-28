@@ -12,7 +12,7 @@ description: "Request a Unity asset database refresh and optionally a script com
 
 ## Description
 
-Request a Unity asset database refresh and optionally a script compilation. With wait_for_ready (the default), it waits through compilation and domain reload and reports whether readiness was confirmed.
+Request a Unity asset database refresh and optionally a script compilation. With wait_for_ready (the default), the server waits through compilation and domain reload for the selected editor. Without a bound editor, verify readiness on the intended instance before continuing.
 
 ## Parameters
 

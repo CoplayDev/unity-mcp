@@ -1,5 +1,5 @@
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
@@ -125,6 +125,8 @@ async def test_stale_snapshot_does_not_confirm_readiness_or_force_a_timeout(tran
     *[{"error": "Unity unavailable", "hint": "retry", "data": {"reason": reason, "retry_after_ms": 250}}
       for reason in ("no_unity_session", "stale_connection", "reloading")],
     {"error": "Could not connect to Unity"},
+    {"error": "Connection aborted"},
+    {"error": "refresh_timeout_waiting_for_ready"},
     {"error": "WebSocket send failed", "hint": "retry"},
     {"error": "TimeoutError", "hint": "retry"},
 ])
@@ -142,6 +144,64 @@ async def test_failed_dispatch_preserves_error_and_dirty_state(transport, monkey
     assert result.hint == failure.get("hint")
     assert result.data == failure.get("data")
     assert state.dirty
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("framed, stage", [
+    (True, "header"), (True, "payload"), (True, "reply"),
+    (False, "payload"), (False, "reply"),
+])
+async def test_stdio_abort_only_recovers_after_the_payload_was_sent(target, monkeypatch, tmp_path, framed, stage):
+    # Windows may raise the same error while sending or receiving a framed command.
+    legacy = mod._legacy_conn
+    abort = ConnectionAbortedError("[WinError 10053] An established connection was aborted")
+    sock = Mock()
+    sock.recv.side_effect = [BlockingIOError(), abort]  # liveness peek, then response
+    sock.gettimeout.return_value = 1.0
+    if stage != "reply":
+        sock.sendall.side_effect = [None, abort] if framed and stage == "payload" else [abort]
+    conn = legacy.UnityConnection(port=6400, sock=sock, use_framing=framed)
+    pool = Mock()
+    pool.get_connection.return_value = conn
+    monkeypatch.setattr(legacy.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(legacy, "get_unity_connection_pool", lambda: pool)
+    monkeypatch.setattr(legacy, "stdio_port_registry", Mock())
+    monkeypatch.setattr(mod.unity_transport, "_is_http_transport", lambda: False)
+    monkeypatch.setattr(mod, "_in_pytest", lambda: False)
+    get_state = AsyncMock(return_value=READY)
+    monkeypatch.setattr(mod.editor_state, "get_editor_state", get_state)
+    state = ExternalChangesState(dirty=True)
+    monkeypatch.setitem(mod.external_changes_scanner._states, "Game@aaaa", state)
+
+    result = await mod.refresh_unity(target, compile="request")
+
+    assert sock.sendall.call_count == (2 if framed and stage != "header" else 1)
+    assert state.dirty
+    if stage == "reply":
+        get_state.assert_awaited_once()
+        assert result.success and result.data["ready_confirmed"] and not result.hint
+        assert result.data["reason"] == "session_disconnected"
+    else:
+        get_state.assert_not_awaited()
+        assert not result.success and result.error == str(abort)
+
+
+@pytest.mark.asyncio
+async def test_http_dispatch_abort_is_not_a_lost_reply(target, monkeypatch):
+    from transport.plugin_hub import PluginHub
+
+    monkeypatch.setattr(mod.unity_transport, "_is_http_transport", lambda: True)
+    monkeypatch.setattr(mod.unity_transport, "_resolve_user_id_from_request", AsyncMock(return_value="test"))
+    send = AsyncMock(side_effect=ConnectionAbortedError("Connection aborted"))
+    monkeypatch.setattr(PluginHub, "send_command_for_instance", send)
+    wait = AsyncMock(return_value=(True, 0.0))
+    monkeypatch.setattr(mod, "wait_for_editor_ready", wait)
+
+    result = await mod.refresh_unity(target, compile="request")
+
+    send.assert_awaited_once()
+    wait.assert_not_awaited()
+    assert not result.success and result.error == "Connection aborted"
 
 
 @pytest.mark.asyncio

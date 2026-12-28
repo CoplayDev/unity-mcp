@@ -1869,6 +1869,8 @@ manage_packages(action="status", job_id="<job_id>")
 
 ## Package Deployment Workflows
 
+Select the intended editor with `set_active_instance` before deployment or rollback. If `refresh_unity` returns `ready_confirmed=false`, check `mcpforunity://editor/state` on that editor before continuing. Avoid repeating the compile request while its outcome is unknown.
+
 ### Iterative Development Loop (Edit → Deploy → Test)
 
 Use `deploy_package` to copy your local MCPForUnity source into the project's installed package location. This bypasses the UI dialog and triggers recompilation automatically.
