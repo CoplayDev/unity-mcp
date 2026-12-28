@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from transport.legacy.port_discovery import PortDiscovery
 import random
-import select
+import selectors
 import socket
 import struct
 import threading
@@ -132,19 +132,26 @@ class UnityConnection:
 
     def is_connected(self) -> bool:
         """Whether Unity still has this connection open. Never disturbs a running command."""
-        if self._conn_lock.locked() or not self._io_lock.acquire(blocking=False):
-            return True  # connecting, or waiting for a command's reply
+        if not self._conn_lock.acquire(blocking=False):
+            return True  # connecting
         try:
-            sock = self.sock
-            if sock is None:
+            if not self._io_lock.acquire(blocking=False):
+                return True  # waiting for a command's reply
+            try:
+                sock = self.sock
+                if sock is None:
+                    return False
+                with selectors.DefaultSelector() as selector:
+                    selector.register(sock, selectors.EVENT_READ)
+                    readable = selector.select(0)
+                # Readable but empty means the bridge closed it.
+                return not readable or bool(sock.recv(1, socket.MSG_PEEK))
+            except (OSError, ValueError):
                 return False
-            readable, _, _ = select.select([sock], [], [], 0)
-            # Readable but empty means the bridge closed it.
-            return not readable or bool(sock.recv(1, socket.MSG_PEEK))
-        except (OSError, ValueError):
-            return False
+            finally:
+                self._io_lock.release()
         finally:
-            self._io_lock.release()
+            self._conn_lock.release()
 
     def _ensure_live_connection(self) -> None:
         """Detect and discard cleanly-closed sockets before sending.
@@ -542,6 +549,12 @@ class UnityConnectionPool:
             logger.info(
                 f"Default Unity instance set from environment: {env_default}")
 
+    def connected_ports(self) -> set[int]:
+        """Ports with a live connection. Probing one would make the bridge drop that connection."""
+        with self._pool_lock:
+            connections = list(self._connections.values())
+        return {conn.port for conn in connections if conn.is_connected()}
+
     def discover_all_instances(self, force_refresh: bool = False) -> list[UnityInstanceInfo]:
         """
         Discover all running Unity Editor instances.
@@ -562,10 +575,8 @@ class UnityConnectionPool:
 
         # Scan for instances
         logger.debug("Scanning for Unity instances...")
-        with self._pool_lock:
-            connections = list(self._connections.values())
         instances = PortDiscovery.discover_all_unity_instances(
-            connected_ports={conn.port for conn in connections if conn.is_connected()})
+            connected_ports=self.connected_ports())
 
         # Update cache
         with self._pool_lock:

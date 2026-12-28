@@ -12,6 +12,8 @@ import time
 
 import pytest
 
+from transport.legacy import unity_connection
+from transport.legacy.stdio_port_registry import StdioPortRegistry
 from transport.legacy.unity_connection import UnityConnectionPool
 
 
@@ -79,6 +81,7 @@ def bridge(tmp_path, monkeypatch):
     monkeypatch.setenv("UNITY_MCP_STATUS_DIR", str(tmp_path))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("UNITY_MCP_DEFAULT_INSTANCE", raising=False)
     bridge = SingleClientBridge()
     (tmp_path / "unity-mcp-status-abc123.json").write_text(
         json.dumps({"unity_port": bridge.port, "project_path": "C:/Demo/Assets"}))
@@ -87,8 +90,13 @@ def bridge(tmp_path, monkeypatch):
     bridge.close()
 
 
-def test_discovery_leaves_running_command_alone(bridge):
+@pytest.mark.parametrize("discover", [
+    lambda pool: pool.discover_all_instances(force_refresh=True),
+    lambda pool: StdioPortRegistry().get_instances(force_refresh=True),
+], ids=["pool", "registry"])
+def test_discovery_leaves_running_command_alone(bridge, monkeypatch, discover):
     pool = UnityConnectionPool()
+    monkeypatch.setattr(unity_connection, "_unity_connection_pool", pool)
     connection = pool.get_connection()
     results: list = []
     worker = threading.Thread(
@@ -96,7 +104,7 @@ def test_discovery_leaves_running_command_alone(bridge):
     worker.start()
     assert bridge.command_started.wait(5)
 
-    instances = pool.discover_all_instances(force_refresh=True)
+    instances = discover(pool)
     bridge.finish_command.set()
     worker.join(15)
 
@@ -117,3 +125,26 @@ def test_discovery_drops_instance_once_unity_closes_the_connection(bridge):
 
     assert not connection.is_connected()
     assert pool.discover_all_instances(force_refresh=True) == []
+
+
+def test_is_connected_does_not_race_with_connect(bridge):
+    """connect() reads the handshake from the same socket, so the check must not run alongside it."""
+    connection = UnityConnectionPool().get_connection()
+    seen: list[bool] = []
+
+    with connection._conn_lock:  # another thread is connecting
+        assert connection.is_connected()
+
+    original = connection.sock
+
+    class Probe:
+        def __getattr__(self, name):
+            seen.append(connection._conn_lock.locked())
+            return getattr(original, name)
+
+    connection.sock = Probe()
+    try:
+        assert connection.is_connected()
+    finally:
+        connection.sock = original
+    assert seen and all(seen), "connect() could start while the socket was being checked"
