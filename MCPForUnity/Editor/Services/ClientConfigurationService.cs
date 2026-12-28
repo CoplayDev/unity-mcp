@@ -99,7 +99,8 @@ namespace MCPForUnity.Editor.Services
                         // Configure toggles a working Claude registration off. An unreadable file
                         // also looks unconfigured, so never register from scratch during migration.
                         if (configurator is ClaudeCliMcpConfigurator &&
-                            (status == McpStatus.Configured || (legacyMigration && status == McpStatus.NotConfigured)))
+                            (status == McpStatus.Configured ||
+                             (legacyMigration && status is McpStatus.NotConfigured or McpStatus.IncorrectPath)))
                         {
                             summary.SkippedCount++;
                             continue;

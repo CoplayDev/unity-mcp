@@ -692,7 +692,10 @@ namespace MCPForUnity.Editor.Clients
             bool isRemoteScope = HttpEndpointUtility.IsRemoteScope();
             // Get expected package source for the installed package version (matches what Register() would use)
             string expectedPackageSource = GetExpectedPackageSourceForValidation();
-            return CheckStatusWithProjectDir(projectDir, useHttpTransport, claudePath, platform, isRemoteScope, expectedPackageSource, attemptAutoRewrite, HasClientProjectDirOverride);
+            return CheckStatusWithProjectDir(projectDir, useHttpTransport, claudePath, platform, isRemoteScope,
+                expectedPackageSource, HttpEndpointUtility.GetMcpRpcUrl(),
+                isRemoteScope ? EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty) : null,
+                attemptAutoRewrite, HasClientProjectDirOverride);
         }
 
         /// <summary>
@@ -706,7 +709,7 @@ namespace MCPForUnity.Editor.Clients
         /// </summary>
         internal McpStatus CheckStatusWithProjectDir(
             string projectDir, bool useHttpTransport, string claudePath, RuntimePlatform platform,
-            bool isRemoteScope, string expectedPackageSource,
+            bool isRemoteScope, string expectedPackageSource, string expectedUrl, string expectedApiKey,
             bool attemptAutoRewrite = false, bool hasProjectDirOverride = false)
         {
             try
@@ -773,6 +776,20 @@ namespace MCPForUnity.Editor.Clients
                 // in the overridden project, so skip this check.
                 bool hasTransportMismatch = !hasProjectDirOverride
                     && ((currentUseHttp && registeredWithStdio) || (!currentUseHttp && registeredWithHttp));
+
+                // A different workspace can intentionally use a different endpoint.
+                // Report stale HTTP details without running the CLI from a status check.
+                if (currentUseHttp && registeredWithHttp && !hasProjectDirOverride)
+                {
+                    var headers = serverConfig["headers"] as JObject;
+                    string key = headers?.GetValue(AuthConstants.ApiKeyHeader, StringComparison.OrdinalIgnoreCase)?.ToString();
+                    if (!UrlsEqual(serverConfig["url"]?.ToString(), expectedUrl) ||
+                        (isRemoteScope && (key ?? string.Empty) != (expectedApiKey ?? string.Empty)))
+                    {
+                        client.SetStatus(McpStatus.IncorrectPath);
+                        return client.status;
+                    }
+                }
 
                 // For stdio transport, also check package version
                 bool hasVersionMismatch = false;

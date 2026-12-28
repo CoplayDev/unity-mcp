@@ -1,3 +1,4 @@
+using System.IO;
 using MCPForUnity.Editor.Clients.Configurators;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Models;
@@ -73,11 +74,14 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(0, summary.FailureCount);
         }
 
-        [TestCase(true, 0)]
-        [TestCase(false, 1)]
-        public void OnlyExplicitSetupRegistersAnUndetectedClaudeEntry(bool legacyMigration, int expectedCalls)
+        [TestCase(true, McpStatus.NotConfigured, 0)]
+        [TestCase(false, McpStatus.NotConfigured, 1)]
+        [TestCase(true, McpStatus.IncorrectPath, 0)]
+        [TestCase(false, McpStatus.IncorrectPath, 1)]
+        public void OnlyExplicitSetupReplacesMissingOrStaleClaudeHttpEntries(
+            bool legacyMigration, McpStatus status, int expectedCalls)
         {
-            var claude = new TestClaude { ReportedStatus = McpStatus.NotConfigured };
+            var claude = new TestClaude { ReportedStatus = status };
 
             var summary = ClientConfigurationService.ConfigureDetectedClients(new[] { claude }, legacyMigration);
 
@@ -86,8 +90,37 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(1 - expectedCalls, summary.SkippedCount);
         }
 
+        [TestCase(8080, false, "ignored", false, McpStatus.Configured)]
+        [TestCase(8081, false, "", false, McpStatus.IncorrectPath)]
+        [TestCase(8081, false, "", true, McpStatus.Configured)]
+        [TestCase(8080, true, "current", false, McpStatus.Configured)]
+        [TestCase(8080, true, "previous", false, McpStatus.IncorrectPath)]
+        public void ClaudeHttpStatus_ChecksOnlyTheCurrentWorkspaceAndScope(
+            int port, bool remote, string header, bool projectOverride, McpStatus expected)
+        {
+            string project = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+            try
+            {
+                string dir = Directory.CreateDirectory(Path.Combine(project, ".claude")).FullName;
+                File.WriteAllText(Path.Combine(dir, "mcp.json"),
+                    "{'mcpServers':{'UnityMCP':{'type':'http','url':'http://127.0.0.1:" + port +
+                    "/mcp','headers':{'x-api-key':'" + header + "'}}}}");
+
+                var claude = new ClaudeCodeConfigurator();
+                var status = claude.CheckStatusWithProjectDir(project, true, "fixture-claude",
+                    UnityEngine.Application.platform, remote, "mcpforunityserver",
+                    "http://127.0.0.1:8080/mcp", "current", false, projectOverride);
+                Assert.AreEqual(expected, status);
+            }
+            finally
+            {
+                if (Directory.Exists(project)) Directory.Delete(project, true);
+            }
+        }
+
         [TestCase(McpStatus.Configured, 0)]
         [TestCase(McpStatus.Error, 1)]
+        [TestCase(McpStatus.IncorrectPath, 1)]
         public void SetupWizard_RechecksCachedClaudeBeforeConfiguring(McpStatus current, int expectedCalls)
         {
             var claude = new TestClaude { ReportedStatus = current };
