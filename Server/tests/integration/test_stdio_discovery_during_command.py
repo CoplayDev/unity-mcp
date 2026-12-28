@@ -251,9 +251,9 @@ def test_create_expiring_during_handshake_is_not_sent(bridge: SingleClientBridge
         client = Mock(wraps=sock)
         clock.monotonic.return_value = 10.0
 
-        def handshake(size: int) -> bytes:
+        def handshake(size: int, flags: int = 0) -> bytes:
             clock.monotonic.return_value = 12.0
-            return sock.recv(size)
+            return sock.recv(size, flags)
 
         client.recv.side_effect = handshake
         with patch.object(socket, "create_connection", return_value=client), pytest.raises(TimeoutError):
