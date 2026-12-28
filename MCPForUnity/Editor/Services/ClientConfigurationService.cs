@@ -59,7 +59,7 @@ namespace MCPForUnity.Editor.Services
                 }
                 try
                 {
-                    // These clients have no v7 entry to migrate. Their startup checks handle local port changes.
+                    // These clients have no v7 entry to migrate.
                     if (legacyMigration && configurator is OpenCodeConfigurator or OpenClawConfigurator)
                     {
                         summary.SkippedCount++;

@@ -85,36 +85,6 @@ namespace MCPForUnity.Editor.Clients
             catch { return false; }
         }
 
-        protected static bool CanRefresh(string json)
-        {
-            if (EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false)) return false;
-
-            // A JObject round-trip discards JSONC comments, including comments outside our entry.
-            using var stream = new StringReader(json);
-            using var reader = new JsonTextReader(stream);
-            while (reader.Read())
-                if (reader.TokenType == JsonToken.Comment) return false;
-            return true;
-        }
-
-        // Repair a changed loopback port only. Keep the existing object attached to the
-        // parsed document so sibling entries and custom client options survive the write.
-        protected bool TryRefreshLocalHttpPort(JObject entry, string original)
-        {
-            if (HttpEndpointUtility.GetCurrentServerTransport() != ConfiguredTransport.Http
-                || !Uri.TryCreate((string)entry["url"], UriKind.Absolute, out var oldUrl)
-                || !Uri.TryCreate(HttpEndpointUtility.GetMcpRpcUrl(), UriKind.Absolute, out var current)
-                || !HttpEndpointUtility.IsLoopbackHost(oldUrl.Host)
-                || oldUrl.Port == current.Port
-                // Uri equality ignores credentials and fragments. Only the port may change.
-                || new UriBuilder(oldUrl) { Port = current.Port }.Uri.AbsoluteUri != current.AbsoluteUri
-                || entry["command"] != null || HasHttpCredentials(entry, oldUrl) || !CanRefresh(original))
-                return false;
-
-            entry["url"] = current.AbsoluteUri;
-            return McpConfigurationHelper.TryWriteJsonConfig(GetConfigPath(), original, (JObject)entry.Root);
-        }
-
         private static bool HasHttpCredentials(JObject entry, Uri url) =>
             !string.IsNullOrEmpty(url?.UserInfo) || entry["headers"] != null || entry["oauth"] != null || entry["auth"] != null;
 
@@ -341,6 +311,18 @@ namespace MCPForUnity.Editor.Clients
             if (Path.IsPathRooted(command) && !File.Exists(command))
                 throw new InvalidDataException("The configured uv/uvx executable is missing. Check its path or reconfigure this client.");
             return false;
+        }
+
+        private static bool CanRefresh(string json)
+        {
+            if (EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false)) return false;
+
+            // A JObject round-trip discards JSONC comments, including comments outside our entry.
+            using var stream = new StringReader(json);
+            using var reader = new JsonTextReader(stream);
+            while (reader.Read())
+                if (reader.TokenType == JsonToken.Comment) return false;
+            return true;
         }
 
         private void SaveIfUnchanged(JObject root, string original)

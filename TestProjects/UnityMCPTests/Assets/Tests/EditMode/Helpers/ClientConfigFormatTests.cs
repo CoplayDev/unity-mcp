@@ -47,11 +47,9 @@ namespace MCPForUnityTests.Editor.Helpers
             EditorConfigCache.Instance.Refresh();
         }
 
-        [TestCase("mcp", true)]
-        [TestCase("mcp", false)]
-        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers", true)]
-        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers", false)]
-        public void Configure_UpdatesOnlyTheExistingEndpoint(string container, bool automatic)
+        [TestCase("mcp")]
+        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers")]
+        public void OnlyExplicitConfigure_UpdatesTheExistingEndpoint(string container)
         {
             WithExistingHttpEntry(container, (client, entry, path) =>
             {
@@ -61,14 +59,17 @@ namespace MCPForUnityTests.Editor.Helpers
                 var servers = (JObject)entry.Root.SelectToken(container);
                 servers["other"] = new JObject { ["enabled"] = false };
                 var root = entry.Root;
-                File.WriteAllText(path, root.ToString());
+                string original = root.ToString();
+                File.WriteAllText(path, original);
 
-                if (automatic) client.CheckStatus();
-                else client.Configure();
+                Assert.AreEqual(McpStatus.IncorrectPath, client.CheckStatus());
+                Assert.AreEqual(original, File.ReadAllText(path));
+                Assert.AreEqual("Configure", client.GetConfigureActionLabel());
 
+                client.Configure();
                 entry["url"] = expected;
                 Assert.IsTrue(JToken.DeepEquals(root, JObject.Parse(File.ReadAllText(path))));
-                Assert.AreEqual(McpStatus.Configured, client.Status);
+                Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
             });
         }
 
@@ -141,7 +142,7 @@ namespace MCPForUnityTests.Editor.Helpers
 
         [TestCase(null)]
         [TestCase("UnityMCP")]
-        public void OpenClaw_RefreshesPortWithoutChangingAnAcceptedPrefix(string prefix)
+        public void OpenClaw_ConfigurePreservesAnAcceptedPrefix(string prefix)
         {
             const string container = "plugins.entries.openclaw-mcp-bridge.config.servers";
             WithExistingHttpEntry(container, (client, entry, path) =>
@@ -151,7 +152,8 @@ namespace MCPForUnityTests.Editor.Helpers
                 string expected = (string)entry["url"];
                 entry["url"] = "http://127.0.0.1:8822/mcp";
                 File.WriteAllText(path, entry.Root.ToString());
-                Assert.AreEqual(McpStatus.Configured, client.CheckStatus());
+                client.Configure();
+                Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
                 entry["url"] = expected;
                 Assert.IsTrue(JToken.DeepEquals(entry.Root, JObject.Parse(File.ReadAllText(path))));
             });

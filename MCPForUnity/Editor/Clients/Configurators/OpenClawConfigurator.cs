@@ -54,8 +54,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     return client.status;
                 }
 
-                string original = File.ReadAllText(path);
-                JObject root = McpConfigurationHelper.ParseJsonConfig(original);
+                JObject root = McpConfigurationHelper.ParseJsonConfig(File.ReadAllText(path));
                 JObject pluginEntry = root["plugins"]?["entries"]?[PluginName] as JObject;
                 JObject unityServer = FindUnityServer(pluginEntry?["config"]?["servers"]);
 
@@ -73,10 +72,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     return client.status;
                 }
 
-                bool matches = ServerMatchesCurrentEndpoint(unityServer)
-                    || (attemptAutoRewrite && (string)unityServer["transport"] == HttpTransportName
-                        && HasExpectedPrefix(unityServer)
-                        && TryRefreshLocalHttpPort(unityServer, original));
+                bool matches = ServerMatchesCurrentEndpoint(unityServer);
                 client.SetStatus(matches ? McpStatus.Configured : McpStatus.IncorrectPath);
                 client.configuredTransport = matches ? ResolveTransport(unityServer) : ConfiguredTransport.Unknown;
             }
@@ -111,7 +107,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 && HttpEndpointUtility.GetCurrentServerTransport() != ConfiguredTransport.Stdio)
             {
                 server["url"] = HttpEndpointUtility.GetMcpRpcUrl();
-                server["toolPrefix"] = ServerName;
+                if (!HasExpectedPrefix(server)) server["toolPrefix"] = ServerName;
                 server["enabled"] = true;
             }
             else

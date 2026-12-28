@@ -52,8 +52,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     return client.status;
                 }
 
-                string original = File.ReadAllText(path);
-                var config = McpConfigurationHelper.ParseJsonConfig(original);
+                var config = McpConfigurationHelper.ParseJsonConfig(File.ReadAllText(path));
                 var unityMcp = config["mcp"]?[ServerName] as JObject;
 
                 if (unityMcp == null || (bool?)unityMcp["enabled"] == false)
@@ -62,9 +61,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     return client.status;
                 }
 
-                bool matches = EntryMatchesCurrentTransport(unityMcp)
-                    || (attemptAutoRewrite && (string)unityMcp["type"] == RemoteType
-                        && TryRefreshLocalHttpPort(unityMcp, original));
+                bool matches = EntryMatchesCurrentTransport(unityMcp);
                 client.SetStatus(matches ? McpStatus.Configured : McpStatus.IncorrectPath);
             }
             catch (Exception ex)
