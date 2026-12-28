@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -124,6 +125,7 @@ async def test_stale_snapshot_does_not_confirm_readiness_or_force_a_timeout(tran
       for reason in ("no_unity_session", "stale_connection", "reloading")],
     {"error": "Could not connect to Unity"},
     {"error": "WebSocket send failed", "hint": "retry"},
+    {"error": "TimeoutError", "hint": "retry"},
 ])
 async def test_failed_dispatch_preserves_error_and_dirty_state(transport, monkeypatch, target, failure):
     from services.state.external_changes_scanner import ExternalChangesState
@@ -158,3 +160,40 @@ async def test_refresh_without_a_bound_target_cannot_confirm_a_new_default(trans
     assert result.success and not result.data["ready_confirmed"]
     get_state.assert_not_awaited()
     assert other.dirty
+
+
+@pytest.mark.asyncio
+async def test_default_refresh_waits_after_http_reply_timeout(transport, target, monkeypatch):
+    from transport.plugin_hub import PluginHub
+
+    # The websocket accepted the refresh, but the synchronous import outlived the reply budget.
+    socket = AsyncMock()
+    monkeypatch.setattr(PluginHub, "_get_connection", AsyncMock(return_value=socket))
+    monkeypatch.setattr(PluginHub, "_lock", asyncio.Lock())
+    monkeypatch.setattr(PluginHub, "_pending", {})
+    monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 0.01)
+    send, get_state = transport
+    send.return_value = await PluginHub.send_command("session", "refresh_unity", {})
+
+    result = await mod.refresh_unity(target)
+
+    socket.send_json.assert_awaited_once()
+    get_state.assert_awaited_once()
+    assert result.success and result.data["ready_confirmed"]
+    assert not PluginHub._pending
+
+
+@pytest.mark.asyncio
+async def test_superseded_no_wait_compile_keeps_pending_changes(transport, target, monkeypatch):
+    from services.state.external_changes_scanner import ExternalChangesState
+
+    send, get_state = transport
+    send.return_value = {"success": False, "error": "Unity plugin session A superseded by B", "hint": "retry"}
+    state = ExternalChangesState(dirty=True)
+    monkeypatch.setitem(mod.external_changes_scanner._states, "Game@aaaa", state)
+
+    result = await mod.refresh_unity(target, compile="request", wait_for_ready=False)
+
+    get_state.assert_not_awaited()
+    assert not result.success and result.hint == "retry"
+    assert state.dirty

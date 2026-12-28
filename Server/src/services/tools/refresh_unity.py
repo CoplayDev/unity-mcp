@@ -221,15 +221,17 @@ async def refresh_unity(
 
         # A retry hint alone also covers connection and send failures. Only
         # recover a lost reply, without re-sending a compile request (#577).
-        lost_reply = is_connection_lost_after_send(response_dict) or "superseded by" in err
-        if compile == "request" and (
-            lost_reply or "timeout" in err or _extract_response_reason(response_dict) == "reloading"
-        ):
-            recovered_from_disconnect = True
-        elif wait_for_ready and hint == "retry" and lost_reply:
-            recovered_from_disconnect = True
-        else:
+        reason = _extract_response_reason(response_dict)
+        lost_reply = is_connection_lost_after_send(response_dict) or reason == "response_timeout"
+        compile_disconnect = compile == "request" and (
+            lost_reply or (hint != "retry" and ("timeout" in err or reason == "reloading"))
+        )
+        can_poll = wait_for_ready and unity_instance and hint == "retry" and (
+            lost_reply or "superseded by" in err
+        )
+        if not (compile_disconnect or can_poll):
             return MCPResponse(**response_dict)
+        recovered_from_disconnect = True
 
     # Optional server-side wait loop (defensive): if Unity tool doesn't wait or returns quickly,
     # poll the canonical editor_state resource until ready or timeout.
@@ -249,7 +251,7 @@ async def refresh_unity(
                 data={"timeout": True, "wait_seconds": 60.0},
             )
 
-    if unity_instance:
+    if unity_instance and (not recovered_from_disconnect or ready_confirmed):
         external_changes_scanner.clear_dirty(unity_instance)
 
     if not wait_for_ready and not recovered_from_disconnect:
