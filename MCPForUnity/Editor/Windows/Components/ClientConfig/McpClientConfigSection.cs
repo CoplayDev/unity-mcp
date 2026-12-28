@@ -414,7 +414,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                             projectDir, claudePath, pathPrepend,
                             useHttpTransport, httpUrl,
                             uvxPath, fromArgs, packageName, uvxDevFlags,
-                            apiKey, serverTransport, allowInsecureRemoteHttp);
+                            apiKey, serverTransport, allowInsecureRemoteHttp, unregister: isCurrentlyConfigured);
                     }
                     return (success: true, error: (string)null);
                 }

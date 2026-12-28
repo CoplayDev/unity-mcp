@@ -134,8 +134,16 @@ namespace MCPForUnityTests.Editor.Services
         [TestCase("https://example.org/mcp", "current", " --header \"X-API-Key: current\"")]
         public void ClaudeRegistration_PreservesHttpCommandAndOptionalHeader(string url, string key, string header)
         {
-            Assert.AreEqual($"mcp add --scope local --transport http UnityMCP {url}{header}",
+            Assert.AreEqual($"mcp add --scope local --transport http UnityMCP \"{url}\"{header}",
                 ClaudeCodeConfigurator.BuildHttpRegistrationArgs(url, key, key != null, false, "claude"));
+        }
+
+        [Test]
+        public void ClaudeRegistration_EncodesSpacesAndQuotesAsOneEndpoint()
+        {
+            var args = ClaudeCodeConfigurator.BuildHttpRegistrationArgs(
+                "https://example.org/my path/a\"b/mcp", null, true, false, "claude");
+            Assert.AreEqual("mcp add --scope local --transport http UnityMCP \"https://example.org/my%20path/a%22b/mcp\"", args);
         }
 
         [Test]

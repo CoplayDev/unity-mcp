@@ -903,14 +903,15 @@ namespace MCPForUnity.Editor.Clients
             string apiKey,
             Models.ConfiguredTransport serverTransport)
             => ConfigureWithCapturedValues(projectDir, claudePath, pathPrepend, useHttpTransport, httpUrl,
-                uvxPath, fromArgs, packageName, uvxDevFlags, apiKey, serverTransport, allowInsecureRemoteHttp: false);
+                uvxPath, fromArgs, packageName, uvxDevFlags, apiKey, serverTransport, allowInsecureRemoteHttp: false,
+                unregister: client.status == McpStatus.Configured);
 
         internal void ConfigureWithCapturedValues(
             string projectDir, string claudePath, string pathPrepend, bool useHttpTransport, string httpUrl,
             string uvxPath, string fromArgs, string packageName, string uvxDevFlags,
-            string apiKey, Models.ConfiguredTransport serverTransport, bool allowInsecureRemoteHttp)
+            string apiKey, Models.ConfiguredTransport serverTransport, bool allowInsecureRemoteHttp, bool unregister)
         {
-            if (client.status == McpStatus.Configured)
+            if (unregister)
             {
                 UnregisterWithCapturedValues(projectDir, claudePath, pathPrepend);
             }
@@ -934,7 +935,7 @@ namespace MCPForUnity.Editor.Clients
             if (remote && !HttpEndpointUtility.IsRemoteUrlAllowed(uri, allowInsecureRemoteHttp, out string error))
                 throw new InvalidOperationException(error);
 
-            string args = $"mcp add --scope local --transport http UnityMCP {httpUrl}";
+            string args = $"mcp add --scope local --transport http UnityMCP \"{uri.AbsoluteUri}\"";
             if (!remote || string.IsNullOrEmpty(apiKey)) return args;
 
             bool windows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
