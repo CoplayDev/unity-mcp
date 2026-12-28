@@ -9,6 +9,8 @@ import socket
 import struct
 import threading
 import time
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -128,27 +130,22 @@ def test_discovery_drops_instance_once_unity_closes_the_connection(bridge):
     assert pool.discover_all_instances(force_refresh=True) == []
 
 
-def test_is_connected_does_not_race_with_connect(bridge):
-    """connect() reads the handshake from the same socket, so the check must not run alongside it."""
-    connection = UnityConnectionPool().get_connection()
+def test_is_connected_does_not_race_with_connect(bridge: SingleClientBridge) -> None:
+    """Discovery must skip a busy connection even before the socket exists."""
+    conn = unity_connection.UnityConnection(port=bridge.port)
+    dial = socket.create_connection
     seen: list[bool] = []
 
-    with connection._conn_lock:  # another thread is connecting
-        assert connection.is_connected()
+    def check_during_dial(address: tuple[str, int], timeout: float) -> socket.socket:
+        check = threading.Thread(target=lambda: seen.append(conn.is_connected()))
+        check.start()
+        check.join(3)
+        assert seen == [True]
+        return dial(address, timeout)
 
-    original = connection.sock
-
-    class Probe:
-        def __getattr__(self, name):
-            seen.append(connection._conn_lock.locked())
-            return getattr(original, name)
-
-    connection.sock = Probe()
-    try:
-        assert connection.is_connected()
-    finally:
-        connection.sock = original
-    assert seen and all(seen), "connect() could start while the socket was being checked"
+    with patch.object(socket, "create_connection", check_during_dial):
+        assert conn.connect()
+    conn.disconnect()
 
 
 def test_retry_never_follows_a_port_to_another_project(bridge, tmp_path, monkeypatch):
@@ -207,7 +204,9 @@ def test_handshake_rechecks_port_owner_even_if_old_status_remains(bridge, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_cached_reload_returns_retry_without_reconnecting(bridge, tmp_path, monkeypatch) -> None:
+async def test_cached_reload_returns_retry_without_reconnecting(
+    bridge: SingleClientBridge, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     pool = UnityConnectionPool()
     monkeypatch.setattr(unity_connection, "_unity_connection_pool", pool)
     conn = pool.get_connection()
@@ -215,14 +214,17 @@ async def test_cached_reload_returns_retry_without_reconnecting(bridge, tmp_path
     status.mkdir()
     (status / "unity-mcp-status-abc123.json").write_text('{"reloading":true}')
     assert unity_connection._is_reloading_response(conn.send_command("get_editor_state", {}))
-    bridge.close()
 
-    response = await unity_connection.async_send_command_with_retry("get_editor_state", {}, max_retries=0)
+    with patch.object(socket, "create_connection", side_effect=ConnectionRefusedError) as dial:
+        response = await unity_connection.async_send_command_with_retry("get_editor_state", {}, max_retries=0)
+    dial.assert_not_called()
     assert response.hint == "retry"
     assert conn.sock is None
 
 
-def test_handshake_checks_the_socket_even_if_retry_updates_cached_port(bridge, tmp_path, monkeypatch) -> None:
+def test_handshake_checks_the_socket_even_if_retry_updates_cached_port(
+    bridge: SingleClientBridge, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     conn = UnityConnectionPool().get_connection()
     conn.disconnect()
     bridge.finish_command.set()

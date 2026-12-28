@@ -12,7 +12,7 @@ import socket
 import struct
 import threading
 import time
-from typing import Any
+from typing import Any, Iterator
 
 from models.models import MCPResponse, UnityInstanceInfo
 from transport.legacy.stdio_port_registry import stdio_port_registry
@@ -40,8 +40,8 @@ class UnityConnection:
         """Set port from discovery if not explicitly provided"""
         if self.port is None:
             self.port = stdio_port_registry.get_port(self.instance_id)
-        self._io_lock = threading.Lock()
-        self._conn_lock = threading.Lock()
+        # A command owns this socket from the handshake through failure cleanup.
+        self._conn_lock = threading.RLock()
         self._needs_tool_resync = False  # Set True after reconnection
 
     def _prepare_socket(self, sock: socket.socket) -> None:
@@ -140,9 +140,6 @@ class UnityConnection:
         """Keep discovery off a port while the connection or command is active."""
         if not self._conn_lock.acquire(blocking=False):
             return True
-        if not self._io_lock.acquire(blocking=False):
-            self._conn_lock.release()
-            return True
         try:
             sock = self.sock
             if sock is None:
@@ -158,14 +155,21 @@ class UnityConnection:
         except (OSError, ValueError):
             return False
         finally:
-            self._io_lock.release()
             self._conn_lock.release()
 
-    def _ensure_live_connection(self) -> None:
-        """Discard sockets closed by Unity before attempting a write."""
-        if self.sock and not self.is_connected():
-            logger.debug("Stale socket detected; will reconnect on next send")
-            self.disconnect()
+    @contextlib.contextmanager
+    def _command_io(self, deadline: float | None) -> Iterator[None]:
+        """Close a failed socket before another command can reuse it."""
+        with self._conn_lock:
+            if self.sock and not self.is_connected():
+                self.disconnect()
+            if not self.connect(self._cap_to_deadline(config.connection_timeout, deadline)):
+                raise ConnectionError("Could not connect to Unity")
+            try:
+                yield
+            except Exception:
+                self.disconnect()
+                raise
 
     def _read_exact(self, sock: socket.socket, count: int) -> bytes:
         data = bytearray()
@@ -346,9 +350,8 @@ class UnityConnection:
         try:
             status = read_status_file(target_hash)
             if status and (status.get('reloading') or status.get('reason') == 'reloading'):
-                # Reload invalidates the socket; drop it under the I/O lock so this
-                # close is serialized against the send/recv block, then reconnect next call.
-                with self._io_lock:
+                # Do not interrupt another command's handshake or pending reply.
+                with self._conn_lock:
                     self.disconnect()
                 return MCPResponse(
                     success=False,
@@ -367,15 +370,6 @@ class UnityConnection:
                     f"Command '{command_type}' exceeded total deadline of "
                     f"{total_timeout:.1f}s (connection wedged or Unity unresponsive)")
             try:
-                # Discard stale sockets left over from a previous domain reload
-                # so we reconnect instead of writing to a dead connection.
-                self._ensure_live_connection()
-                # Ensure connected (handshake occurs within connect())
-                t_conn_start = time.time()
-                if not self.connect(self._cap_to_deadline(config.connection_timeout, deadline)):
-                    raise ConnectionError("Could not connect to Unity")
-                logger.info("[TIMING-STDIO] connect took %.3fs command=%s", time.time() - t_conn_start, command_type)
-
                 # Build payload
                 if command_type == 'ping':
                     payload = b'ping'
@@ -385,8 +379,9 @@ class UnityConnection:
                         'params': params,
                     }).encode('utf-8')
 
-                # Send/receive are serialized to protect the shared socket
-                with self._io_lock:
+                t_conn_start = time.time()
+                with self._command_io(deadline):
+                    logger.info("[TIMING-STDIO] connect took %.3fs command=%s", time.time() - t_conn_start, command_type)
                     mode = 'framed' if self.use_framing else 'legacy'
                     with contextlib.suppress(Exception):
                         logger.debug(
@@ -422,30 +417,33 @@ class UnityConnection:
                         if restore_timeout is not None:
                             self.sock.settimeout(restore_timeout)
 
-                # Parse
-                if command_type == 'ping':
-                    resp = json.loads(response_data.decode('utf-8'))
-                    if resp.get('status') == 'success' and resp.get('result', {}).get('message') == 'pong':
-                        return {"message": "pong"}
-                    raise Exception("Ping unsuccessful")
+                    # Parse
+                    if command_type == 'ping':
+                        resp = json.loads(response_data.decode('utf-8'))
+                        if resp.get('status') == 'success' and resp.get('result', {}).get('message') == 'pong':
+                            return {"message": "pong"}
+                        raise Exception("Ping unsuccessful")
 
-                resp = json.loads(response_data.decode('utf-8'))
-                if resp.get('status') == 'error':
-                    err = resp.get('error') or resp.get(
-                        'message', 'Unknown Unity error')
-                    raise Exception(err)
-                return resp.get('result', {})
+                    resp = json.loads(response_data.decode('utf-8'))
+                    if resp.get('status') == 'error':
+                        err = resp.get('error') or resp.get(
+                            'message', 'Unknown Unity error')
+                        raise Exception(err)
+                    return resp.get('result', {})
             except Exception as e:
                 logger.warning(
                     f"Unity communication attempt {attempt+1} failed: {e}")
-                self.disconnect()
                 try:
                     if not self.instance_id:
                         stdio_port_registry.get_instances(force_refresh=True)
                     port = stdio_port_registry.get_port(self.instance_id)
-                    with self._conn_lock:
-                        if self.sock is None:  # Another command may have reconnected.
-                            self.port = port
+                    # A later command may already be waiting for its reply.
+                    if self._conn_lock.acquire(blocking=False):
+                        try:
+                            if self.sock is None:
+                                self.port = port
+                        finally:
+                            self._conn_lock.release()
                 except Exception as de:
                     logger.debug(f"Port discovery failed: {de}")
 
