@@ -35,21 +35,23 @@ namespace MCPForUnityTests.Editor.Windows
         public IEnumerator FocusRequests_JoinOneWorker_KeepEditorUpdating_AndUseCache()
         {
             var refresh = new EditorAsyncRefresh<int>(window.rootVisualElement, 30);
-            int started = 0, applied = 0, applyThread = 0;
+            int started = 0, applied = 0, applyThread = 0, failures = 0;
             int mainThread = Thread.CurrentThread.ManagedThreadId;
             Func<int> work = () => { Interlocked.Increment(ref started); release.Wait(5000); return 7; };
             Action<int, bool> apply = (value, fresh) => { applied = value; applyThread = Thread.CurrentThread.ManagedThreadId; };
-            for (int i = 0; i < 20; i++) refresh.Request("same", work, apply, () => true);
+            void Request() => refresh.Request("same", work, apply, () => true, onFailure: _ => failures++);
+            for (int i = 0; i < 20; i++) Request();
             yield return WaitFor(() => Volatile.Read(ref started) == 1);
-            int updates = 0;
-            for (int i = 0; i < 5; i++) { yield return null; updates++; }
-            Assert.AreEqual(5, updates);
+            for (int i = 0; i < 5; i++) yield return null;
             Assert.AreEqual(0, applied, "A result was applied before work finished.");
             Assert.AreEqual(1, started);
             release.Set();
             yield return WaitFor(() => applied == 7);
             Assert.AreEqual(mainThread, applyThread);
-            for (int i = 0; i < 20; i++) refresh.Request("same", work, apply, () => true);
+            applied = 0;
+            for (int i = 0; i < 20; i++) Request();
+            Assert.AreEqual(7, applied, "The cached answer was not applied synchronously.");
+            Assert.AreEqual(0, failures);
             Assert.AreEqual(1, started, "Focus bypassed the successful-result TTL.");
         }
 
@@ -251,20 +253,6 @@ namespace MCPForUnityTests.Editor.Windows
                 onFailure: _ => failures++);
             release.Set();
             yield return WaitFor(() => applied == 2);
-            Assert.AreEqual(0, failures);
-        }
-
-        [UnityTest]
-        public IEnumerator SuccessfulWorkAndCache_DoNotNotifyFailureHandler()
-        {
-            var refresh = new EditorAsyncRefresh<int>(window.rootVisualElement, 30);
-            int failures = 0, applied = 0;
-            refresh.Request("success", () => 7, (value, _) => applied = value, () => true,
-                onFailure: _ => failures++);
-            yield return WaitFor(() => applied == 7);
-            refresh.Request("success", () => 8, (value, _) => applied = value, () => true,
-                onFailure: _ => failures++);
-            Assert.AreEqual(7, applied);
             Assert.AreEqual(0, failures);
         }
 

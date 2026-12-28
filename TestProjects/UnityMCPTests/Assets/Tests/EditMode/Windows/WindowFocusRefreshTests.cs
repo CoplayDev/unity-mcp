@@ -107,12 +107,16 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [UnityTest]
-        public IEnumerator AdvancedRefresh_ReturnsBeforeSlowExecutableValidation()
+        public IEnumerator AdvancedRefresh_ReturnsBeforeSlowValidation_AndUpdatesFieldsSilently()
         {
             var paths = new SlowPathResolver();
             MCPServiceLocator.Register<IPathResolverService>(paths);
             var root = CreateRoot("Advanced", "McpAdvancedSection");
             var section = UninitializedSection<McpAdvancedSection>(root);
+            int callbacks = 0;
+            root.Q<TextField>("git-url-override").RegisterValueChangedCallback(_ => callbacks++);
+            root.Q<Toggle>("debug-logs-toggle").RegisterValueChangedCallback(_ => callbacks++);
+            root.Q<TextField>("deploy-source-path").RegisterValueChangedCallback(_ => callbacks++);
             int mainThread = Thread.CurrentThread.ManagedThreadId;
             var watch = Stopwatch.StartNew();
             section.UpdatePathOverrides();
@@ -122,19 +126,6 @@ namespace MCPForUnityTests.Editor.Windows
             while (!paths.validationCompleted && EditorApplication.timeSinceStartup < deadline) yield return null;
             Assert.IsTrue(paths.validationCompleted, "Asynchronous validation did not finish.");
             Assert.AreNotEqual(mainThread, paths.validationThreadId, "Executable validation ran on the UI thread.");
-        }
-
-        [UnityTest]
-        public IEnumerator AdvancedRefresh_UsesSilentDisplayUpdates_AndDoesNotNormalizeStoredSource()
-        {
-            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver());
-            var root = CreateRoot("Advanced", "McpAdvancedSection");
-            var section = UninitializedSection<McpAdvancedSection>(root);
-            int callbacks = 0;
-            root.Q<TextField>("git-url-override").RegisterValueChangedCallback(_ => callbacks++);
-            root.Q<Toggle>("debug-logs-toggle").RegisterValueChangedCallback(_ => callbacks++);
-            root.Q<TextField>("deploy-source-path").RegisterValueChangedCallback(_ => callbacks++);
-            section.UpdatePathOverrides();
             yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<TextField>("uv-path-override").value == "fixture-uvx");
             Assert.AreEqual(0, callbacks);
             Assert.AreEqual(fixtureDir, EditorPrefs.GetString(EditorPrefKeys.GitUrlOverride), "Read-only refresh normalized a preference.");
@@ -580,7 +571,7 @@ namespace MCPForUnityTests.Editor.Windows
         {
             if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
                 Assert.Ignore("Dropdown changes require a live Editor panel.");
-            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver());
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0));
             EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, true);
             var first = WithConfig(new FixtureJsonClient("First"), StdioJson("uvx"));
             var second = WithConfig(new FixtureJsonClient("Second"), "{}");
@@ -631,7 +622,7 @@ namespace MCPForUnityTests.Editor.Windows
         [UnityTest]
         public IEnumerator SettingChangedDuringACheck_IsCheckedAgainWithoutAnotherFocus()
         {
-            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver());
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0));
             ShowClient(WithConfig(new FixtureJsonClient(), "{}"), out var root);
             EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8099");
             yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<TextField>("config-json").value.Contains("8099"));
@@ -676,9 +667,7 @@ namespace MCPForUnityTests.Editor.Windows
         {
             var paths = new SlowPathResolver(delay: 0);
             MCPServiceLocator.Register<IPathResolverService>(paths);
-            var root = CreateRoot("Connection", "McpConnectionSection");
-            var section = UninitializedSection<McpConnectionSection>(root);
-            InitializeLocalTransport(root);
+            var section = CreateLocalConnection(out var root);
             var command = root.Q<TextField>("http-server-command");
             var copy = root.Q<Button>("copy-http-server-command-button");
             section.UpdateHttpServerCommandDisplay();
@@ -698,11 +687,9 @@ namespace MCPForUnityTests.Editor.Windows
         [UnityTest]
         public IEnumerator EndingTheSessionDuringACommandCheck_StillShowsTheCommand()
         {
-            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver());
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0));
             MCPServiceLocator.Register<IBridgeControlService>(new FixtureBridge { Running = true });
-            var root = CreateRoot("Connection", "McpConnectionSection");
-            var section = UninitializedSection<McpConnectionSection>(root);
-            InitializeLocalTransport(root);
+            var section = CreateLocalConnection(out var root);
             section.LocalServerProbe = _ => false;
             section.UpdateHttpServerCommandDisplay();
             typeof(McpConnectionSection).GetMethod("OnConnectionToggleClicked", BindingFlags.Instance | BindingFlags.NonPublic)
@@ -716,9 +703,7 @@ namespace MCPForUnityTests.Editor.Windows
             var server = new ReplacedServer();
             MCPServiceLocator.Register<IServerManagementService>(server);
             MCPServiceLocator.Register<IBridgeControlService>(new FixtureBridge());
-            var root = CreateRoot("Connection", "McpConnectionSection");
-            var section = UninitializedSection<McpConnectionSection>(root);
-            InitializeLocalTransport(root);
+            var section = CreateLocalConnection(out var root);
             section.UpdateConnectionStatus();
             var button = root.Q<Button>("start-http-server-button");
             yield return EditorAsyncRefreshTests.WaitFor(() => button.text == "Stop Server");
@@ -734,9 +719,7 @@ namespace MCPForUnityTests.Editor.Windows
             var server = new ReplacedServer();
             MCPServiceLocator.Register<IServerManagementService>(server);
             MCPServiceLocator.Register<IBridgeControlService>(new FixtureBridge());
-            var root = CreateRoot("Connection", "McpConnectionSection");
-            var section = UninitializedSection<McpConnectionSection>(root);
-            InitializeLocalTransport(root);
+            var section = CreateLocalConnection(out var root);
             section.LocalServerProbe = _ => false;
             for (int i = 0; i < 5; i++) section.UpdateConnectionStatus();
             Assert.AreEqual(1, server.Probes, "The replaced service was asked again before its first answer was shown.");
@@ -755,9 +738,7 @@ namespace MCPForUnityTests.Editor.Windows
             var server = new ReplacedServer();
             MCPServiceLocator.Register<IServerManagementService>(server);
             MCPServiceLocator.Register<IBridgeControlService>(new FixtureBridge());
-            var root = CreateRoot("Connection", "McpConnectionSection");
-            var section = UninitializedSection<McpConnectionSection>(root);
-            InitializeLocalTransport(root);
+            var section = CreateLocalConnection(out var root);
             section.UpdateConnectionStatus();
             EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8099");
             for (int i = 0; i < 5; i++) section.UpdateConnectionStatus();
@@ -770,9 +751,7 @@ namespace MCPForUnityTests.Editor.Windows
         {
             MCPServiceLocator.Register<IServerManagementService>(
                 new ServerManagementService(null, commandBuilder: new ReplacedCommandBuilder()));
-            var root = CreateRoot("Connection", "McpConnectionSection");
-            var section = UninitializedSection<McpConnectionSection>(root);
-            InitializeLocalTransport(root);
+            var section = CreateLocalConnection(out var root);
             section.UpdateHttpServerCommandDisplay();
             Assert.AreEqual("package builder command", root.Q<TextField>("http-server-command").value);
         }
@@ -782,11 +761,7 @@ namespace MCPForUnityTests.Editor.Windows
         {
             var bridge = new FixtureBridge { Running = true };
             MCPServiceLocator.Register<IBridgeControlService>(bridge);
-            var root = CreateRoot("Connection", "McpConnectionSection");
-            var section = UninitializedSection<McpConnectionSection>(root);
-            var field = root.Q<EnumField>("transport-dropdown");
-            var enumType = typeof(McpConnectionSection).GetNestedType("TransportProtocol", BindingFlags.NonPublic);
-            field.Init((Enum)Enum.Parse(enumType, "HTTPLocal"));
+            var section = CreateLocalConnection(out _);
             int mainThread = Thread.CurrentThread.ManagedThreadId, probeThread = 0;
             section.LocalServerProbe = _ => { probeThread = Thread.CurrentThread.ManagedThreadId; Thread.Sleep(500); return false; };
             var watch = Stopwatch.StartNew();
@@ -809,9 +784,7 @@ namespace MCPForUnityTests.Editor.Windows
         {
             var bridge = new FixtureBridge { Running = true };
             MCPServiceLocator.Register<IBridgeControlService>(bridge);
-            var root = CreateRoot("Connection", "McpConnectionSection");
-            var section = UninitializedSection<McpConnectionSection>(root);
-            InitializeLocalTransport(root);
+            var section = CreateLocalConnection(out _);
             int probes = 0;
             int confirm = McpConnectionSection.OrphanedSessionDownPollThreshold + 1;
             // Recover on the first confirmation, then stay offline for the next streak.
@@ -865,13 +838,11 @@ namespace MCPForUnityTests.Editor.Windows
         [UnityTest]
         public IEnumerator CommandRefresh_DoesNotRestoreCommandAfterLanPolicyWasDisabled()
         {
-            var paths = new SlowPathResolver();
+            var paths = new SlowPathResolver(delay: 0);
             MCPServiceLocator.Register<IPathResolverService>(paths);
             EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://0.0.0.0:8080");
             EditorPrefs.SetBool(EditorPrefKeys.AllowLanHttpBind, true);
-            var root = CreateRoot("Connection", "McpConnectionSection");
-            var section = UninitializedSection<McpConnectionSection>(root);
-            InitializeLocalTransport(root);
+            var section = CreateLocalConnection(out var root);
             section.UpdateHttpServerCommandDisplay();
             EditorPrefs.SetBool(EditorPrefKeys.AllowLanHttpBind, false);
             section.UpdateHttpServerCommandDisplay();
@@ -891,7 +862,9 @@ namespace MCPForUnityTests.Editor.Windows
             var manager = new TransportManager();
             manager.Configure(() => transport, () => transport);
             MCPServiceLocator.Register<TransportManager>(manager);
-            yield return EditorAsyncRefreshTests.WaitFor(() => manager.StartAsync(TransportMode.Http).IsCompleted);
+            var started = manager.StartAsync(TransportMode.Http);
+            yield return EditorAsyncRefreshTests.WaitFor(() => started.IsCompleted);
+            Assert.IsTrue(started.Result);
             var root = CreateRoot("Connection", "McpConnectionSection");
             var section = UninitializedSection<McpConnectionSection>(root);
             string reportedHealth = null;
@@ -934,13 +907,16 @@ namespace MCPForUnityTests.Editor.Windows
             var all = Task.WhenAll(tasks);
             yield return EditorAsyncRefreshTests.WaitFor(() => all.IsCompleted);
             Assert.IsFalse(all.IsFaulted, "A built-in display read a Unity API on its worker.");
-            foreach (var client in clients)
+            for (int i = 0; i < clients.Length; i++)
             {
+                var client = clients[i];
                 Assert.AreEqual(McpStatus.NotConfigured, client.Status, client.Id);
                 Assert.AreEqual(ConfiguredTransport.Unknown, client.ConfiguredTransport, client.Id);
                 Assert.IsFalse(File.Exists(client.Client.macConfigPath), "Refresh created a client configuration.");
+                string snippet = all.Result[i].Snippet;
+                Assert.IsNotEmpty(snippet, client.Id);
+                StringAssert.DoesNotContain("Configuration not available", snippet, client.Id);
             }
-            foreach (var result in all.Result) Assert.IsNotEmpty(result.Snippet);
             Assert.AreEqual(0, paths.synchronousPathCalls);
         }
 
@@ -988,10 +964,13 @@ namespace MCPForUnityTests.Editor.Windows
             return new McpClientConfigSection(root, new[] { client });
         }
 
-        private static void InitializeLocalTransport(VisualElement root)
+        private McpConnectionSection CreateLocalConnection(out VisualElement root)
         {
+            root = CreateRoot("Connection", "McpConnectionSection");
+            var section = UninitializedSection<McpConnectionSection>(root);
             var type = typeof(McpConnectionSection).GetNestedType("TransportProtocol", BindingFlags.NonPublic);
             root.Q<EnumField>("transport-dropdown").Init((Enum)Enum.Parse(type, "HTTPLocal"));
+            return section;
         }
 
         private VisualElement CreateRoot(string directory, string name)
