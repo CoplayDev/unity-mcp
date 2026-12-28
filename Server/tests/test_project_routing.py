@@ -64,6 +64,10 @@ async def test_list_tools_exposes_optional_per_call_target(local_hub: PluginRegi
         assert "unity_instance" in schemas["execute_custom_tool"]["properties"]
         assert schemas["custom"]["properties"]["unity_instance"]["default"] == "custom"
         assert "unity_instance" not in (await server.get_tool("target")).parameters["properties"]
+        # Session metadata is available even with two editors and no selection.
+        groups = await client.call_tool("manage_tools", {"action": "list_groups"})
+        assert any(group["name"] == "core" and group["enabled"] for group in groups.data["groups"])
+
         await client.call_tool("set_active_instance", {"instance": "Game@aaaa"})
         result = await client.call_tool("target", {"action": "read", "unity_instance": "bbbb"})
         assert result.data == "read:Game@bbbb"
