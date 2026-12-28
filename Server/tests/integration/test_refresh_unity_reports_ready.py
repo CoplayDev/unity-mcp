@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 
+from services.state.external_changes_scanner import ExternalChangesState
 from services.tools import refresh_unity as mod
 
 from .test_helpers import DummyContext
@@ -128,8 +129,6 @@ async def test_stale_snapshot_does_not_confirm_readiness_or_force_a_timeout(tran
     {"error": "TimeoutError", "hint": "retry"},
 ])
 async def test_failed_dispatch_preserves_error_and_dirty_state(transport, monkeypatch, target, failure):
-    from services.state.external_changes_scanner import ExternalChangesState
-
     send, get_state = transport
     send.return_value = {"success": False, **failure}
     state = ExternalChangesState(dirty=True)
@@ -147,8 +146,6 @@ async def test_failed_dispatch_preserves_error_and_dirty_state(transport, monkey
 
 @pytest.mark.asyncio
 async def test_refresh_without_a_bound_target_cannot_confirm_a_new_default(transport, monkeypatch):
-    from services.state.external_changes_scanner import ExternalChangesState
-
     # A accepted the request, but the only connected editor is now B.
     _, get_state = transport
     monkeypatch.setattr(mod.editor_state, "infer_single_instance_id", AsyncMock(return_value="Other@bbbb"))
@@ -174,19 +171,21 @@ async def test_default_refresh_waits_after_http_reply_timeout(transport, target,
     monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 0.01)
     send, get_state = transport
     send.return_value = await PluginHub.send_command("session", "refresh_unity", {})
+    state = ExternalChangesState(dirty=True)
+    monkeypatch.setitem(mod.external_changes_scanner._states, "Game@aaaa", state)
 
     result = await mod.refresh_unity(target)
 
     socket.send_json.assert_awaited_once()
     get_state.assert_awaited_once()
     assert result.success and result.data["ready_confirmed"]
+    assert state.dirty and result.data["reason"] == "response_timeout"
+    assert "did not confirm" in result.message
     assert not PluginHub._pending
 
 
 @pytest.mark.asyncio
 async def test_superseded_no_wait_compile_keeps_pending_changes(transport, target, monkeypatch):
-    from services.state.external_changes_scanner import ExternalChangesState
-
     send, get_state = transport
     send.return_value = {"success": False, "error": "Unity plugin session A superseded by B", "hint": "retry"}
     state = ExternalChangesState(dirty=True)
