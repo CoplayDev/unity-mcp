@@ -73,14 +73,14 @@ def batch_run(file: str, parallel: bool, fail_fast: bool):
     click.echo(format_output(result, config.format))
 
     if isinstance(result, dict):
-        results = result.get("data", {}).get("results", [])
-        succeeded = sum(1 for r in results if r.get("success"))
+        results = (result.get("data") or {}).get("results") or []
+        succeeded = sum(1 for r in results if r.get("callSucceeded"))
         failed = len(results) - succeeded
 
-        if failed == 0:
+        if result.get("success"):
             print_success(
                 f"All {succeeded} commands completed successfully")
-        else:
+        elif results:
             print_info(f"{succeeded} succeeded, {failed} failed")
 
 

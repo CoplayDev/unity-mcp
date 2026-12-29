@@ -17,6 +17,27 @@ class UnityConnectionError(Exception):
     pass
 
 
+class UnityReply(dict):
+    """Unity's reply as /api/command returns it: ``{"status", "result": {"success", "data", ...}}``.
+
+    The contents stay as received, because ``--format json`` prints them. Reading a key that
+    the envelope lacks looks it up in ``result``, so ``reply.get("success")`` is the tool's
+    own answer and not always ``None``.
+    """
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def __missing__(self, key: Any) -> Any:
+        inner = dict.get(self, "result")
+        if isinstance(inner, dict):
+            return inner[key]
+        raise KeyError(key)
+
+
 F = TypeVar("F", bound=Callable[..., Any])
 
 
@@ -113,7 +134,8 @@ async def send_command(
             if cfg.verbose:
                 click.echo(f"< {response.status_code} {response.text}", err=True)
             response.raise_for_status()
-            return response.json()
+            reply = response.json()
+            return UnityReply(reply) if isinstance(reply, dict) else reply
     except httpx.ConnectError as e:
         raise UnityConnectionError(
             f"Cannot connect to Unity MCP server at {cfg.host}:{cfg.port}. "

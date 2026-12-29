@@ -41,7 +41,7 @@ def create_canvas(name: str, render_mode: str):
         "name": name,
     }, config)
 
-    if not (result.get("success") or result.get("data") or result.get("result")):
+    if not result.get("success"):
         click.echo(format_output(result, config.format))
         return
 
@@ -53,7 +53,7 @@ def create_canvas(name: str, render_mode: str):
             "target": name,
             "componentType": component,
         }, config)
-        if not (comp_result.get("success") or comp_result.get("data")):
+        if not comp_result.get("success"):
             failed_components.append((component, comp_result.get("error", "Unknown error")))
 
     if failed_components:
@@ -112,7 +112,7 @@ def create_text(name: str, parent: str, text: str, position: tuple):
         "position": list(position),
     }, config)
 
-    if not (result.get("success") or result.get("data") or result.get("result")):
+    if not result.get("success"):
         click.echo(format_output(result, config.format))
         return
 
@@ -165,7 +165,7 @@ def create_button(name: str, parent: str, text: str):  # text current placeholde
         "parent": parent,
     }, config)
 
-    if not (result.get("success") or result.get("data") or result.get("result")):
+    if not result.get("success"):
         click.echo(format_output(result, config.format))
         return
 
@@ -233,7 +233,7 @@ def create_image(name: str, parent: str, sprite: Optional[str]):
         "parent": parent,
     }, config)
 
-    if not (result.get("success") or result.get("data") or result.get("result")):
+    if not result.get("success"):
         click.echo(format_output(result, config.format))
         return
 

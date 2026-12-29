@@ -178,23 +178,25 @@ def create(
     result = run_command("manage_gameobject", params, config)
 
     # Add components separately since componentsToAdd doesn't work
-    if components and (result.get("success") or result.get("data") or result.get("result")):
+    if components and result.get("success"):
         component_list = [c.strip() for c in components.split(",")]
         failed_components = []
         for component in component_list:
             try:
-                run_command("manage_components", {
+                added = run_command("manage_components", {
                     "action": "add",
                     "target": name,
                     "componentType": component,
                 }, config)
+                if not added.get("success"):
+                    failed_components.append(component)
             except UnityConnectionError:
                 failed_components.append(component)
         if failed_components:
             print_warning(f"Failed to add components: {', '.join(failed_components)}")
 
     click.echo(format_output(result, config.format))
-    if result.get("success") or result.get("result"):
+    if result.get("success"):
         print_success(f"Created GameObject '{name}'")
 
 

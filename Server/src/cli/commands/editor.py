@@ -360,7 +360,7 @@ def run_tests(mode: str, async_mode: bool, wait: Optional[int], details: bool, f
     result = run_command("run_tests", params, config)
 
     # For async mode, just show job ID
-    if async_mode and result.get("success"):
+    if async_mode and config.format != "json" and result.get("success"):
         job_id = result.get("data", {}).get("job_id")
         if job_id:
             click.echo(f"Test job started: {job_id}")

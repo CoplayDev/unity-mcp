@@ -1,0 +1,125 @@
+"""The CLI must read Unity's reply in the shape /api/command returns it.
+
+TransportCommandDispatcher.cs wraps every tool result in {"status": "success", "result": ...},
+also when the tool itself failed. These tests fake the HTTP response, not run_command.
+"""
+
+import io
+import json
+import sys
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from click.testing import CliRunner
+
+from cli.main import cli
+from cli.utils import config as cli_config
+from cli.utils.output import print_success
+
+
+def _ok(data=None):
+    return {"status": "success", "result": {"success": True, "message": "ok", "data": data or {}}}
+
+
+def _refused(error, data=None):
+    return {"status": "success", "result": {"success": False, "code": error, "error": error, "data": data}}
+
+
+@pytest.fixture(autouse=True)
+def default_config(monkeypatch):
+    monkeypatch.setattr(cli_config, "_config", cli_config.CLIConfig())
+
+
+@pytest.fixture
+def unity():
+    """Run a CLI command against canned /api/command bodies; returns (result, payloads sent)."""
+    def run(args, answer):
+        sent = []
+
+        async def post(url, json, timeout):
+            sent.append(json)
+            response = MagicMock(status_code=200)
+            response.json.return_value = answer(json["type"], json["params"])
+            return response
+
+        with patch("httpx.AsyncClient") as client:
+            client.return_value.__aenter__.return_value.post = AsyncMock(side_effect=post)
+            return CliRunner().invoke(cli, args), sent
+    return run
+
+
+def test_lighting_create_runs_every_step(unity):
+    result, sent = unity(
+        ["lighting", "create", "Sun", "--type", "Spot", "--color", "1", "0", "0", "--intensity", "2"],
+        lambda *_: _ok({"instanceID": 1}))
+    assert result.exit_code == 0, result.output
+    assert [(c["params"]["action"], c["params"].get("property")) for c in sent] == [
+        ("create", None), ("add", None), ("set_property", "type"),
+        ("set_property", "color"), ("set_property", "intensity")]
+    assert "Created Spot light: Sun" in result.output
+
+
+def test_batch_run_reports_failed_commands(unity, tmp_path):
+    commands = tmp_path / "commands.json"
+    commands.write_text('[{"tool": "manage_scene"}, {"tool": "manage_gameobject"}]')
+    data = {"results": [{"tool": "manage_scene", "callSucceeded": True},
+                        {"tool": "manage_gameobject", "callSucceeded": False, "error": "boom"}]}
+    result, _ = unity(["batch", "run", str(commands)], lambda *_: _refused("One or more commands failed.", data))
+    assert "1 succeeded, 1 failed" in result.output
+    assert "completed successfully" not in result.output
+
+
+@pytest.mark.parametrize("reply", [
+    _refused("A maximum of 25 commands are allowed per batch."),
+    {"status": "error", "error": "Tool 'batch_execute' is disabled in the Unity Editor."},
+])
+def test_batch_run_does_not_claim_success_when_unity_refuses_the_batch(unity, tmp_path, reply):
+    commands = tmp_path / "commands.json"
+    commands.write_text('[{"tool": "manage_scene"}]')
+    result, _ = unity(["batch", "run", str(commands)], lambda *_: reply)
+    assert result.exit_code == 0, result.output
+    assert "completed successfully" not in result.output
+
+
+@pytest.mark.parametrize("args", [
+    ["gameobject", "create", "Item", "--parent", "Nope", "--components", "Rigidbody"],
+    ["ui", "create-canvas", "Item"],
+    ["ui", "create-text", "Item", "--parent", "Nope"],
+    ["ui", "create-button", "Item", "--parent", "Nope"],
+    ["ui", "create-image", "Item", "--parent", "Nope"],
+])
+def test_create_stops_when_unity_refuses_the_object(unity, args):
+    result, sent = unity(args, lambda *_: _refused("Parent 'Nope' not found."))
+    assert "Parent 'Nope' not found." in result.output
+    assert "Created" not in result.output
+    assert len(sent) == 1  # a later step would change an existing object with that name
+
+
+def test_gameobject_create_names_the_components_unity_refused(unity):
+    result, _ = unity(
+        ["gameobject", "create", "Item", "--components", "Rigidbody,Nope"],
+        lambda _, params: _refused("not found") if params.get("componentType") == "Nope" else _ok())
+    assert "Failed to add components: Nope" in result.output
+
+
+@pytest.mark.parametrize("args", [
+    ["script", "read", "Assets/P.cs"], ["code", "read", "Assets/P.cs"], ["shader", "read", "Assets/P.shader"]])
+def test_read_prints_the_source_and_json_prints_the_envelope(unity, args):
+    reply = _ok({"path": "Assets/P", "contents": "line 1\nline 2\n"})
+    result, _ = unity(args, lambda *_: reply)
+    assert result.output.rstrip() == "line 1\nline 2"
+    result, _ = unity(["-f", "json", *args], lambda *_: reply)
+    assert json.loads(result.stdout) == reply
+
+
+def test_json_output_stays_the_documented_envelope(unity):
+    result, _ = unity(["-f", "json", "scene", "save"], lambda *_: _ok({"a": 1}))
+    assert json.loads(result.stdout) == _ok({"a": 1})
+    assert "Scene saved" in result.stderr
+
+
+def test_status_line_survives_a_stdout_that_cannot_encode_it(monkeypatch):
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252", write_through=True))
+    print_success("Scene saved")
+    assert b"Scene saved" in raw.getvalue()

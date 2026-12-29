@@ -122,7 +122,7 @@ def read(path: str, start_line: Optional[int], line_count: Optional[int]):
 
     result = run_command("manage_script", params, config)
     # For read, just output the content directly
-    if result.get("success") and result.get("data"):
+    if config.format != "json" and result.get("success") and result.get("data"):
         data = result.get("data", {})
         if isinstance(data, dict) and "contents" in data:
             click.echo(data["contents"])
