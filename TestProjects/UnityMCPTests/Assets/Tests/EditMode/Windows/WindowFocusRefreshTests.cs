@@ -134,12 +134,14 @@ namespace MCPForUnityTests.Editor.Windows
         [UnityTest]
         public IEnumerator ClientRefresh_LeavesCustomEntryAlone_AndLiveModelChangesOnlyAfterWorkerCompletes()
         {
-            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver());
+            var paths = new SlowPathResolver();
+            MCPServiceLocator.Register<IPathResolverService>(paths);
             // Automatic updates skip entries with custom headers.
             const string original = "{\"mcpServers\":{\"unityMCP\":{\"url\":\"http://127.0.0.1:1/mcp\",\"headers\":{\"X-Fixture\":\"keep\"}}}}";
             var client = WithConfig(new FixtureJsonClient(), original);
-            var watch = Stopwatch.StartNew();
             var section = ShowClient(client, out var root);
+            // Focus refresh reuses the window. Opening it and cloning UXML are setup costs.
+            var watch = Stopwatch.StartNew();
             section.RefreshSelectedClient();
             watch.Stop();
             Assert.Less(watch.ElapsedMilliseconds, 200);
@@ -147,6 +149,8 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual(ConfiguredTransport.Unknown, client.ConfiguredTransport);
             Assert.IsFalse(root.Q<Button>("configure-button").enabledSelf, "Configure could replace an entry that was not read yet.");
             yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<Label>("client-status").text != "Checking...");
+            Assert.IsTrue(paths.validationCompleted);
+            Assert.AreNotEqual(Thread.CurrentThread.ManagedThreadId, paths.validationThreadId);
             Assert.AreEqual(McpStatus.IncorrectPath, client.Status);
             Assert.AreEqual(ConfiguredTransport.Http, client.ConfiguredTransport);
             Assert.IsTrue(root.Q<Button>("configure-button").enabledSelf);
@@ -749,6 +753,9 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual(1, server.Probes, "The replaced service was asked again before its first answer was shown.");
             yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<Button>("start-http-server-button").text == "Stop Server");
             Assert.AreEqual(Thread.CurrentThread.ManagedThreadId, server.ProbeThread);
+            Assert.AreEqual(1, server.Probes, "Applying the result should reuse the cached probe.");
+            // The 750 ms cache may have expired while waiting for the next editor frame.
+            section.UpdateConnectionStatus();
             int probes = server.Probes;
             for (int i = 0; i < 30; i++) section.UpdateConnectionStatus();
             Assert.AreEqual(probes, server.Probes, "Every redraw asked the replaced service again.");
