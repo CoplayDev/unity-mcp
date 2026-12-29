@@ -208,6 +208,30 @@ async def test_overlapping_refreshes_release_only_their_own_request(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("late_reply", [COMPILE_START, {"success": False, "error": "dispatch failed"}])
+async def test_late_refresh_cannot_touch_a_new_edit_with_the_same_mtime(
+    target, transport, dirty_edit, monkeypatch, tmp_path, late_reply,
+):
+    send, _ = transport
+    scanner = mod.external_changes_scanner
+    dirty_edit.project_root = str(tmp_path)
+    monkeypatch.setattr("services.state.external_changes_scanner._in_pytest", lambda: False)
+    monkeypatch.setattr(scanner, "_scan_interval_ms", 0)
+    monkeypatch.setattr(scanner, "_scan_paths_max_mtime_ns", Mock(side_effect=[0, 1]))
+
+    async def delayed_reply(*args, **kwargs):
+        send.side_effect = None
+        await mod.refresh_unity(target, compile="request")
+        scanner.update_and_get("Game@aaaa")  # Lower baseline after the manual refresh.
+        scanner.update_and_get("Game@aaaa")  # Restored file has the original mtime.
+        return late_reply
+
+    send.side_effect = delayed_reply
+    await preflight(target, refresh_if_dirty=True)
+    assert dirty_edit.dirty and dirty_edit.pending_refreshes == 0
+
+
+@pytest.mark.asyncio
 async def test_stdio_error_does_not_become_a_ready_snapshot(target, monkeypatch) -> None:
     failure = mod.MCPResponse(success=False, error="No Unity Editor instances found")
     monkeypatch.setattr(mod.unity_transport, "send_with_unity_instance", AsyncMock(return_value=failure))

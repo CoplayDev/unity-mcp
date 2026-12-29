@@ -195,11 +195,11 @@ async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait
     if automatic_for and (target != automatic_for or not change or change.pending_refreshes):
         return
     if change:
-        revision = change.last_seen_mtime_ns
+        revision = change.revision
         change.pending_refreshes += 1
 
     def release_request():
-        if change and change.dirty and change.last_seen_mtime_ns == revision:
+        if change and change.revision == revision:
             change.pending_refreshes -= 1
 
     params: dict[str, Any] = {
@@ -276,7 +276,7 @@ async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait
         )
 
     # A newer edit observed during the wait needs its own refresh.
-    if change and change.last_seen_mtime_ns == revision and (not recovered_from_disconnect or ready_confirmed):
+    if change and change.revision == revision and (not recovered_from_disconnect or ready_confirmed):
         external_changes_scanner.clear_dirty(target)
 
     if not wait_for_ready and not recovered_from_disconnect:
