@@ -485,6 +485,9 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual("fixture-uvx", task.Result.Paths.UvxPath);
             Assert.IsTrue(task.Result.Paths.UvxValid);
             Assert.AreEqual(calls, paths.synchronousPathCalls);
+
+            MCPServiceLocator.Register<IPathResolverService>(new PackagePathResolver());
+            Assert.IsFalse(context.IsCurrent, "A replacement resolver must invalidate cached paths.");
         }
 
         [UnityTest]
@@ -746,14 +749,17 @@ namespace MCPForUnityTests.Editor.Windows
             yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<Button>("start-http-server-button").text == "Stop Server");
         }
 
-        [Test]
-        public void InjectedCommandBuilder_SuppliesTheDisplayedCommand()
+        [UnityTest]
+        public IEnumerator InjectedCommandBuilder_ReplacesAPendingDefaultCommand()
         {
+            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0));
+            var section = CreateLocalConnection(out var root);
+            var command = root.Q<TextField>("http-server-command");
+            section.UpdateHttpServerCommandDisplay();
             MCPServiceLocator.Register<IServerManagementService>(
                 new ServerManagementService(null, commandBuilder: new ReplacedCommandBuilder()));
-            var section = CreateLocalConnection(out var root);
-            section.UpdateHttpServerCommandDisplay();
-            Assert.AreEqual("package builder command", root.Q<TextField>("http-server-command").value);
+            yield return EditorAsyncRefreshTests.WaitFor(() => !string.IsNullOrEmpty(command.value));
+            Assert.AreEqual("package builder command", command.value);
         }
 
         [UnityTest]
@@ -798,6 +804,25 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual(1, bridge.Stops);
             Assert.GreaterOrEqual(Volatile.Read(ref probes), 2 * confirm,
                 "The bridge stopped despite a successful confirmation.");
+        }
+
+        [UnityTest]
+        public IEnumerator OrphanCleanup_KeepsAReconnectedSessionWithTheSameId()
+        {
+            var bridge = new FixtureBridge { Running = true };
+            MCPServiceLocator.Register<IBridgeControlService>(bridge);
+            var transport = new FixtureTransport { SessionId = "same", Connected = false };
+            var manager = new TransportManager();
+            manager.Configure(() => transport, () => transport);
+            MCPServiceLocator.Register(manager);
+            yield return EditorAsyncRefreshTests.WaitFor(() => manager.StartAsync(TransportMode.Http).IsCompleted);
+            var section = CreateLocalConnection(out _);
+            section.LocalServerProbe = _ => { transport.Connected = true; return false; };
+            var cleanup = (Task)typeof(McpConnectionSection)
+                .GetMethod("EndOrphanedSessionAsync", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(section, null);
+            yield return EditorAsyncRefreshTests.WaitFor(() => cleanup.IsCompleted);
+            Assert.IsTrue(transport.Connected);
+            Assert.AreEqual(0, bridge.Stops);
         }
 
         [UnityTest]
@@ -1158,7 +1183,8 @@ namespace MCPForUnityTests.Editor.Windows
         private sealed class FixtureTransport : IMcpTransportClient
         {
             internal string SessionId;
-            public bool IsConnected => true;
+            public volatile bool Connected = true;
+            public bool IsConnected => Connected;
             public string TransportName => "fixture-http";
             public TransportState State => TransportState.Connected(TransportName, sessionId: SessionId);
             public Task<bool> StartAsync() => Task.FromResult(true);

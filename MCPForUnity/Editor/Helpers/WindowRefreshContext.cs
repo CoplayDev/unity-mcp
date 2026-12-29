@@ -100,7 +100,8 @@ namespace MCPForUnity.Editor.Helpers
             context.LocalLaunchAllowed = HttpEndpointUtility.IsHttpLocalUrlAllowedForLaunch(
                 context.LocalUrl, out context.LocalLaunchError);
             // Keys stay in memory. They can contain credentials and must never be logged.
-            context.Key = string.Join("\n", context.UseHttp, context.Remote, context.LocalUrl,
+            context.Key = string.Join("\n", MCPServiceLocator.RegistrationVersion,
+                context.UseHttp, context.Remote, context.LocalUrl,
                 context.RemoteRpcUrl, context.ApiKey, context.SourceOverride, context.ProjectDirOverride,
                 context.ProjectDir, context.PackageVersion, context.PackageRoot, context.ForceRefresh,
                 context.ProjectScopedTools, context.DeploySource, context.BackupPath, context.LocalLaunchAllowed,

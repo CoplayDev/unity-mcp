@@ -559,6 +559,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             if (server is not ServerManagementService { UsesDefaultCommand: true })
             {
                 // A replaced service builds its own command.
+                commandRefresh?.Invalidate(retryIfOutdated: false);
+                shownCommandKey = null;
                 bool available = server.TryGetLocalHttpServerCommand(out string replacedCommand, out string replacedError);
                 ApplyHttpServerCommand(available ? replacedCommand : null, replacedError);
                 return;
@@ -1170,11 +1172,11 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         {
             var bridge = MCPServiceLocator.Bridge;
             var mode = bridge.ActiveMode;
-            string sessionId = mode.HasValue
-                ? MCPServiceLocator.TransportManager.GetClient(mode.Value)?.State?.SessionId : null;
+            // A WebSocket can reconnect without changing its session ID.
+            var client = mode.HasValue ? MCPServiceLocator.TransportManager.GetClient(mode.Value) : null;
             return string.Join("\n", HttpEndpointUtility.GetCurrentServerTransport(),
                 HttpEndpointUtility.GetLocalBaseUrl(), HttpEndpointUtility.GetRemoteBaseUrl(),
-                bridge.IsRunning, bridge.CurrentPort, mode, sessionId, connectionEpoch);
+                bridge.IsRunning, bridge.CurrentPort, mode, client?.State?.SessionId, client?.IsConnected, connectionEpoch);
         }
 
         private void InvalidateConnectionRefresh()
