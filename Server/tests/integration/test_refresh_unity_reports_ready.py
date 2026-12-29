@@ -6,6 +6,7 @@ import pytest_asyncio
 
 from services.state.external_changes_scanner import ExternalChangesState
 from services.tools import refresh_unity as mod
+from services.tools.preflight import preflight
 
 from .test_helpers import DummyContext
 
@@ -144,6 +145,29 @@ async def test_failed_dispatch_preserves_error_and_dirty_state(transport, monkey
     assert result.hint == failure.get("hint")
     assert result.data == failure.get("data")
     assert state.dirty
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason, attempts", [
+    ("session_disconnected", 1), ("response_timeout", 1), ("dispatch_failed", 2),
+])
+async def test_preflight_retries_only_a_failed_dispatch(target, transport, monkeypatch, reason, attempts) -> None:
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    send, get_state = transport
+    get_state.return_value = {"success": True, "data": {
+        "unity": {"instance_id": "Game@aaaa"}, "assets": {"external_changes_dirty": True},
+        "advice": {"ready_for_tools": True},
+    }}
+    send.return_value = {"success": False, "error": "lost connection", "data": {"reason": reason}}
+    state = ExternalChangesState(dirty=True, last_seen_mtime_ns=1)
+    monkeypatch.setitem(mod.external_changes_scanner._states, "Game@aaaa", state)
+
+    await preflight(target, refresh_if_dirty=True)
+    await preflight(target, refresh_if_dirty=True)
+    assert state.dirty and send.await_count == attempts
+
+    await mod.refresh_unity(target, compile="request")
+    assert send.await_count == attempts + 1
 
 
 @pytest.mark.asyncio
