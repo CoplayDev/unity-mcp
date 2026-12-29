@@ -42,6 +42,127 @@ namespace MCPForUnityTests.Editor.Services.Server
             EditorConfigurationCache.Instance.Refresh();
         }
 
+        #region LocalServerProjectDir Tests
+
+        [Test]
+        public void LocalServerProjectDir_FolderWithPyproject_ReturnsFolder()
+        {
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mcp-local-server-" + System.Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(dir);
+            try
+            {
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "pyproject.toml"), "[project]\nname = \"x\"\n");
+                string forward = dir.Replace('\\', '/');
+                Assert.AreEqual(dir, ServerCommandBuilder.LocalServerProjectDir(dir));
+                Assert.AreEqual(forward, ServerCommandBuilder.LocalServerProjectDir("file://" + forward));
+                if (UnityEngine.Application.platform == UnityEngine.RuntimePlatform.WindowsEditor)
+                {
+                    Assert.AreEqual(forward, ServerCommandBuilder.LocalServerProjectDir("file:///" + forward));
+                }
+            }
+            finally
+            {
+                System.IO.Directory.Delete(dir, true);
+            }
+        }
+
+        [Test]
+        public void LocalServerProjectDir_NotALocalProject_ReturnsNull()
+        {
+            Assert.IsNull(ServerCommandBuilder.LocalServerProjectDir(null));
+            Assert.IsNull(ServerCommandBuilder.LocalServerProjectDir("mcpforunityserver==10.3.0"));
+            Assert.IsNull(ServerCommandBuilder.LocalServerProjectDir("git+https://github.com/CoplayDev/unity-mcp@main#subdirectory=Server"));
+            Assert.IsNull(ServerCommandBuilder.LocalServerProjectDir(System.IO.Path.GetTempPath())); // a folder, but no pyproject.toml
+        }
+
+        [Test]
+        public void BuildLocalProjectArguments_QuotesTheDirectoryForTheLaunchShell()
+        {
+            // bash: single quotes keep &, $ and backticks literal; an embedded ' is closed, escaped and reopened.
+            string bash = ServerCommandBuilder.BuildLocalProjectArguments(
+                "/tmp/mcp&$HOME/it's/Server", "mcp-for-unity", "http://127.0.0.1:8080", " --project-scoped-tools", windowsShell: false);
+            StringAssert.StartsWith("run --directory '/tmp/mcp&$HOME/it'\\''s/Server' mcp-for-unity ", bash);
+            StringAssert.EndsWith(" --project-scoped-tools", bash);
+
+            // cmd.exe: double quotes keep & literal, with no space needed to trigger them.
+            string cmd = ServerCommandBuilder.BuildLocalProjectArguments(
+                @"C:\mcp&checkout\Server", "mcp-for-unity", "http://127.0.0.1:8080", string.Empty, windowsShell: true);
+            StringAssert.StartsWith("run --directory \"C:\\mcp&checkout\\Server\" mcp-for-unity ", cmd);
+        }
+
+        [Test]
+        public void LocalServerProjectDir_DecodesAPercentEncodedFileUrl()
+        {
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mcp local " + System.Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(dir);
+            try
+            {
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "pyproject.toml"), "[project]\nname = \"x\"\n");
+                string forward = dir.Replace('\\', '/');
+                string url = "file://" + (forward.StartsWith("/") ? "" : "/") + forward.Replace(" ", "%20");
+                Assert.AreEqual(forward, ServerCommandBuilder.LocalServerProjectDir(url));
+            }
+            finally
+            {
+                System.IO.Directory.Delete(dir, true);
+            }
+        }
+
+        [Test]
+        public void ChooseUvForLocalProject_HonoursAnExplicitUvxOverride()
+        {
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mcp-uv-" + System.Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(dir);
+            try
+            {
+                string uvx = System.IO.Path.Combine(dir, "uvx.exe");
+                string uv = System.IO.Path.Combine(dir, "uv.exe");
+                System.IO.File.WriteAllText(uvx, string.Empty);
+                System.IO.File.WriteAllText(uv, string.Empty);
+
+                Assert.IsNull(ServerCommandBuilder.ChooseUvForLocalProject(uvx, hasUvxOverride: true),
+                    "an explicit override keeps the uvx launch even with a uv beside it");
+                Assert.AreEqual(uv, ServerCommandBuilder.ChooseUvForLocalProject(uvx, hasUvxOverride: false));
+            }
+            finally
+            {
+                System.IO.Directory.Delete(dir, true);
+            }
+        }
+
+        [Test]
+        public void LocalServerProjectDir_RejectsAControlCharacterInTheDecodedPath()
+        {
+            Assert.IsNull(ServerCommandBuilder.LocalServerProjectDir("file:///tmp/a%0Ab/Server"));
+            Assert.IsNull(ServerCommandBuilder.LocalServerProjectDir("/tmp/a\nb/Server"));
+        }
+
+        [Test]
+        public void ResolveUvBesideUvx_UsesUvOnlyWhenItSitsBesideTheConfiguredUvx()
+        {
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mcp-uv-" + System.Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(dir);
+            try
+            {
+                string uvx = System.IO.Path.Combine(dir, "uvx.exe");
+                System.IO.File.WriteAllText(uvx, string.Empty);
+                Assert.IsNull(ServerCommandBuilder.ResolveUvBesideUvx(uvx), "no uv beside the override: keep the uvx launch");
+
+                string uv = System.IO.Path.Combine(dir, "uv.exe");
+                System.IO.File.WriteAllText(uv, string.Empty);
+                Assert.AreEqual(uv, ServerCommandBuilder.ResolveUvBesideUvx(uvx));
+
+                Assert.IsNull(ServerCommandBuilder.ResolveUvBesideUvx("uvx"), "a bare uvx (discovery found nothing) keeps the uvx launch");
+                Assert.IsNull(ServerCommandBuilder.ResolveUvBesideUvx(null));
+            }
+            finally
+            {
+                System.IO.Directory.Delete(dir, true);
+            }
+        }
+
+        #endregion
+
         #region QuoteIfNeeded Tests
 
         [Test]
