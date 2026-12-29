@@ -268,6 +268,25 @@ namespace MCPForUnity.Runtime.Serialization
         }
     }
 
+    /// <summary>
+    /// Write handles as null. Json.NET would otherwise enumerate the transform hierarchy
+    /// or throw if the target has been destroyed. Match by name for older Unity versions
+    /// that lack TransformHandle and keep the converter internal to MCP (see #1138).
+    /// </summary>
+    internal class TransformHandleConverter : JsonConverter
+    {
+        public override bool CanRead => false;
+
+        public override bool CanConvert(Type objectType)
+            => objectType?.FullName == "UnityEngine.TransformHandle";
+
+        public override void WriteJson(JsonWriter writer, object value, JsonSerializer serializer)
+            => writer.WriteNull();
+
+        public override object ReadJson(JsonReader reader, Type objectType, object existingValue, JsonSerializer serializer)
+            => throw new NotSupportedException("TransformHandleConverter is write-only.");
+    }
+
     // Converter for UnityEngine.Object references (GameObjects, Components, Materials, Textures, etc.)
     // Intentionally internal: this converter is meant for MCP-internal serialization only.
     // Leaving it public lets third-party Newtonsoft converter scanners (e.g. jillejr's

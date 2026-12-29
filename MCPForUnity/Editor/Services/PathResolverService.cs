@@ -17,6 +17,43 @@ namespace MCPForUnity.Editor.Services
     public class PathResolverService : IPathResolverService
     {
         private bool _hasUvxPathFallback;
+        private readonly object windowResolutionLock = new object();
+        private string windowResolutionKey;
+        private DateTime windowResolvedAt;
+        private WindowPathResolution windowResolution;
+
+        internal Func<WindowPathResolution> CaptureWindowResolution()
+        {
+            string uvxOverride = EditorPrefs.GetString(EditorPrefKeys.UvxPathOverride, string.Empty);
+            string claudeOverride = EditorPrefs.GetString(EditorPrefKeys.ClaudeCliPathOverride, string.Empty);
+            string key = string.Join("\n", uvxOverride, claudeOverride,
+                Environment.GetEnvironmentVariable("PATH"), Environment.GetEnvironmentVariable("CLAUDE_CLI"));
+            return () =>
+            {
+                lock (windowResolutionLock)
+                {
+                    // Client repair can persist this path. Revalidate an explicit override on each new worker check.
+                    bool hasOverride = !string.IsNullOrEmpty(uvxOverride);
+                    if (!hasOverride && key == windowResolutionKey && DateTime.UtcNow - windowResolvedAt < TimeSpan.FromSeconds(30)
+                        && (!Path.IsPathRooted(windowResolution.UvxPath) || File.Exists(windowResolution.UvxPath)))
+                        return windowResolution;
+                    bool validOverride = hasOverride && TryValidateUvxExecutable(uvxOverride, out _);
+                    string uvx = validOverride ? uvxOverride : ResolveUvxFromSystem();
+                    if (!hasOverride && string.IsNullOrEmpty(uvx)) uvx = "uvx";
+                    windowResolution = new WindowPathResolution
+                    {
+                        HasOverride = hasOverride, OverridePath = uvxOverride, UvxPath = uvx,
+                        HasFallback = hasOverride && !validOverride && !string.IsNullOrEmpty(uvx),
+                        UvxValid = validOverride || (!string.IsNullOrEmpty(uvx) && TryValidateUvxExecutable(uvx, out _)),
+                        ClaudePath = !string.IsNullOrEmpty(claudeOverride)
+                            ? (File.Exists(claudeOverride) ? claudeOverride : null) : ExecPath.ResolveClaude(string.Empty)
+                    };
+                    windowResolutionKey = key;
+                    windowResolvedAt = DateTime.UtcNow;
+                    return windowResolution;
+                }
+            };
+        }
 
         public bool HasUvxPathOverride => !string.IsNullOrEmpty(EditorPrefs.GetString(EditorPrefKeys.UvxPathOverride, null));
         public bool HasClaudeCliPathOverride => !string.IsNullOrEmpty(EditorPrefs.GetString(EditorPrefKeys.ClaudeCliPathOverride, null));

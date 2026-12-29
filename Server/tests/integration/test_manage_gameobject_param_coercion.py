@@ -1,54 +1,51 @@
+from unittest.mock import AsyncMock
+
 import pytest
 
 from .test_helpers import DummyContext
 import services.tools.manage_gameobject as manage_go_mod
 
 
+@pytest.fixture
+def unity_send(monkeypatch):
+    send = AsyncMock(return_value={"success": True, "data": {}})
+    monkeypatch.setattr(manage_go_mod, "async_send_command_with_retry", send)
+    return send
+
+
 @pytest.mark.asyncio
-async def test_manage_gameobject_boolean_coercion(monkeypatch):
-    """Test that string boolean values are properly coerced for valid actions."""
-    captured = {}
-
-    async def fake_send(cmd, params, **kwargs):
-        captured["params"] = params
-        return {"success": True, "data": {}}
-
-    monkeypatch.setattr(
-        manage_go_mod,
-        "async_send_command_with_retry",
-        fake_send,
+async def test_create_forwards_parsed_component_properties(unity_send):
+    result = await manage_go_mod.manage_gameobject(
+        ctx=DummyContext(),
+        action="create",
+        name="TestObject",
+        component_properties='{"MeshRenderer": {"material": "Assets/Materials/BlueMaterial.mat"}}',
     )
 
-    # Test boolean coercion with "modify" action (valid action)
+    assert result["success"] is True
+    assert unity_send.await_args.args[1]["componentProperties"] == {
+        "MeshRenderer": {"material": "Assets/Materials/BlueMaterial.mat"}
+    }
+
+
+@pytest.mark.asyncio
+async def test_manage_gameobject_boolean_coercion(unity_send):
     resp = await manage_go_mod.manage_gameobject(
         ctx=DummyContext(),
         action="modify",
         target="Player",
-        set_active="true",  # String should be coerced to bool
+        set_active="true",
     )
-    
+
     assert resp.get("success") is True
-    assert captured["params"]["action"] == "modify"
-    assert captured["params"]["target"] == "Player"
-    # setActive string "true" is coerced to bool True
-    assert captured["params"]["setActive"] is True
+    params = unity_send.await_args.args[1]
+    assert params["action"] == "modify"
+    assert params["target"] == "Player"
+    assert params["setActive"] is True
 
 
 @pytest.mark.asyncio
-async def test_manage_gameobject_create_with_tag(monkeypatch):
-    """Test that create action properly passes tag parameter."""
-    captured = {}
-
-    async def fake_send(cmd, params, **kwargs):
-        captured["params"] = params
-        return {"success": True, "data": {}}
-
-    monkeypatch.setattr(
-        manage_go_mod,
-        "async_send_command_with_retry",
-        fake_send,
-    )
-
+async def test_manage_gameobject_create_with_tag(unity_send):
     resp = await manage_go_mod.manage_gameobject(
         ctx=DummyContext(),
         action="create",
@@ -58,8 +55,8 @@ async def test_manage_gameobject_create_with_tag(monkeypatch):
     )
 
     assert resp.get("success") is True
-    p = captured["params"]
-    assert p["action"] == "create"
-    assert p["name"] == "TestObject"
-    assert p["tag"] == "Player"
-    assert p["position"] == [1.0, 2.0, 3.0]
+    params = unity_send.await_args.args[1]
+    assert params["action"] == "create"
+    assert params["name"] == "TestObject"
+    assert params["tag"] == "Player"
+    assert params["position"] == [1.0, 2.0, 3.0]

@@ -448,8 +448,16 @@ class PluginHub(WebSocketEndpoint):
                 result = await asyncio.wait_for(future, timeout=server_wait_s)
                 return result
             except PluginDisconnectedError as exc:
-                return MCPResponse(success=False, error=str(exc), hint="retry").model_dump()
+                return MCPResponse(
+                    success=False, error=str(exc), hint="retry",
+                    data={"reason": "session_disconnected"} if command_type == "refresh_unity" else None,
+                ).model_dump()
             except asyncio.TimeoutError:
+                if command_type == "refresh_unity":
+                    # Only this timeout follows a successful send. The editor may still be importing.
+                    return MCPResponse(
+                        success=False, error="TimeoutError", hint="retry", data={"reason": "response_timeout"},
+                    ).model_dump()
                 if command_type in cls._FAST_FAIL_COMMANDS:
                     return MCPResponse(
                         success=False,
@@ -801,10 +809,11 @@ class PluginHub(WebSocketEndpoint):
         This helps detect connections that die silently (e.g., Windows OSError 64).
         """
         logger.debug(f"[Ping] Starting ping loop for session {session_id}")
+        last_tick = time.monotonic()
+        resumed_at = 0.0
         try:
             while True:
                 await asyncio.sleep(cls.PING_INTERVAL)
-
                 # Check if we're still supposed to be running and get last pong time (under lock)
                 lock = cls._lock
                 if lock is None:
@@ -813,11 +822,21 @@ class PluginHub(WebSocketEndpoint):
                     if session_id not in cls._connections:
                         logger.debug(f"[Ping] Session {session_id} no longer in connections, stopping ping loop")
                         break
-                    # Read last pong time under lock for consistency
                     last_pong = cls._last_pong.get(session_id, 0)
 
-                # Check staleness: has it been too long since we got a pong?
-                elapsed = time.monotonic() - last_pong
+                now = time.monotonic()
+                gap = now - last_tick
+                last_tick = now
+                # A suspended server couldn't ping Unity. Allow one fresh probe per real
+                # pong, so repeated delays cannot keep an unresponsive session alive.
+                if gap > cls.PING_TIMEOUT and last_pong > resumed_at:
+                    resumed_at = now
+                    logger.info(
+                        f"[Ping] Resumed after {gap:.0f}s without running; "
+                        f"giving session {session_id} a fresh ping before judging it."
+                    )
+
+                elapsed = now - max(last_pong, resumed_at)
                 if elapsed > cls.PING_TIMEOUT:
                     logger.warning(
                         f"[Ping] Session {session_id} stale: no pong for {elapsed:.1f}s "

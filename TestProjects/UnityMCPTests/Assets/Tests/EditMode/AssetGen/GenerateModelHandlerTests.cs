@@ -17,15 +17,14 @@ namespace MCPForUnityTests.Editor.AssetGen
     public class GenerateModelHandlerTests
     {
         private string _dir;
-        private EncryptedFileKeyStore _store;
+        private ISecureKeyStore _store;
 
         [SetUp]
         public void SetUp()
         {
             AssetGenJobManager.ResetForTests();
-            Environment.SetEnvironmentVariable("MCPFORUNITY_TRIPO_API_KEY", null);
             _dir = Path.Combine(Path.GetTempPath(), "mcp_handler_" + Guid.NewGuid().ToString("N"));
-            _store = new EncryptedFileKeyStore(_dir);
+            _store = new InMemoryKeyStore();
             SecureKeyStore.OverrideForTests(_store);
             AssetGenJobManager.TransportOverrideForTests = new FakeHttpTransport();
         }
@@ -163,6 +162,9 @@ namespace MCPForUnityTests.Editor.AssetGen
         [Test]
         public void Rodin_PreflightAndUnsupportedSize_AreLocalOnly()
         {
+            // This case exercises an unreadable saved credential on disk.
+            _store = new EncryptedFileKeyStore(_dir);
+            SecureKeyStore.OverrideForTests(_store);
             var providers = Call(new JObject { ["action"] = "list_providers" });
             const string mode = "data.providers[?(@.id=='rodin')].auth_mode";
             Assert.AreEqual("public_trial", (string)providers.SelectToken(mode));

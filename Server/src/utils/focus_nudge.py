@@ -2,8 +2,8 @@
 Focus nudge utility for handling OS-level throttling of background Unity.
 
 When Unity is unfocused, the OS (especially macOS App Nap) can heavily throttle
-the process, causing PlayMode tests to stall. This utility temporarily brings
-Unity to focus, allows it to process, then returns focus to the original app.
+the process, causing PlayMode tests to stall. When explicitly enabled, this
+utility briefly focuses Unity before returning focus to the original app.
 """
 
 from __future__ import annotations
@@ -69,8 +69,9 @@ class _FrontmostAppInfo:
 
 
 def _is_disabled() -> bool:
-    return os.environ.get("UNITY_MCP_DISABLE_FOCUS_NUDGE", "").strip().lower() in {
-        "1", "true", "yes", "on",
+    # Only an explicit opt-in should let polling take desktop focus.
+    return os.environ.get("UNITY_MCP_DISABLE_FOCUS_NUDGE", "").strip().lower() not in {
+        "0", "false", "no", "off",
     }
 
 
