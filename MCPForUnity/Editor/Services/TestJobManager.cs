@@ -135,7 +135,7 @@ namespace MCPForUnity.Editor.Services
         /// Force-clears any stuck or orphaned test job. Call this when tests get stuck due to
         /// assembly reloads or other interruptions.
         /// </summary>
-        /// <returns>True if a job was cleared, false if no running job exists.</returns>
+        /// <returns>True if a job was cleared or no longer holds the runner, false if there was none.</returns>
         public static bool ClearStuckJob()
         {
             bool cleared = false;
@@ -154,6 +154,11 @@ namespace MCPForUnity.Editor.Services
                     job.FinishedUnixMs = now;
                     job.LastUpdateUnixMs = now;
                     McpLog.Warn($"[TestJobManager] Manually cleared stuck job {_currentJobId}");
+                    cleared = true;
+                }
+                else if (job != null && (job.InitializationTimedOut || job.NativeCleanupPending))
+                {
+                    // Its own outcome stands. It only gives up its hold on the runner.
                     cleared = true;
                 }
 

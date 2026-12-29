@@ -498,8 +498,103 @@ namespace MCPForUnityTests.Editor.Services
 
             Assert.AreEqual(TestJobStatus.Failed, job.Status);
             Assert.AreEqual(TestJobManager.InitializationTimeoutError, job.Error);
+            Assert.AreEqual(1, job.Result.Passed, "The job keeps the result beside the failure.");
             Assert.IsNull(TestJobManager.CurrentJobId);
             Assert.IsFalse(job.InitializationTimedOut);
+        }
+
+        /// <summary>A run that timed out before RunStarted, with a native state that the test controls.</summary>
+        private TestRunnerService TimedOutRun(TestJob job, Func<bool> isActive, List<string> cancelled)
+        {
+            job.StartedUnixMs -= 20_000;
+            TestJobManager.OnRunScheduled(job.JobId, "synthetic-timeout-run");
+            var service = RestoreCallbacks();
+            service.QueryNativeRun = _ => isActive();
+            service.CancelNativeRun = cancelled.Add;
+            Assert.AreEqual(TestJobStatus.Failed, TestJobManager.GetJob(job.JobId).Status);
+            return service;
+        }
+
+        private static void MonitorOnce(TestRunnerService service) =>
+            typeof(TestRunnerService).GetMethod("CompleteRunWhenIdle", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(service, null);
+
+        [Test]
+        public void InitializationTimeout_CancellationIsRetriedAfterAFailedActivityQuery()
+        {
+            bool? active = null;
+            var cancelled = new List<string>();
+            var job = AddJob();
+            var service = TimedOutRun(job, () => active ?? throw new InvalidOperationException("Unity is reloading."), cancelled);
+
+            service.RunStarted(null);
+            CollectionAssert.IsEmpty(cancelled, "The state is unknown.");
+            active = true;
+            MonitorOnce(service);
+            MonitorOnce(service);
+            CollectionAssert.AreEqual(new[] { "synthetic-timeout-run" }, cancelled, "It is cancelled once.");
+
+            active = false;
+            MonitorOnce(service);
+            Assert.IsFalse(TestJobManager.HasRunningJob);
+            Assert.AreEqual(TestJobManager.InitializationTimeoutError, job.Error);
+        }
+
+        [Test]
+        public void InitializationTimeout_IsNotCancelledBeforeRunStarted()
+        {
+            var cancelled = new List<string>();
+            var service = TimedOutRun(AddJob(), () => true, cancelled);
+
+            MonitorOnce(service);
+            CollectionAssert.IsEmpty(cancelled, "Unity has not captured the open scenes yet.");
+            service.RunStarted(null);
+            CollectionAssert.AreEqual(new[] { "synthetic-timeout-run" }, cancelled);
+        }
+
+        [Test]
+        public void InitializationTimeout_FinishedRunKeepsItsResultAndCleansUpUndisturbed()
+        {
+            bool? active = null;
+            var cancelled = new List<string>();
+            var job = AddJob();
+            var service = TimedOutRun(job, () => active ?? throw new InvalidOperationException("Unity is reloading."), cancelled);
+            service.RunStarted(null);
+
+            service.RunFinished(ResultStub.Suite(new ResultStub("Late.Pass", "Passed")));
+            Assert.IsTrue(job.NativeCleanupPending);
+            Assert.AreEqual(1, job.Result.Passed);
+            active = true;
+            MonitorOnce(service);
+            CollectionAssert.IsEmpty(cancelled, "Only Unity's cleanup is left.");
+
+            active = false;
+            MonitorOnce(service);
+            Assert.IsFalse(TestJobManager.HasRunningJob);
+            Assert.AreEqual(TestJobStatus.Failed, job.Status);
+            Assert.AreEqual(TestJobManager.InitializationTimeoutError, job.Error);
+            Assert.AreEqual(1, job.Result.Passed);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ClearStuckJob_ReportsAJobThatOnlyHeldTheRunner(bool finished)
+        {
+            var job = AddJob();
+            var service = finished ? RestoreCallbacks() : TimedOutRun(job, () => true, new List<string>());
+            if (finished)
+            {
+                TestJobManager.OnRunScheduled(job.JobId, "synthetic-finished-run");
+                typeof(TestRunnerService).GetField("_unityRunId", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(service, "synthetic-finished-run");
+                service.QueryNativeRun = _ => true;
+                service.RunFinished(ResultStub.Suite(new ResultStub("Fixture.Pass", "Passed")));
+            }
+            Assert.AreEqual(job.JobId, TestJobManager.CurrentJobId);
+
+            Assert.IsTrue(TestJobManager.ClearStuckJob());
+            Assert.IsFalse(TestJobManager.HasRunningJob);
+            Assert.AreEqual(finished ? TestJobStatus.Succeeded : TestJobStatus.Failed, job.Status);
+            Assert.AreEqual(finished ? null : TestJobManager.InitializationTimeoutError, job.Error, "Its own outcome stands.");
+            Assert.IsFalse(TestJobManager.ClearStuckJob(), "Nothing is left to clear.");
         }
 
         [Test]
@@ -564,7 +659,7 @@ namespace MCPForUnityTests.Editor.Services
             var job = AddJob();
             TestJobManager.OnRunScheduled(job.JobId, "synthetic-unconfirmed-run");
             var service = RestoreCallbacks();
-            // The native activity query cannot be made to throw here, so end the recovery window directly.
+            // End the recovery window directly instead of waiting for it.
             typeof(TestRunnerService).GetMethod("StopMonitoringUnconfirmedRun", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(service, null);
 
             Assert.AreEqual(TestJobStatus.Failed, job.Status);

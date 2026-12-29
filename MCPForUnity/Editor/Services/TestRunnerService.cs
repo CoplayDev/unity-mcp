@@ -162,6 +162,8 @@ namespace MCPForUnity.Editor.Services
         private string _unityRunId;
         private bool _initializationTimedOut;
         private bool _nativeRunStarted;
+        // A timed-out run that has not been cancelled yet, because it has not started or its state is unknown.
+        private bool _cancelPending;
         private TestRunResult _pendingResult;
         private Exception _pendingError;
         // A failed native activity query (for example around a domain reload) leaves the run's
@@ -183,6 +185,9 @@ namespace MCPForUnity.Editor.Services
         private static readonly MethodInfo GetRunnerMethod = RunnerHolderProperty?.PropertyType.GetMethod("GetRunner");
         private static readonly MethodInfo IsRunningJobMethod = GetRunnerMethod?.ReturnType.GetMethod("IsRunningJob");
         private static readonly bool CanQueryNativeRun = IsRunningMethod != null || IsRunningJobMethod != null;
+        // Tests replace these two: a test must not cancel the run it is part of.
+        internal Func<string, bool> QueryNativeRun = IsNativeRunActive;
+        internal Action<string> CancelNativeRun = runId => CancelRunMethod.Invoke(null, new object[] { runId });
 
         public TestRunnerService()
         {
@@ -232,14 +237,23 @@ namespace MCPForUnity.Editor.Services
                 McpLog.Warn("[TestRunnerService] Test Framework cancellation monitoring is unavailable; waiting for the timed-out run to finish.");
                 return;
             }
+            _cancelPending = true;
             EditorApplication.update -= CompleteRunWhenIdle;
             EditorApplication.update += CompleteRunWhenIdle;
+            if (_nativeRunStarted && IsNativeRunActiveOrUnknown()) CancelTimedOutRun();
+        }
+
+        // The idle monitor calls this until the cancellation was sent, so one failed activity
+        // query does not leave the timed-out run going until its last test.
+        private void CancelTimedOutRun()
+        {
             // Before RunStarted, cancellation can skip Unity's scene snapshot but still
             // run its scene restore task. Wait until setup has captured the open scenes.
-            if (!_nativeRunStarted) return;
+            if (!_cancelPending || !_nativeRunStarted || _nativeQueryFailedSince.HasValue) return;
+            _cancelPending = false;
             try
             {
-                if (IsNativeRunActive()) CancelRunMethod.Invoke(null, new object[] { _unityRunId });
+                CancelNativeRun(_unityRunId);
             }
             catch (Exception ex)
             {
@@ -247,16 +261,16 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        private bool IsNativeRunActive()
+        private static bool IsNativeRunActive(string runId)
         {
             if (IsRunningMethod != null)
             {
-                return (bool)IsRunningMethod.Invoke(null, new object[] { _unityRunId });
+                return (bool)IsRunningMethod.Invoke(null, new object[] { runId });
             }
             // Test Framework 1.1.33 exposes only a global activity query. Ask its
             // holder for this GUID so a manual run cannot keep an MCP lock alive.
             var holder = RunnerHolderProperty.GetValue(null);
-            var runner = GetRunnerMethod.Invoke(holder, new object[] { _unityRunId });
+            var runner = GetRunnerMethod.Invoke(holder, new object[] { runId });
             return runner != null && (bool)IsRunningJobMethod.Invoke(runner, null);
         }
 
@@ -266,7 +280,7 @@ namespace MCPForUnity.Editor.Services
         {
             try
             {
-                bool active = IsNativeRunActive();
+                bool active = QueryNativeRun(_unityRunId);
                 _nativeQueryFailedSince = null;
                 return active;
             }
@@ -335,6 +349,10 @@ namespace MCPForUnity.Editor.Services
                 else if (!ShouldKeepRetryingNativeQuery(EditorApplication.timeSinceStartup, _nativeQueryFailedSince, NativeQueryRecoveryWindowSeconds))
                 {
                     StopMonitoringUnconfirmedRun();
+                }
+                else
+                {
+                    CancelTimedOutRun();
                 }
             }
             catch (Exception ex)
@@ -558,10 +576,14 @@ namespace MCPForUnity.Editor.Services
 
         private void CompleteRun(TestRunResult payload, Exception error)
         {
+            // The run is over. What may still be active is Unity's own cleanup, which must not be cancelled.
+            _cancelPending = false;
             if (_initializationTimedOut)
             {
                 error = new InvalidOperationException(TestJobManager.InitializationTimeoutError);
             }
+            // A timed-out run can still deliver its result. The job then keeps both the failure and the result.
+            bool hasResult = payload != null || error == null;
             if (!string.IsNullOrEmpty(_unityRunId) && CanQueryNativeRun)
             {
                 _pendingResult = payload;
@@ -573,7 +595,7 @@ namespace MCPForUnity.Editor.Services
                     // Persist the result, but retain ownership until all cleanup is done.
                     if (IsTrackingCurrentJob)
                     {
-                        if (error == null) TestJobManager.FinalizeCurrentJobFromRunFinished(payload, keepOwnership: true);
+                        if (hasResult) TestJobManager.FinalizeCurrentJobFromRunFinished(payload, keepOwnership: true);
                         else TestJobManager.FinalizeCurrentJobFromRunError(error.Message, keepOwnership: true);
                     }
                     EditorApplication.update -= CompleteRunWhenIdle;
@@ -594,7 +616,7 @@ namespace MCPForUnity.Editor.Services
             }
             if (ownsCurrentJob)
             {
-                if (error == null)
+                if (hasResult)
                 {
                     TestJobManager.OnRunFinished();
                     TestJobManager.FinalizeCurrentJobFromRunFinished(payload);
