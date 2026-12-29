@@ -16,79 +16,29 @@ namespace MCPForUnity.Editor.Helpers
     /// </summary>
     public static class CodexConfigHelper
     {
-        private static void AddUvxModeFlags(TomlArray args)
+        private static void AddUvxModeFlags(TomlArray args, WindowRefreshContext context = null)
         {
             if (args == null) return;
-            foreach (var flag in AssetPathUtility.GetUvxDevFlagsList())
+            foreach (var flag in context?.DevFlagList ?? AssetPathUtility.GetUvxDevFlagsList())
                 args.Add(new TomlString { Value = flag });
         }
 
         public static string BuildCodexServerBlock(string uvPath)
-        {
-            var table = new TomlTable();
-            var mcpServers = new TomlTable();
-            var unityMCP = new TomlTable();
+            => UpsertCodexServerBlock(null, uvPath);
 
-            // Check transport preference
-            bool useHttpTransport = EditorPrefs.GetBool(MCPForUnity.Editor.Constants.EditorPrefKeys.UseHttpTransport, true);
-
-            if (useHttpTransport)
-            {
-                // HTTP mode: Use url field
-                string httpUrl = HttpEndpointUtility.GetMcpRpcUrl();
-                unityMCP["url"] = new TomlString { Value = httpUrl };
-
-                // Enable Codex's Rust MCP client for HTTP/SSE transport
-                EnsureRmcpClientFeature(table);
-            }
-            else
-            {
-                // Stdio mode: Use command and args
-                var (uvxPath, _, packageName) = AssetPathUtility.GetUvxCommandParts();
-
-                unityMCP["command"] = uvxPath;
-
-                var args = new TomlArray();
-                AddUvxModeFlags(args);
-                // Use centralized helper for beta server / prerelease args
-                foreach (var arg in AssetPathUtility.GetBetaServerFromArgsList())
-                {
-                    args.Add(new TomlString { Value = arg });
-                }
-                args.Add(new TomlString { Value = packageName });
-                args.Add(new TomlString { Value = "--transport" });
-                args.Add(new TomlString { Value = "stdio" });
-
-                unityMCP["args"] = args;
-
-                // Add Windows-specific environment configuration for stdio mode
-                var platformService = MCPServiceLocator.Platform;
-                if (platformService.IsWindows())
-                {
-                    var envTable = new TomlTable { IsInline = true };
-                    envTable["SystemRoot"] = new TomlString { Value = platformService.GetSystemRoot() };
-                    unityMCP["env"] = envTable;
-                }
-
-                // Allow extra time for uvx to download packages on first run
-                unityMCP["startup_timeout_sec"] = new TomlInteger { Value = 60 };
-            }
-
-            mcpServers["unityMCP"] = unityMCP;
-            table["mcp_servers"] = mcpServers;
-
-            using var writer = new StringWriter();
-            table.WriteTo(writer);
-            return writer.ToString();
-        }
+        internal static string BuildCodexServerBlock(string uvPath, WindowRefreshContext context)
+            => UpsertCodexServerBlock(null, uvPath, context);
 
         public static string UpsertCodexServerBlock(string existingToml, string uvPath)
+            => UpsertCodexServerBlock(existingToml, uvPath, null);
+
+        internal static string UpsertCodexServerBlock(string existingToml, string uvPath, WindowRefreshContext context)
         {
             // Parse existing TOML or create new root table
             var root = string.IsNullOrWhiteSpace(existingToml) ? new TomlTable()
                 : TryParseToml(existingToml) ?? throw new InvalidDataException("Cannot safely update invalid Codex TOML.");
 
-            bool useHttpTransport = EditorPrefs.GetBool(MCPForUnity.Editor.Constants.EditorPrefKeys.UseHttpTransport, true);
+            bool useHttpTransport = context?.UseHttp ?? EditorPrefs.GetBool(MCPForUnity.Editor.Constants.EditorPrefKeys.UseHttpTransport, true);
 
             // Ensure mcp_servers table exists
             if (!root.TryGetNode("mcp_servers", out var mcpServersNode) || !(mcpServersNode is TomlTable))
@@ -98,7 +48,7 @@ namespace MCPForUnity.Editor.Helpers
             var mcpServers = root["mcp_servers"] as TomlTable;
 
             // Create or update unityMCP table
-            mcpServers["unityMCP"] = CreateUnityMcpTable(uvPath);
+            mcpServers["unityMCP"] = CreateUnityMcpTable(uvPath, context, useHttpTransport);
 
             if (useHttpTransport)
             {
@@ -144,14 +94,14 @@ namespace MCPForUnity.Editor.Helpers
             return unity;
         }
 
-        internal static bool IsGeneratedStdio(TomlTable unity, string[] args, string source)
+        internal static bool IsGeneratedStdio(TomlTable unity, string[] args, string source, WindowRefreshContext context = null)
         {
             // Only refresh the form we generate. Replacing a custom block can lose
             // environment variables, launch flags or user-specified timeouts.
             string command = GetTomlString(unity, "command");
             string file = Path.GetFileName(command);
             if ((file != "uvx" && file != "uvx.exe") ||
-                (command != file && command != MCPServiceLocator.Paths.GetUvxPath()))
+                (command != file && command != (context == null ? MCPServiceLocator.Paths.GetUvxPath() : context.Paths.UvxPath)))
                 return false;
             if (!unity.TryGetNode("startup_timeout_sec", out var timeout) || timeout is not TomlInteger seconds || seconds.Value != 60
                 || unity.Keys.Any(key => key != "command" && key != "args" && key != "startup_timeout_sec" && key != "env"))
@@ -224,30 +174,28 @@ namespace MCPForUnity.Editor.Helpers
         /// Creates a TomlTable for the unityMCP server configuration
         /// </summary>
         /// <param name="uvPath">Path to uv executable (used as fallback if uvx is not available)</param>
-        private static TomlTable CreateUnityMcpTable(string uvPath)
+        private static TomlTable CreateUnityMcpTable(string uvPath, WindowRefreshContext context, bool useHttpTransport)
         {
             var unityMCP = new TomlTable();
-
-            // Check transport preference
-            bool useHttpTransport = EditorPrefs.GetBool(MCPForUnity.Editor.Constants.EditorPrefKeys.UseHttpTransport, true);
 
             if (useHttpTransport)
             {
                 // HTTP mode: Use url field
-                string httpUrl = HttpEndpointUtility.GetMcpRpcUrl();
+                string httpUrl = context?.RpcUrl ?? HttpEndpointUtility.GetMcpRpcUrl();
                 unityMCP["url"] = new TomlString { Value = httpUrl };
             }
             else
             {
                 // Stdio mode: Use command and args
-                var (uvxPath, _, packageName) = AssetPathUtility.GetUvxCommandParts();
+                var (uvxPath, _, packageName) = context == null ? AssetPathUtility.GetUvxCommandParts()
+                    : (uvPath, context.PackageSource, "mcp-for-unity");
 
                 unityMCP["command"] = new TomlString { Value = uvxPath };
 
                 var argsArray = new TomlArray();
-                AddUvxModeFlags(argsArray);
+                AddUvxModeFlags(argsArray, context);
                 // Use centralized helper for beta server / prerelease args
-                foreach (var arg in AssetPathUtility.GetBetaServerFromArgsList())
+                foreach (var arg in context?.FromArgs ?? AssetPathUtility.GetBetaServerFromArgsList())
                 {
                     argsArray.Add(new TomlString { Value = arg });
                 }
@@ -257,11 +205,10 @@ namespace MCPForUnity.Editor.Helpers
                 unityMCP["args"] = argsArray;
 
                 // Add Windows-specific environment configuration for stdio mode
-                var platformService = MCPServiceLocator.Platform;
-                if (platformService.IsWindows())
+                if (context?.IsWindows ?? MCPServiceLocator.Platform.IsWindows())
                 {
                     var envTable = new TomlTable { IsInline = true };
-                    envTable["SystemRoot"] = new TomlString { Value = platformService.GetSystemRoot() };
+                    envTable["SystemRoot"] = new TomlString { Value = context != null ? context.SystemRoot : MCPServiceLocator.Platform.GetSystemRoot() };
                     unityMCP["env"] = envTable;
                 }
 

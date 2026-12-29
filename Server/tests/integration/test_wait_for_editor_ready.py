@@ -62,8 +62,8 @@ async def test_timeout_returns_false(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stale_only_treated_as_ready(monkeypatch):
-    """If the only blocking reason is stale_status, consider ready."""
+async def test_stale_only_returns_without_confirmation(monkeypatch):
+    """A stale idle snapshot should neither time out nor confirm readiness."""
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
 
     from services.tools import refresh_unity as mod
@@ -75,7 +75,7 @@ async def test_stale_only_treated_as_ready(monkeypatch):
 
     ctx = DummyContext()
     ready, elapsed = await mod.wait_for_editor_ready(ctx, timeout_s=5.0)
-    assert ready is True
+    assert ready is None
 
 
 @pytest.mark.asyncio
@@ -237,3 +237,26 @@ async def test_send_mutation_keeps_error_when_verify_returns_none(monkeypatch):
     ctx = DummyContext()
     resp = await send_mutation(ctx, None, "manage_script", {}, verify_after_disconnect=fake_verify)
     assert resp.get("success") is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("assets", [
+    {"is_updating": True, "refresh": {"is_refresh_in_progress": False}},
+    {"refresh": {"is_refresh_in_progress": True}},
+])
+async def test_asset_refresh_blocks_until_ready(monkeypatch, assets):
+    """Use the real resource mapping, including the fields Unity currently sends."""
+    from unittest.mock import AsyncMock
+    from services.tools import refresh_unity as mod
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    enrich = mod.editor_state._enrich_advice_and_staleness
+    get_state = AsyncMock(side_effect=[
+        {"data": enrich({"assets": assets})},
+        {"data": enrich({})},
+    ])
+    monkeypatch.setattr(mod.editor_state, "get_editor_state", get_state)
+
+    ready, _ = await mod.wait_for_editor_ready(DummyContext(), timeout_s=2.0)
+    assert ready is True
+    assert get_state.await_count == 2

@@ -78,6 +78,9 @@ namespace MCPForUnity.Editor.Helpers
         /// Configures a Codex client with sophisticated TOML handling
         /// </summary>
         public static string ConfigureCodexClient(string configPath, McpClient mcpClient)
+            => ConfigureCodexClient(configPath, mcpClient, null);
+
+        internal static string ConfigureCodexClient(string configPath, McpClient mcpClient, WindowRefreshContext context)
         {
             try
             {
@@ -104,13 +107,13 @@ namespace MCPForUnity.Editor.Helpers
                 }
             }
 
-            string uvxPath = MCPServiceLocator.Paths.GetUvxPath();
+            string uvxPath = context == null ? MCPServiceLocator.Paths.GetUvxPath() : context.Paths.UvxPath;
             if (uvxPath == null)
             {
                 return "uv package manager not found. Please install uv first.";
             }
 
-            string updatedToml = CodexConfigHelper.UpsertCodexServerBlock(existingToml, uvxPath);
+            string updatedToml = CodexConfigHelper.UpsertCodexServerBlock(existingToml, uvxPath, context);
 
             EnsureConfigDirectoryExists(configPath);
             WriteAtomicFile(configPath, updatedToml);

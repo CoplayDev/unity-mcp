@@ -72,7 +72,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     return client.status;
                 }
 
-                var transport = HttpEndpointUtility.GetCurrentServerTransport();
+                var transport = CurrentTransport;
                 bool matches = ServerMatchesCurrentEndpoint(unityServer, transport);
                 client.SetStatus(matches ? McpStatus.Configured : McpStatus.IncorrectPath);
                 client.configuredTransport = matches ? transport : ConfiguredTransport.Unknown;
@@ -105,9 +105,9 @@ namespace MCPForUnity.Editor.Clients.Configurators
             JObject server = FindUnityServer(pluginConfig["servers"]);
             ValidateEndpointChange(server);
             if (server != null && !IsStdio(server)
-                && HttpEndpointUtility.GetCurrentServerTransport() != ConfiguredTransport.Stdio)
+                && CurrentTransport != ConfiguredTransport.Stdio)
             {
-                server["url"] = HttpEndpointUtility.GetMcpRpcUrl();
+                server["url"] = RpcUrl;
                 if (!HasExpectedPrefix(server)) server["toolPrefix"] = ServerName;
                 server["enabled"] = true;
             }
@@ -121,7 +121,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
             if (!McpConfigurationHelper.TryWriteJsonConfig(path, original, root))
                 throw new IOException("OpenClaw configuration changed. Check the latest settings and try again.");
             client.SetStatus(McpStatus.Configured);
-            client.configuredTransport = HttpEndpointUtility.GetCurrentServerTransport();
+            client.configuredTransport = CurrentTransport;
         }
 
         public override string GetManualSnippet()
@@ -251,23 +251,23 @@ namespace MCPForUnity.Editor.Clients.Configurators
             return normalized;
         }
 
-        private static JObject BuildUnityServerEntry()
+        private JObject BuildUnityServerEntry()
         {
-            ConfiguredTransport transport = HttpEndpointUtility.GetCurrentServerTransport();
+            ConfiguredTransport transport = CurrentTransport;
             if (transport == ConfiguredTransport.Stdio)
             {
-                var (uvxPath, _, packageName) = AssetPathUtility.GetUvxCommandParts();
+                var (uvxPath, _, packageName) = UvxCommandParts;
                 if (string.IsNullOrWhiteSpace(uvxPath))
                 {
                     throw new InvalidOperationException("uvx not found. Install uv/uvx or set the override in Advanced Settings.");
                 }
 
                 var args = new JArray();
-                foreach (string value in AssetPathUtility.GetUvxDevFlagsList())
+                foreach (string value in UvxDevFlagList)
                 {
                     args.Add(value);
                 }
-                foreach (string value in AssetPathUtility.GetBetaServerFromArgsList())
+                foreach (string value in UvxFromArgs)
                 {
                     args.Add(value);
                 }
@@ -291,7 +291,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
             return new JObject
             {
                 ["enabled"] = true,
-                ["url"] = HttpEndpointUtility.GetMcpRpcUrl(),
+                ["url"] = RpcUrl,
                 ["transport"] = HttpTransportName,
                 ["toolPrefix"] = ServerName,
                 ["requestTimeoutMs"] = 30000
@@ -312,7 +312,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 // Validate the --from package source hasn't drifted (e.g. stable vs prerelease switch)
                 string[] args = (server["args"] as JArray)?.ToObject<string[]>();
                 string configuredSource = McpConfigurationHelper.ExtractUvxUrl(args);
-                string expectedSource = GetExpectedPackageSourceForValidation();
+                string expectedSource = ExpectedPackageSource;
                 if (!string.IsNullOrEmpty(configuredSource) && !string.IsNullOrEmpty(expectedSource) &&
                     !McpConfigurationHelper.PathsEqual(configuredSource, expectedSource))
                 {
@@ -323,7 +323,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
             {
                 // Local and remote scopes can share a URL. Only compare the selected scope.
                 string expectedUrl = transport == ConfiguredTransport.HttpRemote
-                    ? HttpEndpointUtility.GetRemoteMcpRpcUrl() : HttpEndpointUtility.GetLocalMcpRpcUrl();
+                    ? RemoteRpcUrl : LocalRpcUrl;
                 if (IsStdio(server) || !UrlsEqual(server["url"]?.ToString(), expectedUrl))
                 {
                     return false;

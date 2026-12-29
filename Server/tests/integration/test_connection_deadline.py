@@ -110,13 +110,15 @@ def test_reload_signal_drops_socket_for_fresh_reconnect(silent_bridge, tmp_path)
     response = conn.send_command("get_editor_state", {})
     assert conn.sock is None
     assert uc._extract_response_reason(response) == "reloading"
+    assert response.data["reason"] == "reloading"
 
 
 def test_connection_failure_refreshes_cached_port_before_backoff(monkeypatch) -> None:
     instance_id = "Repro@deadbeef"
     discovered_port = 6400
 
-    def discover_instances() -> list[UnityInstanceInfo]:
+    def discover_instances(*, probe: bool) -> list[UnityInstanceInfo]:
+        assert not probe
         return [
             UnityInstanceInfo(
                 id=instance_id,
