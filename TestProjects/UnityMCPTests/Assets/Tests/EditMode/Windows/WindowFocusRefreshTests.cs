@@ -34,12 +34,11 @@ namespace MCPForUnityTests.Editor.Windows
 {
     public class FocusRefreshTestWindow : EditorWindow
     {
-        internal static FocusRefreshTestWindow Open()
+        internal void ShowForPanelTest()
         {
-            var window = CreateInstance<FocusRefreshTestWindow>();
-            if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
-                window.Show();
-            return window;
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
+                Assert.Ignore("This test requires a live Editor panel.");
+            Show();
         }
 
         internal void DisposeWindow()
@@ -218,8 +217,7 @@ namespace MCPForUnityTests.Editor.Windows
         [UnityTest]
         public IEnumerator SwitchingToMainThreadPreview_DoesNotRetryThePreviousClientsRepair()
         {
-            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
-                Assert.Ignore("Dropdown changes require a live Editor panel.");
+            TestWindow.ShowForPanelTest();
             MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0));
             using var release = new ManualResetEventSlim(false);
             int finished = 0;
@@ -604,8 +602,7 @@ namespace MCPForUnityTests.Editor.Windows
         [UnityTest]
         public IEnumerator SwitchingClients_HidesTheEarlierPathUntilTheNewOneIsKnown()
         {
-            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
-                Assert.Ignore("Dropdown changes require a live Editor panel.");
+            TestWindow.ShowForPanelTest();
             MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver(delay: 0));
             EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, true);
             var first = WithConfig(new FixtureJsonClient("First"), StdioJson("uvx"));
@@ -1033,14 +1030,16 @@ namespace MCPForUnityTests.Editor.Windows
             return section;
         }
 
+        private FocusRefreshTestWindow TestWindow =>
+            window != null ? window : window = ScriptableObject.CreateInstance<FocusRefreshTestWindow>();
+
         private VisualElement CreateRoot(string directory, string name)
         {
-            if (window == null) window = FocusRefreshTestWindow.Open();
             var asset = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(
                 $"Packages/com.coplaydev.unity-mcp/Editor/Windows/Components/{directory}/{name}.uxml");
             Assert.IsNotNull(asset);
             var root = asset.CloneTree();
-            window.rootVisualElement.Add(root);
+            TestWindow.rootVisualElement.Add(root);
             return root;
         }
 
