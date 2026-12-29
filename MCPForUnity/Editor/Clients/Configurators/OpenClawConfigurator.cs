@@ -200,10 +200,13 @@ namespace MCPForUnity.Editor.Clients.Configurators
             entry.Remove("name");
             entry.Remove("prefix");
             entry.Remove("healthCheck");
-            entry.Remove("command");
-            entry.Remove("args");
             entry.Remove("env");
-            if (!IsStdio(desiredEntry)) entry.Remove("connectTimeoutMs");
+            if (!IsStdio(desiredEntry))
+            {
+                entry.Remove("command");
+                entry.Remove("args");
+                entry.Remove("connectTimeoutMs");
+            }
 
             foreach (var property in desiredEntry.Properties())
             {

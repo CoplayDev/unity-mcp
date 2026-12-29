@@ -376,6 +376,27 @@ namespace MCPForUnityTests.Editor.Windows
             }
         }
 
+        [Test]
+        public void RepeatedSetup_AcceptsTheSelectedRenamedUvx()
+        {
+            UseStdio();
+            MCPServiceLocator.Register<IPathResolverService>(new MainThreadPathResolver());
+            foreach (var client in new McpClientConfiguratorBase[] { new OpenCodeConfigurator(), new OpenClawConfigurator() })
+            {
+                WithConfig(client, "{}");
+                client.Configure();
+                string original = File.ReadAllText(client.GetConfigPath());
+                StringAssert.Contains("fixture-uvx", original);
+                client.Configure();
+                Assert.AreEqual(original, File.ReadAllText(client.GetConfigPath()), client.Id);
+
+                EditorPrefs.DeleteKey(EditorPrefKeys.UvxPathOverride);
+                Assert.Throws<InvalidOperationException>(client.Configure);
+                EditorPrefs.SetString(EditorPrefKeys.UvxPathOverride, "fixture-uvx");
+                Assert.AreEqual(original, File.ReadAllText(client.GetConfigPath()), client.Id);
+            }
+        }
+
         [UnityTest]
         public IEnumerator RemovedUvx_DoesNotReplaceOpenCodeOrOpenClawHttpEntries()
         {
