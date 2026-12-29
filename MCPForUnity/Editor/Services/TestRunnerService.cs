@@ -184,10 +184,11 @@ namespace MCPForUnity.Editor.Services
         private static readonly PropertyInfo RunnerHolderProperty = typeof(TestRunnerApi).GetProperty("m_testJobDataHolder", BindingFlags.Static | BindingFlags.NonPublic);
         private static readonly MethodInfo GetRunnerMethod = RunnerHolderProperty?.PropertyType.GetMethod("GetRunner");
         private static readonly MethodInfo IsRunningJobMethod = GetRunnerMethod?.ReturnType.GetMethod("IsRunningJob");
-        private static readonly bool CanQueryNativeRun = IsRunningMethod != null || IsRunningJobMethod != null;
-        // Tests replace these two: a test must not cancel the run it is part of.
-        internal Func<string, bool> QueryNativeRun = IsNativeRunActive;
-        internal Action<string> CancelNativeRun = runId => CancelRunMethod.Invoke(null, new object[] { runId });
+        // Null where the Test Framework has no such API. 1.1, the version for Unity 2021.3 and 2022.3, has neither.
+        // Tests replace them: a test must not cancel the run it is part of.
+        internal Func<string, bool> QueryNativeRun = IsRunningMethod != null || IsRunningJobMethod != null ? IsNativeRunActive : null;
+        internal Action<string> CancelNativeRun = CancelRunMethod != null ? runId => CancelRunMethod.Invoke(null, new object[] { runId }) : null;
+        private bool CanQueryNativeRun => QueryNativeRun != null;
 
         public TestRunnerService()
         {
@@ -232,7 +233,7 @@ namespace MCPForUnity.Editor.Services
             // Older Test Framework releases have no public per-run activity query. Keep
             // ownership until cleanup finishes, including cancellation before RunStarted
             // where Unity may skip RunFinished entirely.
-            if (CancelRunMethod == null || !CanQueryNativeRun)
+            if (CancelNativeRun == null || !CanQueryNativeRun)
             {
                 McpLog.Warn("[TestRunnerService] Test Framework cancellation monitoring is unavailable; waiting for the timed-out run to finish.");
                 return;
@@ -267,7 +268,7 @@ namespace MCPForUnity.Editor.Services
             {
                 return (bool)IsRunningMethod.Invoke(null, new object[] { runId });
             }
-            // Test Framework 1.1.33 exposes only a global activity query. Ask its
+            // Test Framework 1.3 and 1.4 have only a global activity query. Ask their
             // holder for this GUID so a manual run cannot keep an MCP lock alive.
             var holder = RunnerHolderProperty.GetValue(null);
             var runner = GetRunnerMethod.Invoke(holder, new object[] { runId });

@@ -412,10 +412,31 @@ namespace MCPForUnityTests.Editor.Services
             Assert.IsFalse(TestRunStatus.IsRunning);
         }
 
+        /// <summary>
+        /// Test Framework 1.1, which this project pins for Unity 2021.3 and 2022.3, can neither
+        /// query nor cancel a run by its GUID. Stand in for that API only where it is missing.
+        /// </summary>
+        private static void EnsureNativeRunApi(TestRunnerService service, string activeRunId = null)
+        {
+            service.QueryNativeRun ??= runId => runId == activeRunId;
+            service.CancelNativeRun ??= _ => { };
+        }
+
+        [Test]
+        public void NativeRunApi_IsOnlyMissingInTestFramework11()
+        {
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(TestRunnerApi).Assembly);
+            var service = (TestRunnerService)MCPServiceLocator.Tests;
+            bool expected = !package.version.StartsWith("1.1.", StringComparison.Ordinal);
+            Assert.AreEqual(expected, service.QueryNativeRun != null, $"Activity query in Test Framework {package.version}");
+            Assert.AreEqual(expected, service.CancelNativeRun != null, $"Cancellation in Test Framework {package.version}");
+        }
+
         [UnityTest]
         public IEnumerator InitializationTimeout_CleansUpNativeRunBeforeStartingNextJob()
         {
             var service = MCPServiceLocator.Tests as TestRunnerService;
+            EnsureNativeRunApi(service);
             var api = typeof(TestRunnerService).GetField("_testRunnerApi", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(service);
             var scheduler = typeof(TestRunnerApi).GetField("ScheduleJob", BindingFlags.Instance | BindingFlags.NonPublic);
             Assert.NotNull(scheduler);
@@ -475,7 +496,10 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual("synthetic-recovered-timeout-run", recovered.UnityRunId);
             Assert.IsTrue(recovered.InitializationTimedOut);
             Assert.AreEqual(job.JobId, TestJobManager.CurrentJobId);
-            Assert.NotNull(RestoreCallbacks(), "A failed job must retain callbacks while cancellation is pending.");
+            service = RestoreCallbacks();
+            Assert.NotNull(service, "A failed job must retain callbacks while cancellation is pending.");
+            // Without the native API, only the run's own callback can end the wait.
+            if (service.CancelNativeRun == null) service.RunFinished(ResultStub.Suite(new ResultStub("Late.Pass", "Passed")));
             double deadline = EditorApplication.timeSinceStartup + 5;
             while (TestJobManager.HasRunningJob && EditorApplication.timeSinceStartup < deadline) yield return null;
             Assert.IsFalse(TestJobManager.HasRunningJob);
@@ -503,14 +527,14 @@ namespace MCPForUnityTests.Editor.Services
             Assert.IsFalse(job.InitializationTimedOut);
         }
 
-        /// <summary>A run that timed out before RunStarted, with a native state that the test controls.</summary>
-        private TestRunnerService TimedOutRun(TestJob job, Func<bool> isActive, List<string> cancelled)
+        /// <summary>A run that timed out before RunStarted, with a native API that the test controls.</summary>
+        private TestRunnerService TimedOutRun(TestJob job, Func<string, bool> query, Action<string> cancel)
         {
             job.StartedUnixMs -= 20_000;
             TestJobManager.OnRunScheduled(job.JobId, "synthetic-timeout-run");
             var service = RestoreCallbacks();
-            service.QueryNativeRun = _ => isActive();
-            service.CancelNativeRun = cancelled.Add;
+            service.QueryNativeRun = query;
+            service.CancelNativeRun = cancel;
             Assert.AreEqual(TestJobStatus.Failed, TestJobManager.GetJob(job.JobId).Status);
             return service;
         }
@@ -524,7 +548,7 @@ namespace MCPForUnityTests.Editor.Services
             bool? active = null;
             var cancelled = new List<string>();
             var job = AddJob();
-            var service = TimedOutRun(job, () => active ?? throw new InvalidOperationException("Unity is reloading."), cancelled);
+            var service = TimedOutRun(job, _ => active ?? throw new InvalidOperationException("Unity is reloading."), cancelled.Add);
 
             service.RunStarted(null);
             CollectionAssert.IsEmpty(cancelled, "The state is unknown.");
@@ -543,7 +567,7 @@ namespace MCPForUnityTests.Editor.Services
         public void InitializationTimeout_IsNotCancelledBeforeRunStarted()
         {
             var cancelled = new List<string>();
-            var service = TimedOutRun(AddJob(), () => true, cancelled);
+            var service = TimedOutRun(AddJob(), _ => true, cancelled.Add);
 
             MonitorOnce(service);
             CollectionAssert.IsEmpty(cancelled, "Unity has not captured the open scenes yet.");
@@ -557,7 +581,7 @@ namespace MCPForUnityTests.Editor.Services
             bool? active = null;
             var cancelled = new List<string>();
             var job = AddJob();
-            var service = TimedOutRun(job, () => active ?? throw new InvalidOperationException("Unity is reloading."), cancelled);
+            var service = TimedOutRun(job, _ => active ?? throw new InvalidOperationException("Unity is reloading."), cancelled.Add);
             service.RunStarted(null);
 
             service.RunFinished(ResultStub.Suite(new ResultStub("Late.Pass", "Passed")));
@@ -575,12 +599,30 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(1, job.Result.Passed);
         }
 
+        [Test]
+        public void InitializationTimeout_WithoutNativeRunApi_WaitsForTheRunToFinish()
+        {
+            var job = AddJob();
+            var service = TimedOutRun(job, null, null);
+
+            service.RunStarted(null);
+            Assert.AreEqual(job.JobId, TestJobManager.CurrentJobId, "Unity still runs the tests.");
+            Assert.Throws<InvalidOperationException>(() => TestJobManager.StartJob(TestMode.EditMode));
+
+            service.RunFinished(ResultStub.Suite(new ResultStub("Late.Pass", "Passed")));
+            Assert.IsFalse(TestJobManager.HasRunningJob);
+            Assert.IsFalse(TestRunStatus.IsRunning);
+            Assert.AreEqual(TestJobStatus.Failed, job.Status);
+            Assert.AreEqual(TestJobManager.InitializationTimeoutError, job.Error);
+            Assert.AreEqual(1, job.Result.Passed);
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void ClearStuckJob_ReportsAJobThatOnlyHeldTheRunner(bool finished)
         {
             var job = AddJob();
-            var service = finished ? RestoreCallbacks() : TimedOutRun(job, () => true, new List<string>());
+            var service = finished ? RestoreCallbacks() : TimedOutRun(job, _ => true, _ => { });
             if (finished)
             {
                 TestJobManager.OnRunScheduled(job.JobId, "synthetic-finished-run");
@@ -597,21 +639,27 @@ namespace MCPForUnityTests.Editor.Services
             Assert.IsFalse(TestJobManager.ClearStuckJob(), "Nothing is left to clear.");
         }
 
+        /// <summary>The GUID of the run that these tests are part of, or null in Test Framework 1.1.</summary>
+        private static string OuterRunId()
+        {
+            var holder = typeof(TestRunnerApi).GetProperty("m_testJobDataHolder", PrivateStatic)?.GetValue(null);
+            if (holder == null) return null;
+            var runners = (IEnumerable)holder.GetType().GetMethod("GetAllRunners").Invoke(holder, null);
+            var runner = runners.Cast<object>().First(r => (bool)r.GetType().GetMethod("IsRunningJob").Invoke(r, null));
+            var data = runner.GetType().GetMethod("GetData").Invoke(runner, null);
+            return (string)data.GetType().GetField("guid").GetValue(data);
+        }
+
         [Test]
         public void NativeCleanup_PreservesResultAndPreferencesAcrossReload()
         {
             // Use the outer test run's GUID only for a read-only activity query. Never
             // cancel it or schedule a nested run. Its native teardown is still pending.
-            var holderProperty = typeof(TestRunnerApi).GetProperty("m_testJobDataHolder", PrivateStatic);
-            Assert.NotNull(holderProperty);
-            var holder = holderProperty.GetValue(null);
-            var runners = (IEnumerable)holder.GetType().GetMethod("GetAllRunners").Invoke(holder, null);
-            var runner = runners.Cast<object>().First(r => (bool)r.GetType().GetMethod("IsRunningJob").Invoke(r, null));
-            var data = runner.GetType().GetMethod("GetData").Invoke(runner, null);
-            var nativeId = (string)data.GetType().GetField("guid").GetValue(data);
+            string nativeId = OuterRunId() ?? "synthetic-active-run";
             var job = AddJob();
             TestJobManager.OnRunScheduled(job.JobId, nativeId);
             var service = RestoreCallbacks();
+            EnsureNativeRunApi(service, nativeId);
             SessionState.SetBool("TestRunnerNoThrottle_SettingsCaptured", false);
             EditorPrefs.SetInt("ApplicationIdleTime", 9);
             EditorPrefs.SetInt("InteractionMode", 0);
@@ -637,6 +685,7 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual("Fixture.Pass", recovered.Result.Results.Single().FullName);
             service = RestoreCallbacks();
             Assert.NotNull(service);
+            EnsureNativeRunApi(service, nativeId);
 
             // Emulate native teardown becoming idle after resetting its saved 0/1 values.
             EditorPrefs.SetInt("ApplicationIdleTime", 0);
