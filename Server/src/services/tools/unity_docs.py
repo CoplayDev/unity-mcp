@@ -448,8 +448,9 @@ def _parse_unity_doc_markdown(page: str) -> dict[str, Any]:
         "see_also": [],
     }
     for heading, text, code in sections:
-        # Declarations are below "Definition" or below the heading of an overload.
-        is_overload = re.fullmatch(r"[\w.<>, ]+\(.*\)", heading) is not None
+        # Declarations are below "Definition" or below the heading of an overload,
+        # like "Raycast(Vector3, float)" or "operator *(Vector3, float)".
+        is_overload = re.fullmatch(r"[^(]*[^\s(]\(.*\)", heading) is not None
         result["signatures" if heading == "Definition" or is_overload else "examples"].extend(code)
         if heading == "Parameters":
             # "**name** ([Type](link)): description", without line breaks between the entries.

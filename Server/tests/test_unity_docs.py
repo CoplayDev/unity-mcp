@@ -777,6 +777,38 @@ def test_parse_markdown_doc():
     assert result["examples"] == ["// # not a heading\nPhysics.Raycast(a, out hit);"]
 
 
+def test_parse_markdown_operator_overloads():
+    page = """---
+title: op_Multiply
+---
+
+# op_Multiply
+
+> Multiplies a vector by a number.
+
+## operator \\*(Vector3, float)
+
+```csharp
+public static Vector3 operator *(Vector3 a, float d)
+```
+
+### Parameters
+
+**** (\\[Vector3]\\(/engine/vector3)): The vector.**** (\\[float]\\(/engine/single)): The number.
+
+### Example (C#)
+
+```csharp
+transform.position *= 2;
+```
+"""
+    result = _parse_unity_doc_html(page)
+
+    assert result["signatures"] == ["public static Vector3 operator *(Vector3 a, float d)"]
+    assert [parameter["name"] for parameter in result["parameters"]] == ["a", "d"]
+    assert result["examples"] == ["transform.position *= 2;"]
+
+
 def test_parse_markdown_manual_keeps_lists_and_tables():
     result = _parse_manual_html(MARKDOWN_MANUAL)
 
