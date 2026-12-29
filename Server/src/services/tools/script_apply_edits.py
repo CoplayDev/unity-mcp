@@ -597,6 +597,32 @@ def _index_from_line_col(text: str, line: int, col: int) -> int:
     raise ValueError(f"position out of range (line {line}, col {col})")
 
 
+def _match_edit(text: str, start: int, end: int, new_text: str) -> dict[str, Any]:
+    """Edit that replaces text[start:end]."""
+    if start < end and text[start - 1:start + 1] == "\r\n":
+        new_text = "\r" + new_text  # the match starts at the \n, so the edit has to start at the \r
+    if text[end - 1:end + 1] == "\r\n":
+        new_text = new_text.removesuffix("\r")  # the edit ends before the \r, which stays in the file
+    start_line, start_col = _line_col_from_index(text, start)
+    end_line, end_col = _line_col_from_index(text, end)
+    return {"startLine": start_line, "startCol": start_col, "endLine": end_line, "endCol": end_col, "newText": new_text}
+
+
+def _add_append(text: str, spans: list[dict[str, Any]], new_text: str) -> None:
+    """Add an append. Unity reverses insertions at the same position, so all appends share one span."""
+    line, col = _line_col_from_index(text, len(text))
+    position = {"startLine": line, "startCol": col, "endLine": line, "endCol": col}
+    for span in spans:
+        if all(span[key] == value for key, value in position.items()):
+            if not span["newText"].endswith("\n"):
+                span["newText"] += "\n"
+            span["newText"] += new_text
+            return
+    if not text.endswith("\n"):
+        new_text = "\n" + new_text
+    spans.append({**position, "newText": new_text})
+
+
 def _apply_spans(text: str, spans: list[dict[str, Any]]) -> str:
     """Apply apply_text_edits spans to text the way Unity does, for previews."""
     ranges = []
@@ -1123,10 +1149,7 @@ async def script_apply_edits(
                     def _expand_dollars(rep: str, _m=m) -> str:
                         return re.sub(r"\$(\d+)", lambda g: _m.group(int(g.group(1))) or "", rep)
                     repl = _expand_dollars(text_field)
-                    sl, sc = _line_col_from_index(base_text, m.start())
-                    el, ec = _line_col_from_index(base_text, m.end())
-                    at_edits.append(
-                        {"startLine": sl, "startCol": sc, "endLine": el, "endCol": ec, "newText": repl})
+                    at_edits.append(_match_edit(base_text, m.start(), m.end(), repl))
                     # do not mutate base_text when building atomic spans
                 elif opx in ("prepend", "append"):
                     if opx == "prepend":
@@ -1135,13 +1158,7 @@ async def script_apply_edits(
                             {"startLine": sl, "startCol": sc, "endLine": sl, "endCol": sc, "newText": text_field})
                         # prepend can be applied atomically without local mutation
                     else:
-                        # Insert at true EOF position (handles both \n and \r\n correctly)
-                        eof_idx = len(base_text)
-                        sl, sc = _line_col_from_index(base_text, eof_idx)
-                        new_text = ("\n" if not base_text.endswith(
-                            "\n") else "") + text_field
-                        at_edits.append(
-                            {"startLine": sl, "startCol": sc, "endLine": sl, "endCol": sc, "newText": new_text})
+                        _add_append(base_text, at_edits, text_field)
                         # do not mutate base_text when building atomic spans
                 else:
                     return _with_norm(_err("unknown_op", f"Unsupported text edit op: {opx}", normalized=normalized_for_echo, routing="mixed/text-first"), normalized_for_echo, routing="mixed/text-first")
@@ -1268,24 +1285,12 @@ async def script_apply_edits(
                     return re.sub(r"\$(\d+)", lambda g: _m.group(int(g.group(1))) or "", rep)
                 repl_expanded = _expand_dollars(repl)
                 # Let C# side handle validation using Unity's built-in compiler services
-                sl, sc = _line_col_from_index(base_text, m.start())
-                el, ec = _line_col_from_index(base_text, m.end())
-                at_edits.append({
-                    "startLine": sl,
-                    "startCol": sc,
-                    "endLine": el,
-                    "endCol": ec,
-                    "newText": repl_expanded
-                })
+                at_edits.append(_match_edit(base_text, m.start(), m.end(), repl_expanded))
                 # Do not mutate base buffer when building an atomic batch
-            elif op in ("prepend", "append"):
-                sl, sc = 1, 1
-                if op == "append":
-                    sl, sc = _line_col_from_index(base_text, len(base_text))
-                    if not base_text.endswith("\n"):
-                        text_field = "\n" + text_field
-                at_edits.append(
-                    {"startLine": sl, "startCol": sc, "endLine": sl, "endCol": sc, "newText": text_field})
+            elif op == "prepend":
+                at_edits.append({"startLine": 1, "startCol": 1, "endLine": 1, "endCol": 1, "newText": text_field})
+            elif op == "append":
+                _add_append(base_text, at_edits, text_field)
             else:
                 return _with_norm({"success": False, "code": "unsupported_op", "message": f"Unsupported text edit op for server-side apply_text_edits: {op}"}, normalized_for_echo, routing="text")
 

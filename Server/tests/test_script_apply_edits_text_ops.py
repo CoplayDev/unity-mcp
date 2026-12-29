@@ -153,3 +153,31 @@ async def test_preview_shows_an_added_final_newline(unity):
     edit = {"op": "replace_range", "startLine": 1, "startCol": 11, "endLine": 1, "endCol": 11, "text": "\n"}
 
     assert (await apply([edit], {"preview": True}))["data"]["diff"]
+
+
+@pytest.mark.asyncio
+async def test_regex_that_starts_between_cr_and_lf_keeps_the_line_break(unity):
+    unity.contents = "// keep\r\n    int speed = 5;\r\n"
+    await apply([{"op": "regex_replace", "pattern": r"\n(?=    int speed)", "text": ""}])
+
+    # Only the \n was matched. Without the \r, the declaration would become part of the comment.
+    assert written(unity) == "// keep\r    int speed = 5;\r\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("contents", ["x\n", "x"])
+@pytest.mark.parametrize("structured", [[], [{"op": "delete_method", "methodName": "Update"}]])
+async def test_appends_keep_their_order(unity, contents, structured):
+    unity.contents = contents
+    await apply([{"op": "append", "text": "A"}, {"op": "append", "text": "B\n"}, {"op": "append", "text": "C\n"}, *structured])
+
+    assert module._apply_spans(contents, unity.writes[0]) == "x\nA\nB\nC\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("structured", [[], [{"op": "delete_method", "methodName": "Update"}]])
+async def test_regex_that_captures_the_cr_does_not_double_it(unity, structured):
+    unity.contents = "    int speed = 5;\r\n"
+    await apply([{"op": "regex_replace", "pattern": r"(int speed.*)$", "text": "$1"}, *structured])
+
+    assert module._apply_spans(unity.contents, unity.writes[0]) == "    int speed = 5;\r\n"
