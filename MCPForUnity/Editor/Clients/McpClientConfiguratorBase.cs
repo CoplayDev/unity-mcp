@@ -96,6 +96,19 @@ namespace MCPForUnity.Editor.Clients
 
             // Switching to stdio must not discard credentials or carry them to a later HTTP endpoint.
             if (entry == null) return;
+            // Both batch setup and individual Configure can replace an existing launcher.
+            if (entry["command"] is JToken command)
+            {
+                var argv = command as JArray;
+                string executable = (string)(argv == null ? command : argv.First);
+                string[] args = argv != null ? argv.Skip(1).Values<string>().ToArray() : entry["args"]?.ToObject<string[]>();
+                string source = McpConfigurationHelper.ExtractUvxUrl(args);
+                if (Path.GetFileName(executable?.Replace('\\', '/')) is not ("uvx" or "uvx.exe")
+                    || entry["env"] != null || entry["environment"] != null || entry["cwd"] != null
+                    || !McpConfigurationHelper.IsGeneratedStdioArgs(args, source, allowLegacyGit: true))
+                    throw new InvalidOperationException("Update the custom stdio launcher in the client configuration file.");
+            }
+
             Uri.TryCreate((string)entry["url"], UriKind.Absolute, out var previous);
             if (!HasHttpCredentials(entry, previous)) return;
             if (transport == ConfiguredTransport.Stdio || previous == null

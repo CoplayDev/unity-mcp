@@ -140,6 +140,28 @@ namespace MCPForUnityTests.Editor.Helpers
             });
         }
 
+        [TestCase("mcp")]
+        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers")]
+        public void Configure_PreservesCustomStdioLaunchers(string container)
+        {
+            WithExistingHttpEntry(container, (client, entry, path) =>
+            {
+                var root = entry.Root;
+                entry.Replace(container == "mcp"
+                    ? JObject.Parse(@"{'type':'local','command':['custom-wrapper','--project'],'environment':{'PROJECT':'example'}}")
+                    : JObject.Parse(@"{'transport':'stdio','url':'stdio://local','command':'custom-wrapper','env':{'PROJECT':'example'}}"));
+                string original = root.ToString();
+                File.WriteAllText(path, original);
+                foreach (bool useHttp in new[] { true, false })
+                {
+                    EditorConfigCache.Instance.SetUseHttpTransport(useHttp);
+                    var error = Assert.Throws<System.InvalidOperationException>(client.Configure);
+                    StringAssert.Contains("custom stdio", error.Message);
+                    Assert.AreEqual(original, File.ReadAllText(path));
+                }
+            });
+        }
+
         [Test]
         public void OpenClaw_SharedHttpUrlUsesTheSelectedScope()
         {
@@ -200,7 +222,11 @@ namespace MCPForUnityTests.Editor.Helpers
             WithExistingHttpEntry(container, (client, entry, path) =>
             {
                 var root = entry.Root;
-                var legacy = new JObject { ["name"] = "UnityMCP", ["transport"] = "stdio", ["command"] = "uvx" };
+                var legacy = new JObject
+                {
+                    ["name"] = "UnityMCP", ["transport"] = "stdio", ["command"] = "uvx",
+                    ["args"] = new JArray("--from", "mcpforunityserver", "mcp-for-unity", "--transport", "stdio")
+                };
                 root.SelectToken(container).Replace(new JArray(legacy));
                 File.WriteAllText(path, root.ToString());
                 client.Configure();
