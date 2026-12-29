@@ -199,7 +199,10 @@ def _enrich_advice_and_staleness(state_v2: dict[str, Any]) -> dict[str, Any]:
         blocking.append("domain_reload")
     if tests.get("is_running") is True:
         blocking.append("running_tests")
-    if refresh.get("is_refresh_in_progress") is True:
+    # EditorStateCache reports live imports via assets.is_updating.
+    if refresh.get("is_refresh_in_progress") is True or (
+        isinstance(assets, dict) and assets.get("is_updating") is True
+    ):
         blocking.append("asset_refresh")
     if is_stale:
         blocking.append("stale_status")
@@ -231,7 +234,9 @@ async def get_editor_state(ctx: Context) -> MCPResponse:
         {},
     )
 
-    # If Unity returns a structured retry hint or error, surface it directly.
+    # Stdio can return an MCPResponse directly, including on disconnect.
+    if isinstance(response, MCPResponse):
+        response = response.model_dump()
     if isinstance(response, dict) and not response.get("success", True):
         return MCPResponse(**response)
 

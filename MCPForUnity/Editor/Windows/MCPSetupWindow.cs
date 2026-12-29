@@ -5,6 +5,7 @@ using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Dependencies;
 using MCPForUnity.Editor.Dependencies.Models;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Windows.Components.Branding;
 using UnityEditor;
@@ -190,6 +191,14 @@ namespace MCPForUnity.Editor.Windows
             Close();
         }
 
+        internal static void ConfigureSelectedClient(IMcpClientConfigurator client)
+        {
+            if (client is ClaudeCliMcpConfigurator claude)
+                claude.RegisterIfNeeded();
+            else
+                MCPServiceLocator.Client.ConfigureClient(client);
+        }
+
         private void OnConfigureSelectedClicked()
         {
             int success = 0, failure = 0;
@@ -199,7 +208,7 @@ namespace MCPForUnity.Editor.Windows
                 if (!toggle.value) continue;
                 try
                 {
-                    MCPServiceLocator.Client.ConfigureClient(c);
+                    ConfigureSelectedClient(c);
                     success++;
                 }
                 catch (System.Exception ex)

@@ -18,7 +18,7 @@ namespace MCPForUnity.Editor.Services.Server
         bool LooksLikeMcpServerProcess(int pid);
 
         /// <summary>
-        /// Attempts to get the command line arguments for a Unix process.
+        /// Attempts to get the command line arguments for a process.
         /// </summary>
         /// <param name="pid">The process ID</param>
         /// <param name="argsLower">Output: normalized (lowercase, whitespace removed) command line args</param>
@@ -39,7 +39,7 @@ namespace MCPForUnity.Editor.Services.Server
         int GetCurrentProcessId();
 
         /// <summary>
-        /// Checks if a process exists on Unix systems.
+        /// Checks if a process still exists.
         /// </summary>
         /// <param name="pid">The process ID to check</param>
         /// <returns>True if the process exists</returns>

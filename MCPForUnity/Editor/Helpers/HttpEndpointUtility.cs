@@ -165,6 +165,19 @@ namespace MCPForUnity.Editor.Helpers
             return EditorPrefs.GetBool(EditorPrefKeys.AllowInsecureRemoteHttp, false);
         }
 
+        // Control requests must never follow a remote URL or include credentials from it.
+        internal static Uri GetLocalOrigin(string url)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Port <= 0
+                || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+                || uri.UserInfo.Length != 0)
+                return null;
+
+            if (IsBindAllInterfacesHost(uri.Host))
+                return new UriBuilder(uri.Scheme, uri.Host.Contains(":") ? "::1" : "127.0.0.1", uri.Port).Uri;
+            return IsLoopbackHost(uri.Host) ? new Uri(uri.GetLeftPart(UriPartial.Authority)) : null;
+        }
+
         /// <summary>
         /// Returns true if the host is loopback-only.
         /// </summary>
@@ -268,14 +281,19 @@ namespace MCPForUnity.Editor.Helpers
                 return false;
             }
 
-            if (uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
+            return IsRemoteUrlAllowed(uri, uri.Scheme == Uri.UriSchemeHttp && AllowInsecureRemoteHttp(), out error);
+        }
 
-            if (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase))
+        // Worker-safe when the caller captures the opt-in on the Editor thread.
+        internal static bool IsRemoteUrlAllowed(Uri uri, bool allowInsecureRemoteHttp, out string error)
+        {
+            error = null;
+            if (uri.Scheme == Uri.UriSchemeHttps)
+                return true;
+
+            if (uri.Scheme == Uri.UriSchemeHttp)
             {
-                if (AllowInsecureRemoteHttp())
+                if (allowInsecureRemoteHttp)
                 {
                     return true;
                 }

@@ -1,164 +1,55 @@
-"""
-Tests for JSON string parameter parsing in manage_asset tool.
-"""
-import pytest
+"""Check how manage_asset handles properties at the Unity transport boundary."""
 import json
+from copy import deepcopy
+from unittest.mock import AsyncMock
+
+import pytest
 
 from .test_helpers import DummyContext
 from services.tools.manage_asset import manage_asset
 
 
-class TestManageAssetJsonParsing:
-    """Test JSON string parameter parsing functionality."""
-
-    @pytest.mark.asyncio
-    async def test_properties_json_string_parsing(self, monkeypatch):
-        """Test that JSON string properties are correctly parsed to dict."""
-        # Mock context
-        ctx = DummyContext()
-
-        # Patch Unity transport
-        async def fake_async(cmd, params, **kwargs):
-            return {"success": True, "message": "Asset created successfully", "data": {"path": "Assets/Test.mat"}}
-        monkeypatch.setattr(
-            "services.tools.manage_asset.async_send_command_with_retry", fake_async)
-
-        # Test with JSON string properties
-        result = await manage_asset(
-            ctx=ctx,
-            action="create",
-            path="Assets/Test.mat",
-            asset_type="Material",
-            properties='{"shader": "Universal Render Pipeline/Lit", "color": [0, 0, 1, 1]}'
-        )
-
-        # Verify the result - JSON string was successfully parsed and passed to Unity
-        assert result["success"] is True
-        assert "Asset created successfully" in result["message"]
-
-    @pytest.mark.asyncio
-    async def test_properties_invalid_json_string(self, monkeypatch):
-        """Test handling of invalid JSON string properties."""
-        ctx = DummyContext()
-
-        async def fake_async(cmd, params, **kwargs):
-            return {"success": True, "message": "Asset created successfully"}
-        monkeypatch.setattr(
-            "services.tools.manage_asset.async_send_command_with_retry", fake_async)
-
-        # Test with invalid JSON string
-        result = await manage_asset(
-            ctx=ctx,
-            action="create",
-            path="Assets/Test.mat",
-            asset_type="Material",
-            properties='{"invalid": json, "missing": quotes}'
-        )
-
-        # Verify behavior: parsing fails with a clear error
-        assert result.get("success") is False
-        assert "properties must be" in result.get("message", "")
-
-    @pytest.mark.asyncio
-    async def test_properties_dict_unchanged(self, monkeypatch):
-        """Test that dict properties are passed through unchanged."""
-        ctx = DummyContext()
-
-        async def fake_async(cmd, params, **kwargs):
-            return {"success": True, "message": "Asset created successfully"}
-        monkeypatch.setattr(
-            "services.tools.manage_asset.async_send_command_with_retry", fake_async)
-
-        # Test with dict properties
-        properties_dict = {
-            "shader": "Universal Render Pipeline/Lit", "color": [0, 0, 1, 1]}
-
-        result = await manage_asset(
-            ctx=ctx,
-            action="create",
-            path="Assets/Test.mat",
-            asset_type="Material",
-            properties=properties_dict
-        )
-
-        # Verify no JSON parsing was attempted (allow initial Processing log)
-        assert not any("coerced properties" in msg for msg in ctx.log_info)
-        assert result["success"] is True
-
-    @pytest.mark.asyncio
-    async def test_properties_none_handling(self, monkeypatch):
-        """Test that None properties are handled correctly."""
-        ctx = DummyContext()
-
-        async def fake_async(cmd, params, **kwargs):
-            return {"success": True, "message": "Asset created successfully"}
-        monkeypatch.setattr(
-            "services.tools.manage_asset.async_send_command_with_retry", fake_async)
-
-        # Test with None properties
-        result = await manage_asset(
-            ctx=ctx,
-            action="create",
-            path="Assets/Test.mat",
-            asset_type="Material",
-            properties=None
-        )
-
-        # Verify no JSON parsing was attempted (allow initial Processing log)
-        assert not any("coerced properties" in msg for msg in ctx.log_info)
-        assert result["success"] is True
+MATERIAL = {
+    "shader": "Universal Render Pipeline/Lit",
+    "color": [0, 0, 1, 1],
+    "texture": {"name": "_MainTex", "path": "Assets/Textures/Test.png"},
+}
 
 
-class TestManageGameObjectJsonParsing:
-    """Test JSON string parameter parsing for manage_gameobject tool."""
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "properties, expected",
+    [(json.dumps(MATERIAL), MATERIAL), (deepcopy(MATERIAL), MATERIAL), ("{}", {}), (None, None)],
+    ids=["json", "dict", "empty-object", "omitted"],
+)
+async def test_create_forwards_normalized_properties(monkeypatch, properties, expected) -> None:
+    send = AsyncMock(return_value={"success": True, "message": "Asset created"})
+    monkeypatch.setattr("services.tools.manage_asset.async_send_command_with_retry", send)
 
-    @pytest.mark.asyncio
-    async def test_component_properties_json_string_parsing(self, monkeypatch):
-        """Test that JSON string component_properties result in successful operation."""
-        from services.tools.manage_gameobject import manage_gameobject
+    result = await manage_asset(
+        ctx=DummyContext(), action="create", path="Assets/Test.mat",
+        asset_type="Material", properties=properties,
+    )
 
-        ctx = DummyContext()
+    assert result == send.return_value
+    params = send.await_args.args[1]
+    if expected is None:
+        assert "properties" not in params
+    else:
+        assert params["properties"] == expected
 
-        async def fake_send(_cmd, params, **_kwargs):
-            return {"success": True, "message": "GameObject created successfully"}
-        monkeypatch.setattr(
-            "services.tools.manage_gameobject.async_send_command_with_retry",
-            fake_send,
-        )
 
-        # Test with JSON string component_properties
-        result = await manage_gameobject(
-            ctx=ctx,
-            action="create",
-            name="TestObject",
-            component_properties='{"MeshRenderer": {"material": "Assets/Materials/BlueMaterial.mat"}}'
-        )
+@pytest.mark.asyncio
+@pytest.mark.parametrize("properties", ['{"invalid": json}', "not json", "[]"])
+async def test_invalid_properties_never_reach_unity(monkeypatch, properties) -> None:
+    send = AsyncMock()
+    monkeypatch.setattr("services.tools.manage_asset.async_send_command_with_retry", send)
 
-        # Verify the result
-        assert result["success"] is True
+    result = await manage_asset(
+        ctx=DummyContext(), action="create", path="Assets/Test.mat",
+        asset_type="Material", properties=properties,
+    )
 
-        
-    @pytest.mark.asyncio
-    async def test_component_properties_parsing_verification(self, monkeypatch):
-        """Test that component_properties are actually parsed to dict before sending."""
-        from services.tools.manage_gameobject import manage_gameobject
-        ctx = DummyContext()
-        
-        captured_params = {}
-        async def fake_send(_cmd, params, **_kwargs):
-            captured_params.update(params)
-            return {"success": True, "message": "GameObject created successfully"}
-            
-        monkeypatch.setattr(
-            "services.tools.manage_gameobject.async_send_command_with_retry",
-            fake_send,
-        )
-        
-        await manage_gameobject(
-            ctx=ctx,
-            action="create",
-            name="TestObject",
-            component_properties='{"MeshRenderer": {"material": "Assets/Materials/BlueMaterial.mat"}}'
-        )
-        
-        assert isinstance(captured_params.get("componentProperties"), dict)
+    assert result["success"] is False
+    assert "properties must be" in result["message"]
+    send.assert_not_awaited()

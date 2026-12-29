@@ -19,6 +19,9 @@ namespace MCPForUnity.Editor.Security
             apiKey = null;
             if (string.IsNullOrEmpty(providerId)) return false;
             (int code, string stdout, _) = Run("find-generic-password", "-s", Service, "-a", providerId, "-w");
+            // security exits with the low byte of errSecItemNotFound (-25300).
+            if (providerId == "rodin" && code != 0 && code != 44)
+                throw new InvalidOperationException("Cannot read Rodin credentials from Keychain.");
             if (code != 0) return false;
             apiKey = (stdout ?? string.Empty).TrimEnd('\n', '\r');
             return !string.IsNullOrEmpty(apiKey);

@@ -253,6 +253,21 @@ namespace MCPForUnity.Editor.Tools
             return tcs.Task;
         }
 
+        // The two play mode flags agree in both Edit Mode and Play Mode.
+        // Wait only while switching modes or while other editor work is in progress.
+        internal static bool IsReadyForTools(
+            bool isCompiling,
+            bool isUpdating,
+            bool testsRunning,
+            bool isPlaying,
+            bool isPlayingOrWillChangePlaymode)
+        {
+            return !isCompiling
+                && !isUpdating
+                && !testsRunning
+                && isPlaying == isPlayingOrWillChangePlaymode;
+        }
+
         private static Task WaitForUnityReadyAsync(TimeSpan timeout)
         {
             var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -275,10 +290,12 @@ namespace MCPForUnity.Editor.Tools
                         return;
                     }
 
-                    if (!EditorStateCache.GetActualIsCompiling()
-                        && !EditorApplication.isUpdating
-                        && !TestRunStatus.IsRunning
-                        && !EditorApplication.isPlayingOrWillChangePlaymode)
+                    if (IsReadyForTools(
+                            EditorStateCache.GetActualIsCompiling(),
+                            EditorApplication.isUpdating,
+                            TestRunStatus.IsRunning,
+                            EditorApplication.isPlaying,
+                            EditorApplication.isPlayingOrWillChangePlaymode))
                     {
                         EditorApplication.update -= Tick;
                         tcs.TrySetResult(true);
@@ -292,6 +309,15 @@ namespace MCPForUnity.Editor.Tools
             }
 
             EditorApplication.update += Tick;
+            // Unity 2021 can defer async continuations until unpause. Check once
+            // before yielding so an already-ready paused game can reply immediately.
+            if (EditorApplication.isPlaying && EditorApplication.isPaused)
+            {
+                Tick();
+                if (tcs.Task.IsCompleted)
+                    return tcs.Task;
+            }
+
             // Nudge Unity to pump once in case update is throttled.
             try { EditorApplication.QueuePlayerLoopUpdate(); } catch { }
             return tcs.Task;

@@ -662,21 +662,19 @@ def test_asset_keyword_detection():
     assert _should_search_assets("execution-order") is False
 
 
-def test_build_asset_search_terms():
-    """Extract meaningful search terms from query, infer filter types."""
-    from services.tools.unity_docs import _build_asset_search_terms
-    # "Mesh2D shader" → search for *mesh2d* with filter_type=Shader
-    terms = _build_asset_search_terms("Mesh2D shader")
-    assert len(terms) >= 1
-    assert any("mesh2d" in t.get("search_pattern", "") for t in terms)
-    assert any(t.get("filter_type") == "Shader" for t in terms)
+@pytest.mark.parametrize(("query", "filters"), [
+    ("Mesh2D shader", [{"searchPattern": "*mesh2d*", "filterType": "Shader"}]),
+    ("2D shader", [{"filterType": "Shader"}]),
+    ("MeshRenderer 2D lights", [{"searchPattern": "*meshrenderer*"}, {"searchPattern": "*lights*"}]),
+])
+def test_asset_search_sends_unity_filters(query, filters):
+    from services.tools.unity_docs import _search_assets
 
-    # "MeshRenderer 2D lights" → search for *meshrenderer*, *lights* (2d triggers keyword)
-    terms = _build_asset_search_terms("MeshRenderer 2D lights")
-    assert len(terms) >= 1
-    assert any("meshrenderer" in t.get("search_pattern", "") for t in terms)
+    with patch("transport.unity_transport.send_with_unity_instance", new_callable=AsyncMock) as send:
+        send.return_value = {"success": True, "data": {"assets": []}}
+        asyncio.run(_search_assets(SimpleNamespace(), query))
 
-    # "Physics.Raycast" → no asset search terms (no asset keywords)
-    # (This won't be called since _should_search_assets returns False, but test the function)
-    terms = _build_asset_search_terms("Physics.Raycast")
-    assert len(terms) >= 1  # Still extracts terms, just won't be triggered
+    assert [call.args[2:] for call in send.await_args_list] == [
+        ("manage_asset", {"action": "search", "path": "Assets", "pageSize": 10, **params})
+        for params in filters
+    ]

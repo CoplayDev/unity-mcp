@@ -1,3 +1,4 @@
+from starlette.background import BackgroundTask
 from starlette.requests import Request
 from transport.unity_instance_middleware import (
     UnityInstanceMiddleware,
@@ -10,6 +11,7 @@ from core.telemetry import record_milestone, record_telemetry, MilestoneType, Re
 from services.resources import register_all_resources
 from transport.plugin_registry import PluginRegistry
 from transport.plugin_hub import PluginHub
+from transport.models import SessionDetails
 from services.custom_tool_service import (
     CustomToolService,
     resolve_project_id_for_unity_instance,
@@ -26,6 +28,9 @@ import sys
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
+import ipaddress
+import secrets
+import signal
 import logging
 from contextlib import asynccontextmanager
 import os
@@ -138,6 +143,8 @@ except Exception:
 # Global connection pool
 _unity_connection_pool: UnityConnectionPool | None = None
 _plugin_registry: PluginRegistry | None = None
+_unity_instance_token = ""
+_managed_shutdown_complete = False
 
 # Cached server version (set at startup to avoid repeated I/O)
 _server_version: str | None = None
@@ -146,12 +153,34 @@ _server_version: str | None = None
 custom_tool_service: CustomToolService | None = None
 
 
+def _recover_reset_self_pipe(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+    """Rebuild the selector loop's self-pipe after Windows resets it (cpython#116091).
+
+    A reset self-pipe socket stays readable, so every loop iteration fails in
+    _read_from_self and logs the same traceback until the disk fills (#1511).
+    """
+    callback = getattr(context.get("handle"), "_callback", None)
+    if (
+        isinstance(context.get("exception"), ConnectionResetError)
+        and getattr(callback, "__self__", None) is loop
+        and getattr(callback, "__name__", None) == "_read_from_self"
+    ):
+        logger.warning("Event loop self-pipe was reset by the OS; recreating it (cpython#116091)")
+        loop._close_self_pipe()
+        loop._make_self_pipe()
+        return
+    loop.default_exception_handler(context)
+
+
 @asynccontextmanager
 async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
     """Handle server startup and shutdown."""
     global _unity_connection_pool, _server_version
     _server_version = get_package_version()
     logger.info(f"MCP for Unity Server v{_server_version} starting up")
+
+    if sys.platform == "win32":
+        asyncio.get_running_loop().set_exception_handler(_recover_reset_self_pipe)
 
     # Register custom tool management endpoints with FastMCP
     # Routes are declared globally below after FastMCP initialization
@@ -166,9 +195,10 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
         logger.info(
             f"HTTP tool registry will be available on http://{http_host}:{http_port}")
 
-    global _plugin_registry
+    global _plugin_registry, _managed_shutdown_complete
+    _managed_shutdown_complete = False
     if _plugin_registry is None:
-        _plugin_registry = PluginRegistry()
+        _plugin_registry = PluginRegistry(managed=bool(_managed_http_token()))
         loop = asyncio.get_running_loop()
         PluginHub.configure(_plugin_registry, loop, mcp=server)
 
@@ -281,8 +311,11 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
             "plugin_registry": _plugin_registry,
         }
     finally:
+        if _plugin_registry:
+            _plugin_registry.cancel_quit()
         if _unity_connection_pool:
             _unity_connection_pool.disconnect_all()
+        _managed_shutdown_complete = bool(_plugin_registry and _plugin_registry.stopping)
         logger.info("MCP for Unity Server shut down")
 
 
@@ -348,7 +381,7 @@ Unity API Verification (requires 'docs' tool group):
 - BEFORE answering Unity API questions: search the project's assets (`manage_asset`) and reflect the API (`unity_reflect`) to verify. Do NOT rely on training data alone.
 - Common hallucination areas: shaders and materials (always search assets for actual shader names), package-specific APIs (Input System, Cinemachine, ProBuilder, NavMesh, URP/HDRP), and APIs that changed between Unity versions.
 - Workflow: `unity_reflect search` → `unity_reflect get_type` → `unity_reflect get_member` → `unity_docs get_doc` (if you need examples/caveats).
-- For shader/material questions: use `manage_asset(action="search", filter_type="Shader")` to find actual shaders in the project before recommending one.
+- For shader/material questions: use `manage_asset(action="search", path="Assets", filter_type="Shader")` to find actual shaders in the project before recommending one.
 
 Payload sizing & paging (important):
 - Many Unity queries can return very large JSON. Prefer **paged + summary-first** calls.
@@ -358,19 +391,108 @@ Payload sizing & paging (important):
 - `manage_gameobject(action="get_components")`:
   - Start with `include_properties=false` (metadata-only) and small `page_size` (e.g. **10-25**).
   - Only request `include_properties=true` when needed; keep `page_size` small (e.g. **3-10**) to bound payloads.
-- `manage_asset(action="search")`:
+- `manage_asset(action="search", path="Assets")`:
   - Use paging (`page_size`, `page_number`) and keep `page_size` modest (e.g. **25-50**) to avoid token-heavy responses.
   - Keep `generate_preview=false` unless you explicitly need thumbnails (previews may include large base64 payloads).
 """
 
 
-def _normalize_instance_token(instance_token: str | None) -> tuple[str | None, str | None]:
-    if not instance_token:
-        return None, None
-    if "@" in instance_token:
-        name_part, _, hash_part = instance_token.partition("@")
-        return (name_part or None), (hash_part or None)
-    return None, instance_token
+def _select_cli_session(
+    sessions: dict[str, SessionDetails], target: str | None,
+) -> tuple[str, SessionDetails] | JSONResponse:
+    """Resolve the CLI's snapshot once, without guessing between projects."""
+    if not sessions:
+        return JSONResponse({
+            "success": False, "error": "No Unity instances connected. Make sure Unity is running with MCP plugin."
+        }, status_code=503)
+
+    if target is not None:
+        if not isinstance(target, str) or not target.strip():
+            return JSONResponse({"success": False, "error": "Invalid Unity instance"}, status_code=400)
+        target = target.strip()
+        # A full id must never fall back to a different worktree of the same name.
+        exact = [
+            (sid, s) for sid, s in sessions.items()
+            if target in (f"{s.project}@{s.hash}", s.hash)
+        ]
+        if len(exact) == 1:
+            return exact[0]
+        by_name = [(sid, s) for sid, s in sessions.items() if target == s.project]
+        if not exact and not by_name:
+            return JSONResponse({"success": False, "error": f"Unity instance '{target}' not found"}, status_code=404)
+        if not exact and len(by_name) == 1 and "@" not in target:
+            # A worktree with the same name may be in the middle of a reload.
+            recent = PluginHub.recently_disconnected_instances(by_name[0][1].hash)
+            if not any(item.rpartition("@")[0] == target for item in recent):
+                return by_name[0]
+    elif len(sessions) == 1:
+        sid, sole = next(iter(sessions.items()))
+        if not PluginHub.recently_disconnected_instances(sole.hash):
+            return sid, sole
+
+    return JSONResponse({
+        "success": False,
+        "error": "Unity instance selection required. Use --instance Name@hash to select a connected editor.",
+        "hint": "select_instance",
+        "available_instances": sorted(f"{s.project}@{s.hash}" for s in sessions.values()),
+    }, status_code=409)
+
+
+def _managed_http_token() -> str:
+    if config.transport_mode != "http" or config.http_remote_hosted:
+        return ""
+    return _unity_instance_token
+
+
+def _register_shutdown_routes(mcp: FastMCP) -> None:
+    """Only the editor that knows this local server's launch token may request shutdown."""
+    signalled = False
+
+    def signal_once() -> None:
+        nonlocal signalled
+        if not signalled:
+            # A second SIGINT forces Uvicorn to abandon graceful shutdown.
+            signalled = True
+            signal.raise_signal(signal.SIGINT)
+
+    def rejection(request: Request) -> JSONResponse | None:
+        token = _managed_http_token()
+        try:
+            local = request.client is not None and ipaddress.ip_address(request.client.host).is_loopback
+        except ValueError:
+            local = False
+        supplied = request.headers.get("X-Unity-Instance-Token", "")
+        if not local or not token or not secrets.compare_digest(supplied.encode(), token.encode()):
+            return JSONResponse({"error": "Forbidden"}, status_code=403)
+        handler = signal.getsignal(signal.SIGINT)
+        if _plugin_registry is None or not callable(handler) or handler is signal.default_int_handler:
+            return JSONResponse({"error": "Shutdown unavailable"}, status_code=503)
+        return None
+
+    @mcp.custom_route("/_unity/editor-quit", methods=["POST"])
+    async def editor_quit(request: Request) -> JSONResponse:
+        if error := rejection(request):
+            return error
+        project = request.headers.get("X-Unity-Project-Hash")
+        session = request.headers.get("X-Unity-Session-Id")
+        if not project or project == "default" or not session:
+            return JSONResponse({"error": "Missing editor identity"}, status_code=400)
+        if not _plugin_registry.request_quit(project, session, signal_once):
+            return JSONResponse({"error": "Session no longer current"}, status_code=409)
+        PluginHub.clear_recent_disconnect(project)
+        return JSONResponse({"pid": os.getpid()}, status_code=202)
+
+    @mcp.custom_route("/_unity/shutdown", methods=["POST"])
+    async def shutdown(request: Request) -> JSONResponse:
+        if error := rejection(request):
+            return error
+
+        async def after_response() -> None:
+            _plugin_registry.stopping = True
+            _plugin_registry.cancel_quit()
+            signal_once()
+
+        return JSONResponse({"pid": os.getpid()}, status_code=202, background=BackgroundTask(after_response))
 
 
 def create_mcp_server(project_scoped_tools: bool) -> FastMCP:
@@ -383,6 +505,9 @@ def create_mcp_server(project_scoped_tools: bool) -> FastMCP:
     global custom_tool_service
     custom_tool_service = CustomToolService(
         mcp, project_scoped_tools=project_scoped_tools)
+
+    if _managed_http_token():
+        _register_shutdown_routes(mcp)
 
     @mcp.custom_route("/health", methods=["GET"])
     async def health_http(_: Request) -> JSONResponse:
@@ -424,51 +549,10 @@ def create_mcp_server(project_scoped_tools: bool) -> FastMCP:
                 if not command_type:
                     return JSONResponse({"success": False, "error": "Missing 'type' field"}, status_code=400)
 
-                # Get available sessions
-                sessions = await PluginHub.get_sessions()
-                if not sessions.sessions:
-                    return JSONResponse({
-                        "success": False,
-                        "error": "No Unity instances connected. Make sure Unity is running with MCP plugin."
-                    }, status_code=503)
-
-                # Find target session
-                session_id = None
-                session_details = None
-                instance_name, instance_hash = _normalize_instance_token(
-                    unity_instance)
-                if unity_instance:
-                    # Try to match by hash or project name
-                    for sid, details in sessions.sessions.items():
-                        if details.hash == instance_hash or details.project in (instance_name, unity_instance):
-                            session_id = sid
-                            session_details = details
-                            break
-
-                # If a specific unity_instance was requested but not found, return an error
-                # (Check done here so execute_custom_tool can also validate the instance)
-                if unity_instance and not session_id:
-                    return JSONResponse(
-                        {
-                            "success": False,
-                            "error": f"Unity instance '{unity_instance}' not found",
-                        },
-                        status_code=404,
-                    )
-
-                # If no specific unity_instance requested, use first available session
-                # (Must be done before execute_custom_tool check so all command types benefit)
-                if not session_id:
-                    try:
-                        session_id = next(iter(sessions.sessions.keys()))
-                        session_details = sessions.sessions.get(session_id)
-                    except StopIteration:
-                        # No sessions available - sessions.sessions is empty
-                        # This should not happen since we checked at line 378, but handle gracefully
-                        return JSONResponse({
-                            "success": False,
-                            "error": "No Unity instances connected. Make sure Unity is running with MCP plugin."
-                        }, status_code=503)
+                selected = _select_cli_session((await PluginHub.get_sessions()).sessions, unity_instance)
+                if isinstance(selected, JSONResponse):
+                    return selected
+                session_id, session_details = selected
 
                 # Custom tool execution - must be checked BEFORE the final PluginHub.send_command call
                 # This applies to both cases: with or without explicit unity_instance
@@ -554,34 +638,10 @@ def create_mcp_server(project_scoped_tools: bool) -> FastMCP:
             """REST endpoint to list custom tools for the active Unity project."""
             try:
                 unity_instance = request.query_params.get("instance")
-                instance_name, instance_hash = _normalize_instance_token(
-                    unity_instance)
-
-                sessions = await PluginHub.get_sessions()
-                if not sessions.sessions:
-                    return JSONResponse({
-                        "success": False,
-                        "error": "No Unity instances connected. Make sure Unity is running with MCP plugin."
-                    }, status_code=503)
-
-                session_details = None
-                if unity_instance:
-                    # Try to match by hash or project name
-                    for _, details in sessions.sessions.items():
-                        if details.hash == instance_hash or details.project in (instance_name, unity_instance):
-                            session_details = details
-                            break
-                    if not session_details:
-                        return JSONResponse(
-                            {
-                                "success": False,
-                                "error": f"Unity instance '{unity_instance}' not found",
-                            },
-                            status_code=404,
-                        )
-                else:
-                    # No specific unity_instance requested: use first available session
-                    session_details = next(iter(sessions.sessions.values()))
+                selected = _select_cli_session((await PluginHub.get_sessions()).sessions, unity_instance)
+                if isinstance(selected, JSONResponse):
+                    return selected
+                _, session_details = selected
 
                 unity_instance_hint = unity_instance
                 if session_details and session_details.hash:
@@ -870,8 +930,8 @@ Examples:
     os.environ["UNITY_MCP_HTTP_PORT"] = str(http_port)
 
     # Optional lifecycle handshake for Unity-managed terminal launches
-    if args.unity_instance_token:
-        os.environ["UNITY_MCP_INSTANCE_TOKEN"] = args.unity_instance_token
+    global _unity_instance_token
+    _unity_instance_token = args.unity_instance_token or ""
     if args.pidfile:
         try:
             pid_dir = os.path.dirname(args.pidfile)
@@ -929,7 +989,16 @@ Examples:
             "UNITY_MCP_HTTP_HOST") or parsed_url.hostname or "127.0.0.1"
         port = args.http_port or _env_port or parsed_url.port or 8080
         logger.info(f"Starting FastMCP with HTTP transport on {host}:{port}")
-        mcp.run(transport=transport, host=host, port=port)
+        if not _managed_http_token():
+            mcp.run(transport=transport, host=host, port=port)
+            return
+        try:
+            # FastMCP defaults to cancelling pending WebSocket closes immediately.
+            mcp.run(transport=transport, host=host, port=port, uvicorn_config={"timeout_graceful_shutdown": 1})
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            # Uvicorn replays SIGINT after cleanup. Preserve external interrupts.
+            if not _managed_shutdown_complete:
+                raise
     else:
         # Use stdio transport for traditional MCP
         logger.info("Starting FastMCP with stdio transport")
