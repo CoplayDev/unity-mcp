@@ -51,6 +51,7 @@ namespace MCPForUnityTests.Editor.Windows
 
     public class WindowFocusRefreshTests : TransportPreferenceTestBase
     {
+        private object[] originalServices;
         private FocusRefreshTestWindow window;
         private string fixtureDir;
         private readonly Dictionary<string, string> savedStrings = new();
@@ -60,6 +61,11 @@ namespace MCPForUnityTests.Editor.Windows
         [SetUp]
         public void Setup()
         {
+            originalServices = new object[]
+            {
+                MCPServiceLocator.Bridge, MCPServiceLocator.Client, MCPServiceLocator.Paths, MCPServiceLocator.Platform,
+                MCPServiceLocator.Server, MCPServiceLocator.TransportManager, MCPServiceLocator.Deployment
+            };
             hadAllowLan = EditorPrefs.HasKey(EditorPrefKeys.AllowLanHttpBind);
             savedAllowLan = EditorPrefs.GetBool(EditorPrefKeys.AllowLanHttpBind, false);
             hadLock = EditorPrefs.HasKey(EditorPrefKeys.LockCursorConfig);
@@ -90,7 +96,8 @@ namespace MCPForUnityTests.Editor.Windows
         [TearDown]
         public void Cleanup()
         {
-            MCPServiceLocator.Reset();
+            // A global reset would dispose the test runner that is executing this suite over MCP.
+            foreach (var service in originalServices) MCPServiceLocator.Register(service);
             foreach (var pair in savedStrings)
             {
                 if (existingPrefs.Contains(pair.Key)) EditorPrefs.SetString(pair.Key, pair.Value);
@@ -134,12 +141,14 @@ namespace MCPForUnityTests.Editor.Windows
         [UnityTest]
         public IEnumerator ClientRefresh_LeavesCustomEntryAlone_AndLiveModelChangesOnlyAfterWorkerCompletes()
         {
-            MCPServiceLocator.Register<IPathResolverService>(new SlowPathResolver());
+            var paths = new SlowPathResolver();
+            MCPServiceLocator.Register<IPathResolverService>(paths);
             // Automatic updates skip entries with custom headers.
             const string original = "{\"mcpServers\":{\"unityMCP\":{\"url\":\"http://127.0.0.1:1/mcp\",\"headers\":{\"X-Fixture\":\"keep\"}}}}";
             var client = WithConfig(new FixtureJsonClient(), original);
-            var watch = Stopwatch.StartNew();
             var section = ShowClient(client, out var root);
+            // Focus refresh reuses the window. Opening it and cloning UXML are setup costs.
+            var watch = Stopwatch.StartNew();
             section.RefreshSelectedClient();
             watch.Stop();
             Assert.Less(watch.ElapsedMilliseconds, 200);
@@ -147,6 +156,8 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual(ConfiguredTransport.Unknown, client.ConfiguredTransport);
             Assert.IsFalse(root.Q<Button>("configure-button").enabledSelf, "Configure could replace an entry that was not read yet.");
             yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<Label>("client-status").text != "Checking...");
+            Assert.IsTrue(paths.validationCompleted);
+            Assert.AreNotEqual(Thread.CurrentThread.ManagedThreadId, paths.validationThreadId);
             Assert.AreEqual(McpStatus.IncorrectPath, client.Status);
             Assert.AreEqual(ConfiguredTransport.Http, client.ConfiguredTransport);
             Assert.IsTrue(root.Q<Button>("configure-button").enabledSelf);
@@ -373,6 +384,27 @@ namespace MCPForUnityTests.Editor.Windows
                 File.WriteAllText(client.GetConfigPath(), stale);
                 client.ApplyRefresh(work.Result, fresh: true);
                 Assert.AreEqual(stale, File.ReadAllText(client.GetConfigPath()), original);
+            }
+        }
+
+        [Test]
+        public void RepeatedSetup_AcceptsTheSelectedRenamedUvx()
+        {
+            UseStdio();
+            MCPServiceLocator.Register<IPathResolverService>(new MainThreadPathResolver());
+            foreach (var client in new McpClientConfiguratorBase[] { new OpenCodeConfigurator(), new OpenClawConfigurator() })
+            {
+                WithConfig(client, "{}");
+                client.Configure();
+                string original = File.ReadAllText(client.GetConfigPath());
+                StringAssert.Contains("fixture-uvx", original);
+                client.Configure();
+                Assert.AreEqual(original, File.ReadAllText(client.GetConfigPath()), client.Id);
+
+                EditorPrefs.DeleteKey(EditorPrefKeys.UvxPathOverride);
+                Assert.Throws<InvalidOperationException>(client.Configure);
+                EditorPrefs.SetString(EditorPrefKeys.UvxPathOverride, "fixture-uvx");
+                Assert.AreEqual(original, File.ReadAllText(client.GetConfigPath()), client.Id);
             }
         }
 
@@ -728,6 +760,9 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual(1, server.Probes, "The replaced service was asked again before its first answer was shown.");
             yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<Button>("start-http-server-button").text == "Stop Server");
             Assert.AreEqual(Thread.CurrentThread.ManagedThreadId, server.ProbeThread);
+            Assert.AreEqual(1, server.Probes, "Applying the result should reuse the cached probe.");
+            // The 750 ms cache may have expired while waiting for the next editor frame.
+            section.UpdateConnectionStatus();
             int probes = server.Probes;
             for (int i = 0; i < 30; i++) section.UpdateConnectionStatus();
             Assert.AreEqual(probes, server.Probes, "Every redraw asked the replaced service again.");

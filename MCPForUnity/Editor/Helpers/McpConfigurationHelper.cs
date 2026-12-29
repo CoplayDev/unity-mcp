@@ -168,9 +168,9 @@ namespace MCPForUnity.Editor.Helpers
             return MatchesStdioArgs(args, source);
         }
 
-        internal static bool MatchesStdioArgs(string[] args, string source)
+        internal static bool MatchesStdioArgs(string[] args, string source, bool isOverride = false)
         {
-            var expected = AssetPathUtility.GetBetaServerFromArgsList(null, source)
+            var expected = AssetPathUtility.GetBetaServerFromArgsList(isOverride ? source : null, source)
                 .Concat(new[] { "mcp-for-unity", "--transport", "stdio" });
             return args.SequenceEqual(expected) || args.SequenceEqual(new[] { "--offline" }.Concat(expected))
                 || args.SequenceEqual(new[] { "--no-cache", "--refresh" }.Concat(expected));

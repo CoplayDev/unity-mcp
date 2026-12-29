@@ -53,6 +53,26 @@ namespace MCPForUnityTests.Editor.Services
             if (_previousSource != null) EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, _previousSource);
         }
 
+        [Test]
+        public void LegacyMigration_LeavesCustomOpenCodeAndOpenClawEntriesAlone()
+        {
+            string path = Path.GetTempFileName();
+            try
+            {
+                foreach (var client in new MCPForUnity.Editor.Clients.McpClientConfiguratorBase[]
+                         { new OpenCodeConfigurator(), new OpenClawConfigurator() })
+                {
+                    client.Client.windowsConfigPath = client.Client.macConfigPath = client.Client.linuxConfigPath = path;
+                    Assert.AreEqual(path, client.GetConfigPath());
+                    File.WriteAllText(path, "{}");
+                    var summary = ClientConfigurationService.ConfigureDetectedClients(new[] { client }, legacyMigration: true);
+                    Assert.AreEqual(1, summary.SkippedCount);
+                    Assert.AreEqual("{}", File.ReadAllText(path));
+                }
+            }
+            finally { File.Delete(path); }
+        }
+
         [TestCase(true)]
         [TestCase(false)]
         public void BatchConfiguration_PreservesConfiguredClaudeAndRepairsMismatches(bool legacyMigration)
