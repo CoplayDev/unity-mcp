@@ -147,6 +147,16 @@ async def test_failed_dispatch_preserves_error_and_dirty_state(transport, monkey
 
 
 @pytest.mark.asyncio
+async def test_stdio_error_does_not_become_a_ready_snapshot(target, monkeypatch) -> None:
+    failure = mod.MCPResponse(success=False, error="No Unity Editor instances found")
+    monkeypatch.setattr(mod.unity_transport, "send_with_unity_instance", AsyncMock(return_value=failure))
+
+    state = await mod.editor_state.get_editor_state(target)
+
+    assert state == failure
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("framed, stage", [
     (True, "header"), (True, "payload"), (True, "reply"),
     (False, "payload"), (False, "reply"),

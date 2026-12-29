@@ -234,7 +234,9 @@ async def get_editor_state(ctx: Context) -> MCPResponse:
         {},
     )
 
-    # If Unity returns a structured retry hint or error, surface it directly.
+    # Stdio can return an MCPResponse directly, including on disconnect.
+    if isinstance(response, MCPResponse):
+        response = response.model_dump()
     if isinstance(response, dict) and not response.get("success", True):
         return MCPResponse(**response)
 
