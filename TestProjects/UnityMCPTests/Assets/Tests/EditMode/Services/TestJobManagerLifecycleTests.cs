@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Services;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -238,6 +239,52 @@ namespace MCPForUnityTests.Editor.Services
             Assert.IsFalse(EditorSettings.enterPlayModeOptionsEnabled);
         }
 
+        private static void StubScheduler(TestRunnerService service, Action<ExecutionSettings> schedule)
+        {
+            // Replace only this API instance's scheduler so this does not execute a nested
+            // test run. The project pins Test Framework 1.1.33, which exposes this test seam.
+            var api = typeof(TestRunnerService).GetField("_testRunnerApi", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(service);
+            var scheduler = typeof(TestRunnerApi).GetField("ScheduleJob", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(scheduler);
+            scheduler.SetValue(api, new Func<ExecutionSettings, string>(settings =>
+            {
+                schedule(settings);
+                return "synthetic-run";
+            }));
+        }
+
+        [UnityTest]
+        public IEnumerator ClearedQueuedJob_CannotRunAsItsReplacement()
+        {
+            var service = (TestRunnerService)MCPServiceLocator.Tests;
+            var scheduled = new List<string>();
+            StubScheduler(service, settings => scheduled.Add(settings.filters[0].testNames[0]));
+
+            Task<TestRunResult> Queue(string id)
+            {
+                AddJob(id);
+                return service.RunTestsAsync(TestMode.EditMode, new TestFilterOptions { TestNames = new[] { id } });
+            }
+
+            // A holds the runner lock until its native callback, even after clear_stuck.
+            _ = Queue("A");
+            TestJobManager.ClearStuckJob();
+            var stale = Queue("B");
+            TestJobManager.ClearStuckJob();
+            var current = Queue("C");
+            service.RunFinished(ResultStub.Suite(new ResultStub("A", "Passed")));
+
+            double deadline = EditorApplication.timeSinceStartup + 5;
+            while (scheduled.Count < 2 && EditorApplication.timeSinceStartup < deadline) yield return null;
+            CollectionAssert.AreEqual(new[] { "A", "C" }, scheduled);
+            Assert.IsTrue(stale.IsCanceled);
+            service.RunFinished(ResultStub.Suite(new ResultStub("C", "Failed")));
+            while (!current.IsCompleted && EditorApplication.timeSinceStartup < deadline) yield return null;
+            Assert.IsTrue(current.IsCompleted);
+            Assert.AreEqual(TestJobStatus.Failed, _jobs["C"].Status);
+            Assert.AreEqual("C", _jobs["C"].Result.Results.Single().FullName);
+        }
+
         [UnityTest]
         public IEnumerator ClearedRecoveredRun_AfterRunFinished_CanStartNextRun() => CheckRecoveredRunRestart(false);
 
@@ -252,13 +299,8 @@ namespace MCPForUnityTests.Editor.Services
             if (error) service.OnError("Old initialization failed");
             else service.RunFinished(ResultStub.Suite(new ResultStub("Old.Pass", "Passed")));
 
-            // Replace only this API instance's scheduler so this does not execute a nested
-            // test run. The project pins Test Framework 1.1.33, which exposes this test seam.
-            var api = typeof(TestRunnerService).GetField("_testRunnerApi", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(service);
-            var scheduler = typeof(TestRunnerApi).GetField("ScheduleJob", BindingFlags.Instance | BindingFlags.NonPublic);
-            Assert.NotNull(scheduler);
             bool scheduled = false;
-            scheduler.SetValue(api, new Func<ExecutionSettings, string>(_ => { scheduled = true; return "synthetic-run"; }));
+            StubScheduler(service, _ => scheduled = true);
             var nextJob = AddJob("next-job");
             var pending = service.RunTestsAsync(TestMode.EditMode);
             Assert.IsTrue(scheduled, "Terminal callbacks must release recovered ownership.");
