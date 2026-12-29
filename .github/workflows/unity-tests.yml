@@ -10,12 +10,7 @@ on:
         required: false
         default: ""
   push:
-    # Exclude beta and main: those branches re-trigger this workflow via
-    # workflow_call from beta-release.yml / release.yml. Without the exclusion,
-    # a push to beta that touches MCPForUnity/** fires this workflow twice
-    # for the same SHA, and GitHub's auto-generated concurrency group
-    # (`unity-tests-refs/heads/beta`) cancels the older run with the noisy
-    # "higher priority waiting request" annotation.
+    # Release workflows call this workflow directly for beta and main.
     branches-ignore: [beta, main]
     paths:
       - TestProjects/UnityMCPTests/**
@@ -43,11 +38,9 @@ on:
       - .github/workflows/unity-tests.yml
       - tools/check_unity_test_results.py
 
-# Dedup runs for the same branch across push / pull_request / workflow_call.
-# Same-repo PRs would otherwise fire both push (on the branch SHA) AND pull_request (on the PR);
-# concurrency keeps only the newer in-flight run per branch.
+# Keep PR checks independent of push ordering and branches with the same name in forks.
 concurrency:
-  group: unity-tests-${{ github.head_ref || github.ref }}
+  group: unity-tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -55,14 +48,16 @@ jobs:
     name: Compute Unity version matrix
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
     outputs:
       versions: ${{ steps.set.outputs.versions }}
+      pr_run: ${{ steps.duplicate.outputs.pr_run }}
     steps:
       - name: Checkout version manifest
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.ref }}
+          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
           sparse-checkout: tools/unity-versions.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -89,6 +84,29 @@ jobs:
             echo "Trigger '$EVENT_NAME' on ref '$GH_REF' → default only: $versions"
           fi
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
+
+      - name: Check for a matching Unity PR run
+        id: duplicate
+        if: github.event_name == 'push' && github.ref != 'refs/heads/beta' && github.ref != 'refs/heads/main' && !inputs.ref
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # An open PR alone is insufficient. Path filters or merge conflicts can prevent a run.
+          if ! run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/unity-tests.yml/runs?event=pull_request&head_sha=$GITHUB_SHA" |
+            jq -r 'first(.workflow_runs[] | select(
+              .head_repository.full_name == env.GITHUB_REPOSITORY and
+              .head_branch == env.GITHUB_REF_NAME and
+              .head_sha == env.GITHUB_SHA and
+              (.status == "queued" or .status == "in_progress")
+            ) | .id) // empty'); then
+            echo "::warning::Could not verify PR coverage. Running Unity tests on this push."
+            exit 0
+          fi
+          if [[ "$run_id" =~ ^[0-9]+$ ]]; then
+            echo "pr_run=$run_id" >> "$GITHUB_OUTPUT"
+            echo "Skipping duplicate push tests. [Unity PR run $run_id]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id) covers this commit." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   license:
     # Hoisted out of testAllModes so the gate is a JOB-level condition. A step-level `if:`
@@ -139,7 +157,7 @@ jobs:
   testAllModes:
     name: Test in ${{ matrix.testMode }} on Unity ${{ matrix.unityVersion }}
     needs: [matrix, license]
-    if: needs.license.outputs.unity_ok == 'true'
+    if: needs.license.outputs.unity_ok == 'true' && needs.matrix.outputs.pr_run == ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -156,7 +174,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           lfs: true
-          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.ref }}
+          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - uses: actions/cache@v4
