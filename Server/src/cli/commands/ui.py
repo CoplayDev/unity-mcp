@@ -72,7 +72,8 @@ def create_canvas(name: str, render_mode: str):
     }, config)
 
     click.echo(format_output(result, config.format))
-    print_success(f"Created Canvas: {name}")
+    if not failed_components:
+        print_success(f"Created Canvas: {name}")
 
 
 @ui.command("create-text")

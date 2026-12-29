@@ -67,7 +67,7 @@ def batch_run(file: str, parallel: bool, fail_fast: bool):
     if fail_fast:
         params["failFast"] = True
 
-    click.echo(f"Executing {len(commands)} commands...")
+    click.echo(f"Executing {len(commands)} commands...", err=config.format == "json")
 
     result = run_command("batch_execute", params, config)
     click.echo(format_output(result, config.format))

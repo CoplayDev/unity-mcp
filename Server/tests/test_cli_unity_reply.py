@@ -14,7 +14,7 @@ from click.testing import CliRunner
 
 from cli.main import cli
 from cli.utils import config as cli_config
-from cli.utils.output import print_success
+from cli.utils.output import format_as_table, print_success
 
 
 def _ok(data=None):
@@ -110,6 +110,8 @@ def test_read_prints_the_source_and_json_prints_the_envelope(unity, args):
     assert result.output.rstrip() == "line 1\nline 2"
     result, _ = unity(["-f", "json", *args], lambda *_: reply)
     assert json.loads(result.stdout) == reply
+    result, _ = unity(["-f", "table", *args], lambda *_: reply)
+    assert result.output.rstrip() == format_as_table(reply).rstrip()
 
 
 def test_json_output_stays_the_documented_envelope(unity):
@@ -123,3 +125,20 @@ def test_status_line_survives_a_stdout_that_cannot_encode_it(monkeypatch):
     monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252", write_through=True))
     print_success("Scene saved")
     assert b"Scene saved" in raw.getvalue()
+
+
+def test_batch_run_keeps_stdout_valid_json(unity, tmp_path):
+    commands = tmp_path / "commands.json"
+    commands.write_text('[{"tool": "manage_scene"}]')
+    reply = _ok({"results": [{"tool": "manage_scene", "callSucceeded": True}]})
+    result, _ = unity(["-f", "json", "batch", "run", str(commands)], lambda *_: reply)
+    assert json.loads(result.stdout) == reply
+    assert "Executing 1 commands" in result.stderr
+
+
+def test_create_canvas_does_not_claim_success_without_its_components(unity):
+    result, _ = unity(
+        ["ui", "create-canvas", "Item"],
+        lambda _, params: _refused("not found") if params.get("componentType") == "CanvasScaler" else _ok())
+    assert "Failed to add components: CanvasScaler" in result.output
+    assert "Created Canvas" not in result.output
