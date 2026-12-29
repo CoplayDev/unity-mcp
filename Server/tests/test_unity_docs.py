@@ -824,6 +824,7 @@ def test_parse_markdown_manual_keeps_lists_and_tables():
 @pytest.mark.parametrize("location, expected", [
     ("https://docs.unity.com/en-us/engine/6000.0/manual/x", "https://docs.unity.com/en-us/engine/6000.0/manual/x.md"),
     ("https://docs.unity.com/en-us/engine/6000.0/manual/x.md", "https://docs.unity.com/en-us/engine/6000.0/manual/x.md"),
+    ("https://docs.unity.com/en-us/engine/6000.0/manual/x?a=b#c", "https://docs.unity.com/en-us/engine/6000.0/manual/x.md?a=b#c"),
     ("https://docs.unity.com/en-us/engine/current/manual/x", "https://docs.unity.com/en-us/engine/current/manual/x"),
     ("https://docs.unity3d.com/2022.3/Documentation/Manual/X.html", "https://docs.unity3d.com/2022.3/Documentation/Manual/X.html"),
 ])
@@ -844,3 +845,19 @@ def test_server_error_is_not_reported_as_found(action, arguments):
 
     assert result["success"] is False
     assert "503" in result["message"]
+
+
+@pytest.mark.parametrize("action, arguments, failing_url", [
+    ("get_manual", {"slug": "x", "version": "2022.3"}, "https://docs.unity3d.com/Manual/x.html"),
+    ("get_doc", {"class_name": "Physics", "version": "2022.3"}, "https://docs.unity3d.com/ScriptReference/Physics.html"),
+    ("get_doc", {"class_name": "Physics", "member_name": "gravity"}, "https://docs.unity3d.com/ScriptReference/Physics-gravity.html"),
+])
+def test_server_error_names_the_page_that_failed(action, arguments, failing_url):
+    async def fetch(url):
+        return (503 if url == failing_url else 404, "")
+
+    with patch("services.tools.unity_docs._fetch_url", fetch):
+        result = asyncio.run(unity_docs(SimpleNamespace(), action=action, **arguments))
+
+    assert result["success"] is False
+    assert failing_url in result["message"]

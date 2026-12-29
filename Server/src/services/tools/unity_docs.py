@@ -84,7 +84,7 @@ class _MarkdownRedirectHandler(HTTPRedirectHandler):
         parts = urlsplit(newurl)
         # "current" has no Markdown pages, but redirects to the latest version.
         if parts.netloc == "docs.unity.com" and "/current/" not in parts.path and not parts.path.endswith(".md"):
-            newurl += ".md"
+            newurl = parts._replace(path=parts.path + ".md").geturl()
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -112,7 +112,8 @@ async def _fetch_url_full(url: str) -> tuple[int, str, str]:
         try:
             with _opener.open(req, timeout=10) as resp:
                 body = resp.read().decode("utf-8", errors="replace")
-                return (resp.status, body, resp.url.removesuffix(".md"))
+                parts = urlsplit(resp.url)
+                return (resp.status, body, parts._replace(path=parts.path.removesuffix(".md")).geturl())
         except HTTPError as e:
             return (e.code, "", url)
         except OSError as e:  # URLError, or a timeout while reading the body
@@ -509,7 +510,7 @@ async def _get_manual(slug: str, version: str | None) -> dict[str, Any]:
         if status == 404 and extracted_version:
             fallback_url = f"https://docs.unity3d.com/Manual/{slug}.html"
             status, body = await _fetch_url(fallback_url)
-            if status == 200:
+            if status != 404:
                 url = fallback_url
 
         if status == 404:
@@ -933,20 +934,20 @@ async def _get_doc(
         if status == 404 and member_name:
             prop_url = _build_property_url(class_name, member_name, extracted_version)
             status, body = await _fetch_url(prop_url)
-            if status == 200:
+            if status != 404:
                 url = prop_url
 
         # Version fallback: try versionless URL if versioned 404s
         if status == 404 and extracted_version:
             fallback_url = _build_doc_url(class_name, member_name, None)
             status, body = await _fetch_url(fallback_url)
-            if status == 200:
+            if status != 404:
                 url = fallback_url
             elif member_name:
                 # Also try property fallback without version
                 prop_fallback = _build_property_url(class_name, member_name, None)
                 status, body = await _fetch_url(prop_fallback)
-                if status == 200:
+                if status != 404:
                     url = prop_fallback
 
         if status == 404:
