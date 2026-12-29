@@ -12,7 +12,7 @@ import socket
 import struct
 import threading
 import time
-from typing import Any
+from typing import Any, Iterator
 
 from models.models import MCPResponse, UnityInstanceInfo
 from transport.legacy.stdio_port_registry import stdio_port_registry
@@ -40,8 +40,8 @@ class UnityConnection:
         """Set port from discovery if not explicitly provided"""
         if self.port is None:
             self.port = stdio_port_registry.get_port(self.instance_id)
-        self._io_lock = threading.Lock()
-        self._conn_lock = threading.Lock()
+        # A command owns this socket from the handshake through failure cleanup.
+        self._conn_lock = threading.RLock()
         self._needs_tool_resync = False  # Set True after reconnection
 
     def _prepare_socket(self, sock: socket.socket) -> None:
@@ -52,22 +52,22 @@ class UnityConnection:
 
     def connect(self, connect_timeout: float | None = None) -> bool:
         """Establish a connection to the Unity Editor."""
-        if self.sock:
-            return True
         with self._conn_lock:
             if self.sock:
                 return True
             try:
+                if self.instance_id:
+                    self.port = stdio_port_registry.get_port(self.instance_id)
                 # Bounded connect to avoid indefinite blocking
                 if connect_timeout is None:
                     connect_timeout = float(
                         getattr(config, "connection_timeout", 1.0))
                 # We trust config.unity_host (default 127.0.0.1) but future improvements
                 # could dynamically prefer 'localhost' depending on OS resolver behavior.
+                PortDiscovery.register_connection(self)
                 self.sock = socket.create_connection(
                     (self.host, self.port), connect_timeout)
                 self._prepare_socket(self.sock)
-                self._needs_tool_resync = True
                 logger.debug(f"Connected to Unity at {self.host}:{self.port}")
 
                 # Strict handshake: require FRAMING=1
@@ -108,6 +108,13 @@ class UnityConnection:
                                 'MCP for Unity handshake missing FRAMING=1; proceeding in legacy mode by configuration')
                 finally:
                     self.sock.settimeout(config.connection_timeout)
+                # A different project may have taken over while we waited for
+                # discovery or the handshake. Never send it the pending command.
+                if self.instance_id:
+                    connected_port = self.sock.getpeername()[1]
+                    if stdio_port_registry.get_port(self.instance_id) != connected_port:
+                        raise ConnectionError(f"Unity instance {self.instance_id!r} changed ports")
+                self._needs_tool_resync = True
                 return True
             except Exception as e:
                 logger.error(f"Failed to connect to Unity: {str(e)}")
@@ -129,36 +136,42 @@ class UnityConnection:
             finally:
                 self.sock = None
 
-    def _ensure_live_connection(self) -> None:
-        """Detect and discard cleanly-closed sockets before sending.
-
-        A graceful domain reload closes the bridge's TCP connections (FIN), so a
-        non-blocking peek sees EOF and lets send_command reconnect instead of
-        writing to a dead socket. A half-open socket left without a FIN is not
-        caught here; that case is bounded by the per-command deadline and the
-        reloading-status preflight.
-        """
-        if not self.sock:
-            return
-        orig_blocking = None
+    def is_connected(self) -> bool:
+        """Keep discovery off a port while the connection or command is active."""
+        if not self._conn_lock.acquire(blocking=False):
+            return True
         try:
-            orig_blocking = self.sock.getblocking()
-            self.sock.setblocking(False)
-            data = self.sock.recv(1, socket.MSG_PEEK)
-            if not data:
-                raise ConnectionError("peer closed")
-        except BlockingIOError:
-            pass  # No data pending; socket is alive
-        except Exception:
-            logger.debug("Stale socket detected; will reconnect on next send")
+            sock = self.sock
+            if sock is None:
+                return False
+            timeout = sock.gettimeout()
             try:
-                self.sock.close()
-            except Exception:
-                pass
-            self.sock = None
+                sock.setblocking(False)
+                return bool(sock.recv(1, socket.MSG_PEEK))
+            except BlockingIOError:
+                return True  # No pending data or EOF.
+            finally:
+                sock.settimeout(timeout)
+        except (OSError, ValueError):
+            return False
         finally:
-            if self.sock and orig_blocking is not None:
-                self.sock.setblocking(orig_blocking)
+            self._conn_lock.release()
+
+    @contextlib.contextmanager
+    def _command_io(self, deadline: float | None) -> Iterator[None]:
+        """Close a failed socket before another command can reuse it."""
+        with self._conn_lock:
+            if self.sock and not self.is_connected():
+                self.disconnect()
+            if not self.connect(self._cap_to_deadline(config.connection_timeout, deadline)):
+                raise ConnectionError("Could not connect to Unity")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("Command exceeded total deadline before send")
+            try:
+                yield
+            except Exception:
+                self.disconnect()
+                raise
 
     def _read_exact(self, sock: socket.socket, count: int) -> bytes:
         data = bytearray()
@@ -339,9 +352,8 @@ class UnityConnection:
         try:
             status = read_status_file(target_hash)
             if status and (status.get('reloading') or status.get('reason') == 'reloading'):
-                # Reload invalidates the socket; drop it under the I/O lock so this
-                # close is serialized against the send/recv block, then reconnect next call.
-                with self._io_lock:
+                # Do not interrupt another command's handshake or pending reply.
+                with self._conn_lock:
                     self.disconnect()
                 return MCPResponse(
                     success=False,
@@ -360,15 +372,6 @@ class UnityConnection:
                     f"Command '{command_type}' exceeded total deadline of "
                     f"{total_timeout:.1f}s (connection wedged or Unity unresponsive)")
             try:
-                # Discard stale sockets left over from a previous domain reload
-                # so we reconnect instead of writing to a dead connection.
-                self._ensure_live_connection()
-                # Ensure connected (handshake occurs within connect())
-                t_conn_start = time.time()
-                if not self.sock and not self.connect(self._cap_to_deadline(config.connection_timeout, deadline)):
-                    raise ConnectionError("Could not connect to Unity")
-                logger.info("[TIMING-STDIO] connect took %.3fs command=%s", time.time() - t_conn_start, command_type)
-
                 # Build payload
                 if command_type == 'ping':
                     payload = b'ping'
@@ -378,8 +381,9 @@ class UnityConnection:
                         'params': params,
                     }).encode('utf-8')
 
-                # Send/receive are serialized to protect the shared socket
-                with self._io_lock:
+                t_conn_start = time.time()
+                with self._command_io(deadline):
+                    logger.info("[TIMING-STDIO] connect took %.3fs command=%s", time.time() - t_conn_start, command_type)
                     mode = 'framed' if self.use_framing else 'legacy'
                     with contextlib.suppress(Exception):
                         logger.debug(
@@ -415,56 +419,33 @@ class UnityConnection:
                         if restore_timeout is not None:
                             self.sock.settimeout(restore_timeout)
 
-                # Parse
-                if command_type == 'ping':
-                    resp = json.loads(response_data.decode('utf-8'))
-                    if resp.get('status') == 'success' and resp.get('result', {}).get('message') == 'pong':
-                        return {"message": "pong"}
-                    raise Exception("Ping unsuccessful")
+                    # Parse
+                    if command_type == 'ping':
+                        resp = json.loads(response_data.decode('utf-8'))
+                        if resp.get('status') == 'success' and resp.get('result', {}).get('message') == 'pong':
+                            return {"message": "pong"}
+                        raise Exception("Ping unsuccessful")
 
-                resp = json.loads(response_data.decode('utf-8'))
-                if resp.get('status') == 'error':
-                    err = resp.get('error') or resp.get(
-                        'message', 'Unknown Unity error')
-                    raise Exception(err)
-                return resp.get('result', {})
+                    resp = json.loads(response_data.decode('utf-8'))
+                    if resp.get('status') == 'error':
+                        err = resp.get('error') or resp.get(
+                            'message', 'Unknown Unity error')
+                        raise Exception(err)
+                    return resp.get('result', {})
             except Exception as e:
                 logger.warning(
                     f"Unity communication attempt {attempt+1} failed: {e}")
                 try:
-                    if self.sock:
-                        self.sock.close()
-                finally:
-                    self.sock = None
-
-                # Re-discover the port for this specific instance
-                try:
-                    stdio_port_registry.get_instances(force_refresh=True)
-                    new_port: int | None = None
-                    if self.instance_id:
-                        # Try to rediscover the specific instance via shared registry
-                        refreshed_instance = stdio_port_registry.get_instance(
-                            self.instance_id)
-                        if refreshed_instance and isinstance(refreshed_instance.port, int):
-                            new_port = refreshed_instance.port
-                            logger.debug(
-                                f"Rediscovered instance {self.instance_id} on port {new_port}")
-                        else:
-                            logger.warning(
-                                f"Instance {self.instance_id} not found during reconnection; falling back to port scan",
-                            )
-
-                    # Fallback to registry default if instance-specific discovery failed
-                    if new_port is None:
-                        new_port = stdio_port_registry.get_port(
-                            self.instance_id)
-                        logger.info(
-                            f"Using Unity port from stdio_port_registry: {new_port}")
-
-                    if new_port != self.port:
-                        logger.info(
-                            f"Unity port changed {self.port} -> {new_port}")
-                    self.port = new_port
+                    if not self.instance_id:
+                        stdio_port_registry.get_instances(force_refresh=True)
+                    port = stdio_port_registry.get_port(self.instance_id)
+                    # A later command may already be waiting for its reply.
+                    if self._conn_lock.acquire(blocking=False):
+                        try:
+                            if self.sock is None:
+                                self.port = port
+                        finally:
+                            self._conn_lock.release()
                 except Exception as de:
                     logger.debug(f"Port discovery failed: {de}")
 
@@ -690,29 +671,20 @@ class UnityConnectionPool:
         # Resolve identifier to specific instance
         target = self._resolve_instance_id(instance_identifier, instances)
 
-        # Return existing connection or create new one
+        # Cached connections reconnect in send_command(), after its reload check.
         with self._pool_lock:
-            if target.id not in self._connections:
-                logger.info(
-                    f"Creating new connection to Unity instance: {target.id} (port {target.port})")
-                conn = UnityConnection(port=target.port, instance_id=target.id)
-                if not conn.connect():
-                    raise ConnectionError(
-                        f"Failed to connect to Unity instance '{target.id}' on port {target.port}. "
-                        f"Ensure the Unity Editor is running."
-                    )
-                self._connections[target.id] = conn
-            else:
-                # Update existing connection with instance_id and port if changed
-                conn = self._connections[target.id]
-                conn.instance_id = target.id
-                if conn.port != target.port:
-                    logger.info(
-                        f"Updating cached port for {target.id}: {conn.port} -> {target.port}")
-                    conn.port = target.port
-                logger.debug(f"Reusing existing connection to: {target.id}")
+            conn = self._connections.get(target.id)
+            if conn is not None:
+                return conn
+            conn = UnityConnection(port=target.port, instance_id=target.id)
+            self._connections[target.id] = conn
 
-            return self._connections[target.id]
+        if not conn.connect():
+            raise ConnectionError(
+                f"Failed to connect to Unity instance '{target.id}' on port {conn.port}. "
+                f"Ensure the Unity Editor is running."
+            )
+        return conn
 
     def disconnect_all(self):
         """Disconnect all active connections"""
@@ -761,8 +733,10 @@ def get_unity_connection(instance_identifier: str | None = None) -> UnityConnect
 
     Note: This function now uses the connection pool internally.
     """
-    pool = get_unity_connection_pool()
-    return pool.get_connection(instance_identifier)
+    start = time.monotonic()
+    conn = get_unity_connection_pool().get_connection(instance_identifier)
+    logger.info("[TIMING-STDIO] get_unity_connection took %.3fs instance=%s", time.monotonic() - start, conn.instance_id)
+    return conn
 
 
 # -----------------------------
@@ -818,7 +792,8 @@ def send_command_with_retry(
     instance_id: str | None = None,
     max_retries: int | None = None,
     retry_ms: int | None = None,
-    retry_on_reload: bool = True
+    retry_on_reload: bool = True,
+    _connection: UnityConnection | None = None,
 ) -> dict[str, Any] | MCPResponse:
     """Send a command to a Unity instance, waiting politely through Unity reloads.
 
@@ -830,6 +805,7 @@ def send_command_with_retry(
         retry_ms: Delay between retries in milliseconds
         retry_on_reload: If False, don't retry when Unity is reloading (for commands
             that trigger compilation/reload and shouldn't be re-sent)
+        _connection: Already resolved by the async worker for post-command tool sync.
 
     Returns:
         Response dictionary or MCPResponse from Unity
@@ -839,9 +815,7 @@ def send_command_with_retry(
     """
     t_retry_start = time.time()
     logger.info("[TIMING-STDIO] send_command_with_retry START command=%s", command_type)
-    t_get_conn = time.time()
-    conn = get_unity_connection(instance_id)
-    logger.info("[TIMING-STDIO] get_unity_connection took %.3fs command=%s", time.time() - t_get_conn, command_type)
+    conn = _connection if _connection is not None else get_unity_connection(instance_id)
     if max_retries is None:
         max_retries = getattr(config, "reload_max_retries", 40)
     if retry_ms is None:
@@ -972,12 +946,18 @@ async def async_send_command_with_retry(
         import asyncio  # local import to avoid mandatory asyncio dependency for sync callers
         if loop is None:
             loop = asyncio.get_running_loop()
-        result = await loop.run_in_executor(
-            None,
-            lambda: send_command_with_retry(
+
+        # Keep discovery off the event loop and resync only the editor we used.
+        def send() -> tuple[UnityConnection, dict[str, Any] | MCPResponse]:
+            conn = get_unity_connection(instance_id)
+            result = send_command_with_retry(
                 command_type, params, instance_id=instance_id, max_retries=max_retries,
-                retry_ms=retry_ms, retry_on_reload=retry_on_reload),
-        )
+                retry_ms=retry_ms, retry_on_reload=retry_on_reload, _connection=conn)
+            return conn, result
+
+        conn, result = await loop.run_in_executor(None, send)
+        if _is_reloading_response(result):
+            return result
 
         # After a successful command, check if the connection was freshly
         # established (reconnection after domain reload).  If so, re-sync
@@ -985,15 +965,13 @@ async def async_send_command_with_retry(
         # Always clear the flag, but only schedule the background resync
         # when this call is not itself get_tool_states (to avoid recursion).
         try:
-            pool = get_unity_connection_pool()
-            conn = pool.get_connection(instance_id)
-            if getattr(conn, "_needs_tool_resync", False):
+            if conn._needs_tool_resync:
                 conn._needs_tool_resync = False
                 if command_type != "get_tool_states":
                     logger.info(
                         "Detected reconnection to Unity; scheduling tool re-sync"
                     )
-                    asyncio.ensure_future(_resync_tools_after_reconnect(instance_id))
+                    asyncio.ensure_future(_resync_tools_after_reconnect(conn.instance_id))
         except Exception as exc:
             logger.debug(
                 "Failed to schedule post-reconnection tool re-sync: %s",
