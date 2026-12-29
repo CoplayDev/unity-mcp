@@ -399,11 +399,11 @@ async def create_script(
     unity_instance = await get_unity_instance_from_context(ctx)
     await ctx.info(
         f"Processing create_script: {path} (unity_instance={unity_instance or 'default'})")
-    name = os.path.splitext(os.path.basename(path))[0]
-    directory = os.path.dirname(path)
     # Local validation to avoid round-trips on obviously bad input
     norm_path = os.path.normpath(
         (path or "").replace("\\", "/")).replace("\\", "/")
+    name = os.path.splitext(os.path.basename(norm_path))[0]
+    directory = os.path.dirname(norm_path)
     if not directory or directory.split("/")[0].lower() != "assets":
         return {"success": False, "code": "path_outside_assets", "message": f"path must be under 'Assets/'; got '{path}'."}
     if ".." in norm_path.split("/") or norm_path.startswith("/"):
@@ -652,8 +652,8 @@ async def manage_script_capabilities(ctx: Context) -> dict[str, Any]:
             "insert_method", "anchor_insert", "anchor_delete", "anchor_replace"
         ]
         text_ops = ["replace_range", "regex_replace", "prepend", "append"]
-        # Match ManageScript.MaxEditPayloadBytes if exposed; hardcode a sensible default fallback
-        max_edit_payload_bytes = 256 * 1024
+        # Keep in sync with ManageScript.MaxEditPayloadBytes
+        max_edit_payload_bytes = 64 * 1024
         guards = {"using_guard": True}
         extras = {"get_sha": True}
         return {"success": True, "data": {
