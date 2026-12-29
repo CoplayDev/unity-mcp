@@ -230,7 +230,7 @@ class UnityConnection:
                 chunk = sock.recv(buffer_size)
                 if not chunk:
                     if not chunks:
-                        raise Exception(
+                        raise ConnectionError(
                             "Connection closed before receiving data")
                     break
                 chunks.append(chunk)
@@ -275,7 +275,7 @@ class UnityConnection:
                     continue
         except socket.timeout:
             logger.warning("Socket timeout during receive")
-            raise Exception("Timeout receiving Unity response")
+            raise TimeoutError("Timeout receiving Unity response")
         except Exception as e:
             logger.error(f"Error during receive: {str(e)}")
             raise
@@ -359,6 +359,7 @@ class UnityConnection:
                     success=False,
                     error="Unity is reloading; please retry",
                     hint="retry",
+                    data={"reason": "reloading"},
                 )
         except Exception as exc:
             logger.debug(f"Preflight status check failed: {exc}")
@@ -371,6 +372,7 @@ class UnityConnection:
                 raise TimeoutError(
                     f"Command '{command_type}' exceeded total deadline of "
                     f"{total_timeout:.1f}s (connection wedged or Unity unresponsive)")
+            awaiting_reply = False
             try:
                 # Build payload
                 if command_type == 'ping':
@@ -410,7 +412,9 @@ class UnityConnection:
                         self.sock.settimeout(recv_timeout)
                     try:
                         t_recv_start = time.time()
+                        awaiting_reply = True
                         response_data = self.receive_full_response(self.sock)
+                        awaiting_reply = False
                         logger.info("[TIMING-STDIO] receive took %.3fs command=%s len=%d", time.time() - t_recv_start, command_type, len(response_data))
                         with contextlib.suppress(Exception):
                             logger.debug(
@@ -481,6 +485,11 @@ class UnityConnection:
                     sleep_s = self._cap_to_deadline(sleep_s, deadline, floor=0.0)
                     time.sleep(sleep_s)
                     continue
+                # A send failure and a lost reply can have the same socket error.
+                # Only a completed payload write permits refresh recovery (#577).
+                if command_type == "refresh_unity" and awaiting_reply and isinstance(e, (ConnectionError, TimeoutError)):
+                    reason = "response_timeout" if isinstance(e, TimeoutError) else "session_disconnected"
+                    return MCPResponse(success=False, error=str(e), data={"reason": reason})
                 raise
 
 
