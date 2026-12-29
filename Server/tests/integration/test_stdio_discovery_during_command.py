@@ -10,7 +10,7 @@ import struct
 import threading
 import time
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -148,13 +148,14 @@ def test_is_connected_does_not_race_with_connect(bridge: SingleClientBridge) -> 
     conn.disconnect()
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("command,params,can_retry", [
     ("manage_gameobject", {"action": "create"}, False),
     ("batch_execute", {"commands": []}, False),
     ("get_custom_tool", {}, False),
     ("manage_script", {"action": "read"}, True),
 ])
-def test_lost_reply_retries_only_known_reads(
+async def test_lost_reply_retries_only_known_reads(
     bridge: SingleClientBridge, monkeypatch: pytest.MonkeyPatch, command: str, params: dict, can_retry: bool,
 ) -> None:
     conn = UnityConnectionPool().get_connection()
@@ -167,13 +168,14 @@ def test_lost_reply_retries_only_known_reads(
         raise ConnectionResetError("lost reply")
 
     monkeypatch.setattr(conn, "receive_full_response", lose_reply)
-    if can_retry:
-        assert conn.send_command(command, params, max_attempts=1)["success"]
-        assert bridge.commands == [command, command]
-    else:
-        with pytest.raises(ConnectionError, match="outcome unknown"):
-            conn.send_command(command, params, max_attempts=1)
-        assert bridge.commands == [command]
+    monkeypatch.setattr(unity_connection, "get_unity_connection", lambda _: conn)
+    monkeypatch.setattr(unity_connection, "_resync_tools_after_reconnect", AsyncMock())
+    result = await unity_connection.async_send_command_with_retry(command, params)
+    assert result["success"] is can_retry
+    assert bridge.commands == ([command, command] if can_retry else [command])
+    if not can_retry:
+        assert result["data"]["reason"] == "outcome_unknown"
+        assert not result.get("hint")
 
 
 def test_explicit_unity_error_is_terminal(bridge: SingleClientBridge, monkeypatch: pytest.MonkeyPatch) -> None:

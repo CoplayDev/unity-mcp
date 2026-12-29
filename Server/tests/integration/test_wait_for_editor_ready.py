@@ -199,15 +199,16 @@ async def test_send_mutation_retries_on_reloading_rejection(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("read_error,deleted", [
     ("Script not found at 'Assets/Reload.cs'.", True),
     ("Failed to read script 'Assets/Reload.cs': file is in use", False),
 ])
 async def test_delete_after_disconnect_requires_missing_script(
-    monkeypatch: pytest.MonkeyPatch, read_error: str, deleted: bool,
+    monkeypatch: pytest.MonkeyPatch, legacy: bool, read_error: str, deleted: bool,
 ) -> None:
     from unittest.mock import AsyncMock
-    from services.tools.manage_script import delete_script
+    from services.tools.manage_script import delete_script, manage_script
     from transport import unity_transport
     from transport.legacy import unity_connection
 
@@ -216,7 +217,10 @@ async def test_delete_after_disconnect_requires_missing_script(
     monkeypatch.setattr(unity_transport.config, "transport_mode", "stdio")
     monkeypatch.setattr(unity_connection, "async_send_command_with_retry", send)
 
-    result = await delete_script(DummyContext(), uri="Assets/Reload.cs")
+    if legacy:
+        result = await manage_script(DummyContext(), action="delete", name="Reload", path="Assets")
+    else:
+        result = await delete_script(DummyContext(), uri="Assets/Reload.cs")
     assert [call.args[1]["action"] for call in send.await_args_list] == ["delete", "read"]
     assert result["success"] is deleted
     if not deleted:
