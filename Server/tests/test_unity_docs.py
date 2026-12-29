@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from email.message import Message
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from urllib.request import Request
 
 import pytest
 
@@ -12,6 +14,7 @@ from services.tools.unity_docs import (
     _extract_version,
     _build_doc_url,
     _build_property_url,
+    _MarkdownRedirectHandler,
     _parse_unity_doc_html,
     _parse_manual_html,
 )
@@ -678,3 +681,134 @@ def test_asset_search_sends_unity_filters(query, filters):
         ("manage_asset", {"action": "search", "path": "Assets", "pageSize": 10, **params})
         for params in filters
     ]
+
+
+# ---------------------------------------------------------------------------
+# Markdown pages of docs.unity.com (Unity 6 pages redirect there)
+# ---------------------------------------------------------------------------
+
+MARKDOWN_DOC = """---
+title: Raycast
+version: '6000.0'
+---
+
+# Raycast
+
+> Casts a ray, from point origin, against all [Colliders](/engine/collider.md).
+
+## Definition
+
+* **Type:** Method
+
+## Raycast(Vector3, out RaycastHit)
+
+```csharp
+public static bool Raycast(Vector3 origin, out RaycastHit hitInfo, Dictionary<int, string> map = null)
+```
+
+### Parameters
+
+**** (\\[Vector3]\\(/engine/vector3)): The starting point.**** (\\[RaycastHit]\\(/engine/raycasthit)): Information (if any) about the hit.**map** (\\[Dictionary]\\(https\\://example.org/x)): A map.
+
+### Returns
+
+| Type                          | Description                        |
+| ----------------------------- | ---------------------------------- |
+| [bool](https://example.org/b) | Returns true if the ray hits.      |
+
+### Remarks
+
+```csharp
+// # not a heading
+Physics.Raycast(a, out hit);
+```
+
+## Raycast\\<T>(Vector3)
+
+```csharp
+public static T Raycast<T>(Vector3 origin)
+```
+
+### Parameters
+
+**** (\\[Vector3]\\(/engine/vector3)): The starting point.
+"""
+
+MARKDOWN_MANUAL = """---
+title: Order
+---
+
+# Event function order
+
+> Learn the order.
+
+See the [MonoBehaviour](/engine/monobehaviour.md) page.
+
+## Phases
+
+* First **Awake**
+* Then Start
+
+| **Phase**      | **Called**     |
+| -------------- | -------------- |
+| Awake          | Once           |
+
+```csharp
+void Awake() {}
+```
+"""
+
+
+def test_parse_markdown_doc():
+    result = _parse_unity_doc_html(MARKDOWN_DOC)
+
+    assert result["description"] == "Casts a ray, from point origin, against all Colliders."
+    assert result["signatures"] == [
+        "public static bool Raycast(Vector3 origin, out RaycastHit hitInfo, Dictionary<int, string> map = null)",
+        "public static T Raycast<T>(Vector3 origin)",
+    ]
+    # The page leaves out most names. The same parameter of another overload is listed once.
+    assert result["parameters"] == [
+        {"name": "origin", "description": "The starting point."},
+        {"name": "hitInfo", "description": "Information (if any) about the hit."},
+        {"name": "map", "description": "A map."},
+    ]
+    assert result["returns"] == "bool Returns true if the ray hits."
+    assert result["examples"] == ["// # not a heading\nPhysics.Raycast(a, out hit);"]
+
+
+def test_parse_markdown_manual_keeps_lists_and_tables():
+    result = _parse_manual_html(MARKDOWN_MANUAL)
+
+    assert result["title"] == "Event function order"
+    assert result["sections"] == [
+        {"heading": "Introduction", "content": "> Learn the order.\n\nSee the MonoBehaviour page."},
+        {"heading": "Phases",
+         "content": "* First Awake\n* Then Start\n\n| Phase | Called |\n| --- | --- |\n| Awake | Once |"},
+    ]
+    assert result["code_examples"] == ["void Awake() {}"]
+
+
+@pytest.mark.parametrize("location, expected", [
+    ("https://docs.unity.com/en-us/engine/6000.0/manual/x", "https://docs.unity.com/en-us/engine/6000.0/manual/x.md"),
+    ("https://docs.unity.com/en-us/engine/6000.0/manual/x.md", "https://docs.unity.com/en-us/engine/6000.0/manual/x.md"),
+    ("https://docs.unity.com/en-us/engine/current/manual/x", "https://docs.unity.com/en-us/engine/current/manual/x"),
+    ("https://docs.unity3d.com/2022.3/Documentation/Manual/X.html", "https://docs.unity3d.com/2022.3/Documentation/Manual/X.html"),
+])
+def test_redirect_to_the_new_site_asks_for_markdown(location, expected):
+    request = Request("https://docs.unity3d.com/Manual/x.html")
+    redirected = _MarkdownRedirectHandler().redirect_request(request, None, 301, "Moved", Message(), location)
+
+    assert redirected.full_url == expected
+
+
+@pytest.mark.parametrize("action, arguments", [
+    ("get_doc", {"class_name": "Physics"}),
+    ("get_manual", {"slug": "execution-order"}),
+])
+def test_server_error_is_not_reported_as_found(action, arguments):
+    with patch("services.tools.unity_docs._fetch_url", AsyncMock(return_value=(503, ""))):
+        result = asyncio.run(unity_docs(SimpleNamespace(), action=action, **arguments))
+
+    assert result["success"] is False
+    assert "503" in result["message"]

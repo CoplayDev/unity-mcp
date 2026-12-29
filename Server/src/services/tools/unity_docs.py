@@ -2,8 +2,9 @@ import asyncio
 import re
 from html.parser import HTMLParser
 from typing import Annotated, Any, Optional
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from fastmcp import Context
 from mcp.types import ToolAnnotations
@@ -72,6 +73,24 @@ def _build_property_url(
 # HTTP fetch
 # ---------------------------------------------------------------------------
 
+class _MarkdownRedirectHandler(HTTPRedirectHandler):
+    """Ask for the Markdown version of pages that moved to docs.unity.com.
+
+    docs.unity3d.com redirects Unity 6 pages there. The HTML of the new site is
+    about 1 MB of app markup, and it offers each page as Markdown under ".md".
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parts = urlsplit(newurl)
+        # "current" has no Markdown pages, but redirects to the latest version.
+        if parts.netloc == "docs.unity.com" and "/current/" not in parts.path and not parts.path.endswith(".md"):
+            newurl += ".md"
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = build_opener(_MarkdownRedirectHandler)
+
+
 async def _fetch_url(url: str) -> tuple[int, str]:
     """Fetch a URL and return (status_code, body_text).
 
@@ -91,12 +110,12 @@ async def _fetch_url_full(url: str) -> tuple[int, str, str]:
     def _do_fetch() -> tuple[int, str, str]:
         req = Request(url, headers={"User-Agent": "MCPForUnity/1.0"})
         try:
-            with urlopen(req, timeout=10) as resp:
+            with _opener.open(req, timeout=10) as resp:
                 body = resp.read().decode("utf-8", errors="replace")
-                return (resp.status, body, resp.url)
+                return (resp.status, body, resp.url.removesuffix(".md"))
         except HTTPError as e:
             return (e.code, "", url)
-        except URLError as e:
+        except OSError as e:  # URLError, or a timeout while reading the body
             raise ConnectionError(f"Cannot reach {url}: {e}") from e
 
     return await loop.run_in_executor(None, _do_fetch)
@@ -243,7 +262,9 @@ class _UnityDocParser(HTMLParser):
 
 
 def _parse_unity_doc_html(html: str) -> dict[str, Any]:
-    """Parse Unity ScriptReference HTML into structured data."""
+    """Parse a Unity ScriptReference page (HTML or Markdown) into structured data."""
+    if _is_markdown(html):
+        return _parse_unity_doc_markdown(html)
     parser = _UnityDocParser()
     parser.feed(html)
     return {
@@ -340,7 +361,9 @@ class _ManualPageParser(HTMLParser):
 
 
 def _parse_manual_html(html: str) -> dict[str, Any]:
-    """Parse Unity Manual or package doc HTML into structured data."""
+    """Parse a Unity Manual or package doc page (HTML or Markdown) into structured data."""
+    if _is_markdown(html):
+        return _parse_manual_markdown(html)
     parser = _ManualPageParser()
     parser.feed(html)
     parser.close()
@@ -352,8 +375,122 @@ def _parse_manual_html(html: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Markdown pages of docs.unity.com
+# ---------------------------------------------------------------------------
+
+def _is_markdown(page: str) -> bool:
+    return page.startswith("---\n")  # front matter
+
+
+def _markdown_to_text(markdown: str) -> str:
+    """Drop links, images, bold markers and the padding of tables."""
+    text = re.sub(r"\\([^\w\s])", r"\1", markdown)
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = text.replace("**", "")
+    text = re.sub(r"(?<=\S)[ \t]{2,}", " ", text)
+    text = re.sub(r"-{4,}", "---", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _split_markdown(page: str) -> tuple[str, list[tuple[str, str, list[str]]]]:
+    """Split a page into its title and (heading, text, code blocks) sections."""
+    page = page.split("\n---\n", 1)[-1]
+    title = ""
+    heading, lines, code = "", [], []
+    sections: list[tuple[str, str, list[str]]] = []
+    fence = None
+    for line in page.split("\n"):
+        if fence is not None:
+            if line.strip() == fence:
+                code.append("\n".join(block).strip())
+                fence = None
+            else:
+                block.append(line)
+        elif opening := re.match(r"\s*(`{3,})", line):
+            fence, block = opening[1], []
+        elif match := re.match(r"(#{1,6}) +(.*)", line):
+            if match[1] == "#" and not title:
+                title = _markdown_to_text(match[2])
+                continue
+            sections.append((heading, "\n".join(lines), code))
+            heading, lines, code = _markdown_to_text(match[2]), [], []
+        else:
+            lines.append(line)
+    sections.append((heading, "\n".join(lines), code))
+    return title, sections
+
+
+def _parameter_names(signature: str) -> list[str]:
+    """Names of the parameters in a C# signature."""
+    names, depth, current = [], 0, ""
+    for ch in signature[signature.find("(") + 1:signature.rfind(")")] + ",":
+        depth += (ch in "<([") - (ch in ">)]")
+        if ch == "," and depth == 0:
+            if words := current.split("=")[0].split():
+                names.append(words[-1])
+            current = ""
+        else:
+            current += ch
+    return names
+
+
+def _parse_unity_doc_markdown(page: str) -> dict[str, Any]:
+    """Parse a ScriptReference page of docs.unity.com into structured data."""
+    _, sections = _split_markdown(page)
+    summary = re.search(r"^> (.+)$", sections[0][1], re.MULTILINE)
+    result: dict[str, Any] = {
+        "description": _markdown_to_text(summary[1]) if summary else "",
+        "signatures": [],
+        "parameters": [],
+        "returns": "",
+        "examples": [],
+        "see_also": [],
+    }
+    for heading, text, code in sections:
+        # Declarations are below "Definition" or below the heading of an overload.
+        is_overload = re.fullmatch(r"[\w.<>, ]+\(.*\)", heading) is not None
+        result["signatures" if heading == "Definition" or is_overload else "examples"].extend(code)
+        if heading == "Parameters":
+            # "**name** ([Type](link)): description", without line breaks between the entries.
+            # Unity leaves the name empty, so take it from the declaration.
+            names = _parameter_names(result["signatures"][-1]) if result["signatures"] else []
+            entries = re.split(r"\*\*([^*\n]*)\*\* \((?=\\?\[)", text)
+            for index, (name, entry) in enumerate(zip(entries[1::2], entries[2::2])):
+                parameter = {
+                    "name": name.strip() or (names[index] if index < len(names) else ""),
+                    "description": _markdown_to_text(entry.partition("): ")[2]),
+                }
+                if parameter not in result["parameters"]:
+                    result["parameters"].append(parameter)
+        elif heading == "Returns" and not result["returns"]:
+            rows = [row.strip().strip("|").split("|") for row in text.split("\n") if row.startswith("|")]
+            if len(rows) > 2:
+                result["returns"] = " ".join(_markdown_to_text(cell) for cell in rows[2]).strip()
+    return result
+
+
+def _parse_manual_markdown(page: str) -> dict[str, Any]:
+    """Parse a Manual page of docs.unity.com into structured data."""
+    title, sections = _split_markdown(page)
+    return {
+        "title": title,
+        "sections": [
+            {"heading": heading or "Introduction", "content": _markdown_to_text(text)}
+            for heading, text, _ in sections
+            if heading or text.strip()
+        ],
+        "code_examples": [block for _, _, code in sections for block in code],
+    }
+
+
+# ---------------------------------------------------------------------------
 # get_manual / get_package_doc helpers
 # ---------------------------------------------------------------------------
+
+def _http_error(url: str, status: int) -> dict[str, Any]:
+    return {"success": False, "message": f"{url} answered with HTTP status {status}. Try again later."}
+
 
 async def _get_manual(slug: str, version: str | None) -> dict[str, Any]:
     """Fetch a Unity Manual page by slug."""
@@ -387,6 +524,9 @@ async def _get_manual(slug: str, version: str | None) -> dict[str, Any]:
                     ),
                 },
             }
+
+        if status != 200:
+            return _http_error(url, status)
 
         parsed = _parse_manual_html(body)
         return {
@@ -431,6 +571,9 @@ async def _get_package_doc(
                     ),
                 },
             }
+
+        if status != 200:
+            return _http_error(url, status)
 
         parsed = _parse_manual_html(body)
         return {
@@ -816,6 +959,9 @@ async def _get_doc(
                     ),
                 },
             }
+
+        if status != 200:
+            return _http_error(url, status)
 
         parsed = _parse_unity_doc_html(body)
         return {
