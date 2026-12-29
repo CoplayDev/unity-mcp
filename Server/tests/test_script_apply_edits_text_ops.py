@@ -181,3 +181,15 @@ async def test_regex_that_captures_the_cr_does_not_double_it(unity, structured):
     await apply([{"op": "regex_replace", "pattern": r"(int speed.*)$", "text": "$1"}, *structured])
 
     assert module._apply_spans(unity.contents, unity.writes[0]) == "    int speed = 5;\r\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("contents", ["x\n", "x"])
+@pytest.mark.parametrize("structured", [[], [{"op": "delete_method", "methodName": "Update"}]])
+async def test_append_after_an_empty_edit_at_the_end(unity, contents, structured):
+    unity.contents = contents
+    line, col = module._line_col_from_index(contents, len(contents))
+    empty = {"op": "replace_range", "startLine": line, "startCol": col, "endLine": line, "endCol": col, "text": ""}
+    await apply([empty, {"op": "append", "text": "A"}, *structured])
+
+    assert module._apply_spans(contents, unity.writes[0]) == "x\nA"

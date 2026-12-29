@@ -613,7 +613,7 @@ def _add_append(text: str, spans: list[dict[str, Any]], new_text: str) -> None:
     line, col = _line_col_from_index(text, len(text))
     position = {"startLine": line, "startCol": col, "endLine": line, "endCol": col}
     for span in spans:
-        if all(span[key] == value for key, value in position.items()):
+        if span["newText"] and all(span[key] == value for key, value in position.items()):
             if not span["newText"].endswith("\n"):
                 span["newText"] += "\n"
             span["newText"] += new_text
