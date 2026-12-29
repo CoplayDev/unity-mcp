@@ -439,6 +439,15 @@ async def create_script(
     return resp if isinstance(resp, dict) else {"success": False, "message": str(resp)}
 
 
+def _script_not_found(response: object) -> bool:
+    # ManageScript.ReadScript also returns success=false for I/O errors.
+    return (
+        isinstance(response, dict)
+        and response.get("success") is False
+        and str(response.get("error", "")).startswith("Script not found at '")
+    )
+
+
 @mcp_for_unity_tool(
     unity_target="manage_script",
     description="Delete a C# script by URI or Assets-relative path.",
@@ -466,7 +475,7 @@ async def delete_script(
             unity_instance, "manage_script",
             {"action": "read", "name": name, "path": directory},
         )
-        if isinstance(verify, dict) and not verify.get("success"):
+        if _script_not_found(verify):
             return {"success": True, "message": "Script deleted (verified after domain reload)."}
         return None
 
@@ -584,7 +593,7 @@ async def manage_script(
                 )
                 if action == "create" and isinstance(verify, dict) and verify.get("success"):
                     return {"success": True, "message": "Script created (verified after domain reload).", "data": verify.get("data")}
-                elif action == "delete" and isinstance(verify, dict) and not verify.get("success"):
+                elif action == "delete" and _script_not_found(verify):
                     return {"success": True, "message": "Script deleted (verified after domain reload)."}
                 return None
 

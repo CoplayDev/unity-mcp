@@ -27,6 +27,39 @@ _connection_lock = threading.Lock()
 FRAMED_MAX = 64 * 1024 * 1024
 
 
+class _OutcomeUnknown(ConnectionError):
+    """A request may have executed before the transport failed."""
+
+
+# Mixed batches and unknown commands can mutate the project. Only replay known reads.
+_READ_ACTIONS = {
+    "read_console": (None, "get"),
+    "manage_asset": ("search", "get_info", "get_components"),
+    "manage_camera": ("ping", "list_cameras", "get_brain_status"),
+    "manage_material": ("get_material_info",),
+    "manage_physics": ("ping", "get_settings", "get_collision_matrix", "get_rigidbody"),
+    "manage_prefabs": ("get_info", "get_hierarchy"),
+    "manage_scene": ("get_hierarchy", "get_active", "get_build_settings", "get_loaded_scenes"),
+    "manage_script": ("read", "get_sha", "validate"),
+    "manage_shader": ("read",),
+    "manage_sprite": ("get_info",),
+    "manage_ui": ("read", "get_visual_tree", "list"),
+}
+
+
+def _can_replay(command: str, params: dict[str, Any]) -> bool:
+    if command in {
+        "ping", "find_gameobjects", "unity_reflect", "get_editor_state", "get_project_info",
+        "get_gameobject", "get_gameobject_component", "get_gameobject_components",
+        "get_test_job", "get_tests", "get_tests_for_mode", "get_tool_states",
+        "get_active_tool", "get_cameras", "get_layers", "get_menu_items", "get_prefab_stage",
+        "get_renderer_features", "get_rendering_stats", "get_selection", "get_tags",
+        "get_volumes", "get_windows",
+    }:
+        return True
+    return params.get("action") in _READ_ACTIONS.get(command, ())
+
+
 @dataclass
 class UnityConnection:
     """Manages the socket connection to the Unity Editor."""
@@ -286,7 +319,7 @@ class UnityConnection:
             return timeout
         return max(floor, min(timeout, deadline - time.monotonic()))
 
-    def send_command(self, command_type: str, params: dict[str, Any] | None = None, max_attempts: int | None = None, deadline: float | None = None) -> dict[str, Any]:
+    def send_command(self, command_type: str, params: dict[str, Any] | None = None, max_attempts: int | None = None, deadline: float | None = None) -> dict[str, Any] | MCPResponse:
         """Send a command with retry/backoff and port rediscovery. Pings only when requested.
 
         Args:
@@ -372,7 +405,7 @@ class UnityConnection:
                 raise TimeoutError(
                     f"Command '{command_type}' exceeded total deadline of "
                     f"{total_timeout:.1f}s (connection wedged or Unity unresponsive)")
-            awaiting_reply = False
+            payload_started = awaiting_reply = False
             try:
                 # Build payload
                 if command_type == 'ping':
@@ -394,9 +427,9 @@ class UnityConnection:
                     if self.use_framing:
                         header = struct.pack('>Q', len(payload))
                         self.sock.sendall(header)
-                        self.sock.sendall(payload)
-                    else:
-                        self.sock.sendall(payload)
+                    # sendall cannot tell us how much was delivered if it raises.
+                    payload_started = True
+                    self.sock.sendall(payload)
                     logger.info("[TIMING-STDIO] sendall took %.3fs command=%s", time.time() - t_send_start, command_type)
 
                     # Cap the receive timeout to the remaining command budget (and use a
@@ -434,9 +467,14 @@ class UnityConnection:
                     if resp.get('status') == 'error':
                         err = resp.get('error') or resp.get(
                             'message', 'Unknown Unity error')
-                        raise Exception(err)
+                        return MCPResponse(success=False, error=str(err))
                     return resp.get('result', {})
             except Exception as e:
+                # Single-attempt callers (e.g. refresh_unity) handle disconnects themselves.
+                if payload_started and attempts and not _can_replay(command_type, params):
+                    raise _OutcomeUnknown(
+                        f"{command_type} outcome unknown. Check the project state before retrying."
+                    ) from e
                 logger.warning(
                     f"Unity communication attempt {attempt+1} failed: {e}")
                 try:
@@ -752,37 +790,23 @@ def get_unity_connection(instance_identifier: str | None = None) -> UnityConnect
 # Centralized retry helpers
 # -----------------------------
 
-def _extract_response_reason(resp: object) -> str | None:
-    """Extract a normalized (lowercase) reason string from a response.
-
-    Returns lowercase reason values to enable case-insensitive comparisons
-    by callers (e.g. _is_reloading_response, refresh_unity).
-    """
+def _extract_response_reason(resp: object, *, allow_raw: bool = True) -> str | None:
+    """Only structured rejections signal a reload. A successful name or message can contain 'reload'."""
     if isinstance(resp, MCPResponse):
-        data = getattr(resp, "data", None)
-        if isinstance(data, dict):
-            reason = data.get("reason")
-            if isinstance(reason, str):
-                return reason.lower()
-        message_text = f"{resp.message or ''} {resp.error or ''}".lower()
-        if "reload" in message_text:
-            return "reloading"
-        return None
-
-    if isinstance(resp, dict):
+        if resp.success or resp.hint != "retry":
+            return None
+        data = resp.data
+    elif allow_raw and isinstance(resp, dict):
+        if resp.get("success"):
+            return None
         if resp.get("state") == "reloading":
             return "reloading"
         data = resp.get("data")
-        if isinstance(data, dict):
-            reason = data.get("reason")
-            if isinstance(reason, str):
-                return reason.lower()
-        message_text = (resp.get("message") or resp.get("error") or "").lower()
-        if "reload" in message_text:
-            return "reloading"
+    else:
         return None
 
-    return None
+    reason = data.get("reason") if isinstance(data, dict) else None
+    return reason.lower() if isinstance(reason, str) else None
 
 
 def _is_reloading_response(resp: object) -> bool:
@@ -862,8 +886,11 @@ def send_command_with_retry(
         command_type, params, max_attempts=send_max_attempts, deadline=deadline)
     retries = 0
     wait_started = None
-    reason = _extract_response_reason(response)
-    while retry_on_reload and _is_reloading_response(response) and retries < max_retries and (deadline is None or time.monotonic() < deadline):
+    # Only the local preflight can prove that a write never reached Unity.
+    # A raw result (including a custom tool's "reloading" state) came after dispatch.
+    allow_raw = _can_replay(command_type, params or {})
+    reason = _extract_response_reason(response, allow_raw=allow_raw)
+    while retry_on_reload and reason == "reloading" and retries < max_retries and (deadline is None or time.monotonic() < deadline):
         if wait_started is None:
             wait_started = time.monotonic()
             logger.debug(
@@ -897,11 +924,11 @@ def send_command_with_retry(
         time.sleep(max(0.0, sleep_ms / 1000.0))
         retries += 1
         response = conn.send_command(command_type, params, deadline=deadline)
-        reason = _extract_response_reason(response)
+        reason = _extract_response_reason(response, allow_raw=allow_raw)
 
     if wait_started is not None:
         waited = time.monotonic() - wait_started
-        if _is_reloading_response(response):
+        if reason == "reloading":
             logger.debug(
                 "Unity reload wait exceeded budget: command=%s instance=%s waited_s=%.3f",
                 command_type,
@@ -988,6 +1015,11 @@ async def async_send_command_with_retry(
             )
 
         return result
+    except _OutcomeUnknown as exc:
+        return {
+            "success": False, "error": str(exc), "message": str(exc),
+            "data": {"reason": "outcome_unknown"},
+        }
     except Exception as e:
         return MCPResponse(success=False, error=str(e))
 

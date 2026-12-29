@@ -199,44 +199,32 @@ async def test_send_mutation_retries_on_reloading_rejection(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_send_mutation_calls_verify_on_connection_lost(monkeypatch):
-    """Connection lost triggers verify callback."""
-    from services.tools import refresh_unity as mod
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("read_error,deleted", [
+    ("Script not found at 'Assets/Reload.cs'.", True),
+    ("Failed to read script 'Assets/Reload.cs': file is in use", False),
+])
+async def test_delete_after_disconnect_requires_missing_script(
+    monkeypatch: pytest.MonkeyPatch, legacy: bool, read_error: str, deleted: bool,
+) -> None:
+    from unittest.mock import AsyncMock
+    from services.tools.manage_script import delete_script, manage_script
+    from transport import unity_transport
+    from transport.legacy import unity_connection
 
-    async def fake_send(*args, **kwargs):
-        return {"success": False, "error": "Connection closed before reading expected bytes"}
+    lost = {"success": False, "error": "Connection closed before reading expected bytes"}
+    send = AsyncMock(side_effect=[lost, {"success": False, "error": read_error}])
+    monkeypatch.setattr(unity_transport.config, "transport_mode", "stdio")
+    monkeypatch.setattr(unity_connection, "async_send_command_with_retry", send)
 
-    monkeypatch.setattr(mod.unity_transport, "send_with_unity_instance", fake_send)
-
-    verify_called = False
-
-    async def fake_verify():
-        nonlocal verify_called
-        verify_called = True
-        return {"success": True, "message": "Verified!"}
-
-    ctx = DummyContext()
-    resp = await send_mutation(ctx, None, "manage_script", {}, verify_after_disconnect=fake_verify)
-    assert verify_called
-    assert resp == {"success": True, "message": "Verified!"}
-
-
-@pytest.mark.asyncio
-async def test_send_mutation_keeps_error_when_verify_returns_none(monkeypatch):
-    """When verify callback returns None, original error is preserved."""
-    from services.tools import refresh_unity as mod
-
-    async def fake_send(*args, **kwargs):
-        return {"success": False, "error": "Connection closed before reading expected bytes"}
-
-    monkeypatch.setattr(mod.unity_transport, "send_with_unity_instance", fake_send)
-
-    async def fake_verify():
-        return None
-
-    ctx = DummyContext()
-    resp = await send_mutation(ctx, None, "manage_script", {}, verify_after_disconnect=fake_verify)
-    assert resp.get("success") is False
+    if legacy:
+        result = await manage_script(DummyContext(), action="delete", name="Reload", path="Assets")
+    else:
+        result = await delete_script(DummyContext(), uri="Assets/Reload.cs")
+    assert [call.args[1]["action"] for call in send.await_args_list] == ["delete", "read"]
+    assert result["success"] is deleted
+    if not deleted:
+        assert result == lost
 
 
 @pytest.mark.asyncio
