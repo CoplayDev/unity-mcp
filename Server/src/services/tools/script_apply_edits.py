@@ -569,19 +569,40 @@ def _find_best_closing_brace_match(matches, text: str):
     return best_match
 
 
+def _utf16_len(text: str) -> int:
+    """Length in UTF-16 code units, which is how Unity counts columns."""
+    return len(text) + sum(ch > "\uffff" for ch in text)
+
+
+def _line_col_from_index(text: str, idx: int) -> tuple[int, int]:
+    """1-based line and column of an index, as Unity counts them (\\n, \\r\\n and \\r end a line)."""
+    if text[idx - 1:idx + 1] == "\r\n":
+        idx -= 1  # Unity has no position between the two
+    line, line_start = 1, 0
+    for newline in re.finditer(r"\r\n|\r|\n", text[:idx]):
+        line, line_start = line + 1, newline.end()
+    return line, _utf16_len(text[line_start:idx]) + 1
+
+
+def _index_from_line_col(text: str, line: int, col: int) -> int:
+    """Reverse of _line_col_from_index."""
+    starts = [0, *(newline.end() for newline in re.finditer(r"\r\n|\r|\n", text))]
+    if 1 <= line <= len(starts):
+        idx, units = starts[line - 1], 1
+        while units < col and idx < len(text) and text[idx] not in "\r\n":
+            units += _utf16_len(text[idx])
+            idx += 1
+        if units == col:
+            return idx
+    raise ValueError(f"position out of range (line {line}, col {col})")
+
+
 def _apply_spans(text: str, spans: list[dict[str, Any]]) -> str:
     """Apply apply_text_edits spans to text the way Unity does, for previews."""
-    lines = text.split("\n")
-
-    def index_of(line: int, col: int) -> int:
-        if not (1 <= line <= len(lines) and 1 <= col <= len(lines[line - 1]) + 1):
-            raise ValueError(f"position out of range (line {line}, col {col})")
-        return sum(len(ln) + 1 for ln in lines[: line - 1]) + col - 1
-
     ranges = []
     for span in spans:
-        start = index_of(span["startLine"], span["startCol"])
-        end = index_of(span["endLine"], span["endCol"])
+        start = _index_from_line_col(text, span["startLine"], span["startCol"])
+        end = _index_from_line_col(text, span["endLine"], span["endCol"])
         ranges.append((min(start, end), max(start, end), span["newText"]))
     ranges.sort(key=lambda item: item[0], reverse=True)
     for later, earlier in zip(ranges, ranges[1:]):
@@ -1046,13 +1067,6 @@ async def script_apply_edits(
         try:
             base_text = contents
 
-            def line_col_from_index(idx: int) -> tuple[int, int]:
-                line = base_text.count("\n", 0, idx) + 1
-                last_nl = base_text.rfind("\n", 0, idx)
-                col = (idx - (last_nl + 1)) + \
-                    1 if last_nl >= 0 else idx + 1
-                return line, col
-
             at_edits: list[dict[str, Any]] = []
             for e in text_edits:
                 opx = (e.get("op") or e.get("operation") or e.get(
@@ -1079,7 +1093,7 @@ async def script_apply_edits(
                         text_field_norm = "\n" + text_field_norm
                     if not text_field_norm.endswith("\n"):
                         text_field_norm = text_field_norm + "\n"
-                    sl, sc = line_col_from_index(idx)
+                    sl, sc = _line_col_from_index(base_text, idx)
                     at_edits.append(
                         {"startLine": sl, "startCol": sc, "endLine": sl, "endCol": sc, "newText": text_field_norm})
                     # do not mutate base_text when building atomic spans
@@ -1109,8 +1123,8 @@ async def script_apply_edits(
                     def _expand_dollars(rep: str, _m=m) -> str:
                         return re.sub(r"\$(\d+)", lambda g: _m.group(int(g.group(1))) or "", rep)
                     repl = _expand_dollars(text_field)
-                    sl, sc = line_col_from_index(m.start())
-                    el, ec = line_col_from_index(m.end())
+                    sl, sc = _line_col_from_index(base_text, m.start())
+                    el, ec = _line_col_from_index(base_text, m.end())
                     at_edits.append(
                         {"startLine": sl, "startCol": sc, "endLine": el, "endCol": ec, "newText": repl})
                     # do not mutate base_text when building atomic spans
@@ -1123,7 +1137,7 @@ async def script_apply_edits(
                     else:
                         # Insert at true EOF position (handles both \n and \r\n correctly)
                         eof_idx = len(base_text)
-                        sl, sc = line_col_from_index(eof_idx)
+                        sl, sc = _line_col_from_index(base_text, eof_idx)
                         new_text = ("\n" if not base_text.endswith(
                             "\n") else "") + text_field
                         at_edits.append(
@@ -1185,14 +1199,6 @@ async def script_apply_edits(
     try:
         base_text = contents
 
-        def line_col_from_index(idx: int) -> tuple[int, int]:
-            # 1-based line/col against base buffer
-            line = base_text.count("\n", 0, idx) + 1
-            last_nl = base_text.rfind("\n", 0, idx)
-            col = (idx - (last_nl + 1)) + \
-                1 if last_nl >= 0 else idx + 1
-            return line, col
-
         at_edits: list[dict[str, Any]] = []
         for e in edits or []:
             op = (e.get("op") or e.get("operation") or e.get(
@@ -1219,7 +1225,7 @@ async def script_apply_edits(
                     text_field = "\n" + text_field
                 if text_field and not text_field.endswith("\n"):
                     text_field = text_field + "\n"
-                sl, sc = line_col_from_index(idx)
+                sl, sc = _line_col_from_index(base_text, idx)
                 at_edits.append({
                     "startLine": sl,
                     "startCol": sc,
@@ -1262,8 +1268,8 @@ async def script_apply_edits(
                     return re.sub(r"\$(\d+)", lambda g: _m.group(int(g.group(1))) or "", rep)
                 repl_expanded = _expand_dollars(repl)
                 # Let C# side handle validation using Unity's built-in compiler services
-                sl, sc = line_col_from_index(m.start())
-                el, ec = line_col_from_index(m.end())
+                sl, sc = _line_col_from_index(base_text, m.start())
+                el, ec = _line_col_from_index(base_text, m.end())
                 at_edits.append({
                     "startLine": sl,
                     "startCol": sc,
@@ -1275,7 +1281,7 @@ async def script_apply_edits(
             elif op in ("prepend", "append"):
                 sl, sc = 1, 1
                 if op == "append":
-                    sl, sc = line_col_from_index(len(base_text))
+                    sl, sc = _line_col_from_index(base_text, len(base_text))
                     if not base_text.endswith("\n"):
                         text_field = "\n" + text_field
                 at_edits.append(
@@ -1288,12 +1294,12 @@ async def script_apply_edits(
 
         if preview:
             diff = list(difflib.unified_diff(
-                base_text.splitlines(), _apply_spans(base_text, at_edits).splitlines(),
+                base_text.split("\n"), _apply_spans(base_text, at_edits).split("\n"),
                 fromfile="before", tofile="after", n=3, lineterm=""))
             # Limit diff size to keep responses small
             if len(diff) > 2000:
                 diff = diff[:2000] + ["... (diff truncated) ..."]
-            return _with_norm({"success": True, "message": "Preview only (no write)", "data": {"diff": "\n".join(diff)}}, normalized_for_echo, routing="text")
+            return _with_norm({"success": True, "message": "Preview only (no write). Unity checks the first 'using', the size and the braces when the edits are applied.", "data": {"diff": "\n".join(diff)}}, normalized_for_echo, routing="text")
 
         sha = hashlib.sha256(base_text.encode("utf-8")).hexdigest()
         params: dict[str, Any] = {

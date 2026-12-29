@@ -113,3 +113,43 @@ async def test_preview_reports_edits_unity_would_refuse(unity):
 
     assert not outside["success"] and "out of range" in outside["message"]
     assert not overlap["success"] and "overlap" in overlap["message"]
+
+
+# Unity counts columns in UTF-16 code units and treats \r\n as one line ending.
+@pytest.mark.parametrize("text", ["", "ab", "a\nb\n", "a\r\nb\r\n", "a\rb", '"😀" x\n😀', "é\r\n\r\n😀z"])
+def test_line_and_column_round_trip(text):
+    for index in range(len(text) + 1):
+        expected = index - 1 if text[:index].endswith("\r") and text[index:].startswith("\n") else index
+        line, col = module._line_col_from_index(text, index)
+        assert module._index_from_line_col(text, line, col) == expected
+
+
+def test_columns_count_utf16_units():
+    assert module._line_col_from_index('\n"😀" x', 5) == (2, 6)
+    with pytest.raises(ValueError):
+        module._index_from_line_col("😀", 1, 2)  # inside the surrogate pair
+
+
+@pytest.mark.asyncio
+async def test_edits_after_an_emoji_use_utf16_columns(unity):
+    unity.contents = 'class A { string s = "😀"; int x; }'
+    await apply([{"op": "regex_replace", "pattern": "int x", "text": "int y"}, {"op": "append", "text": "class B {}"}])
+
+    assert [(e["startCol"], e["endCol"]) for e in unity.writes[0]] == [(28, 33), (36, 36)]
+    assert written(unity) == 'class A { string s = "😀"; int y; }\nclass B {}'
+
+
+@pytest.mark.asyncio
+async def test_regex_that_ends_between_cr_and_lf(unity):
+    unity.contents = SOURCE.replace("\n", "\r\n")
+    await apply([{"op": "regex_replace", "pattern": r"int speed.*$", "text": "int speed = 9;"}])
+
+    assert written(unity) == unity.contents.replace("speed = 5", "speed = 9")
+
+
+@pytest.mark.asyncio
+async def test_preview_shows_an_added_final_newline(unity):
+    unity.contents = "class A {}"
+    edit = {"op": "replace_range", "startLine": 1, "startCol": 11, "endLine": 1, "endCol": 11, "text": "\n"}
+
+    assert (await apply([edit], {"preview": True}))["data"]["diff"]
