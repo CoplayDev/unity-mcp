@@ -148,6 +148,60 @@ def test_is_connected_does_not_race_with_connect(bridge: SingleClientBridge) -> 
     conn.disconnect()
 
 
+@pytest.mark.parametrize("command,params,can_retry", [
+    ("manage_gameobject", {"action": "create"}, False),
+    ("batch_execute", {"commands": []}, False),
+    ("get_custom_tool", {}, False),
+    ("manage_script", {"action": "read"}, True),
+])
+def test_lost_reply_retries_only_known_reads(
+    bridge: SingleClientBridge, monkeypatch: pytest.MonkeyPatch, command: str, params: dict, can_retry: bool,
+) -> None:
+    conn = UnityConnectionPool().get_connection()
+    bridge.finish_command.set()
+    receive = conn.receive_full_response
+
+    def lose_reply(sock: socket.socket) -> bytes:
+        assert json.loads(receive(sock))["result"]["success"]
+        monkeypatch.setattr(conn, "receive_full_response", receive)
+        raise ConnectionResetError("lost reply")
+
+    monkeypatch.setattr(conn, "receive_full_response", lose_reply)
+    if can_retry:
+        assert conn.send_command(command, params, max_attempts=1)["success"]
+        assert bridge.commands == [command, command]
+    else:
+        with pytest.raises(ConnectionError, match="outcome unknown"):
+            conn.send_command(command, params, max_attempts=1)
+        assert bridge.commands == [command]
+
+
+def test_explicit_unity_error_is_terminal(bridge: SingleClientBridge, monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = UnityConnectionPool().get_connection()
+    bridge.finish_command.set()
+    receive = conn.receive_full_response
+
+    def reject(sock: socket.socket) -> bytes:
+        receive(sock)
+        return b'{"status":"error","error":"Cannot reload scene"}'
+
+    monkeypatch.setattr(conn, "receive_full_response", reject)
+    result = unity_connection.send_command_with_retry("manage_scene", {"action": "load"}, _connection=conn)
+    assert not result.success and result.error == "Cannot reload scene"
+    assert bridge.commands == ["manage_scene"]
+
+
+def test_write_retries_local_preflight_but_never_a_tool_result() -> None:
+    conn = Mock()
+    preflight = unity_connection.MCPResponse(
+        success=False, hint="retry", data={"reason": "reloading", "retry_after_ms": 1},
+    )
+    result = {"success": False, "message": "reload failed", "data": {"reason": "reloading"}}
+    conn.send_command.side_effect = [preflight, result]
+    assert unity_connection.send_command_with_retry("custom_tool", {}, _connection=conn) == result
+    assert conn.send_command.call_count == 2
+
+
 def test_retry_never_follows_a_port_to_another_project(bridge, tmp_path, monkeypatch):
     conn = UnityConnectionPool().get_connection()
     bridge.finish_command.set()
@@ -155,15 +209,15 @@ def test_retry_never_follows_a_port_to_another_project(bridge, tmp_path, monkeyp
 
     def lose_reply(sock):
         receive(sock)
-        # The first create ran. Another editor now owns the same port.
+        # The read can be retried, but only against the original project.
         (tmp_path / "unity-mcp-status-abc123.json").rename(tmp_path / "unity-mcp-status-def456.json")
         monkeypatch.setattr(conn, "receive_full_response", receive)
         raise ConnectionResetError("lost reply")
 
     monkeypatch.setattr(conn, "receive_full_response", lose_reply)
     with pytest.raises(ConnectionError):
-        conn.send_command("manage_gameobject", {"action": "create"}, max_attempts=1)
-    assert bridge.commands == ["manage_gameobject"]
+        conn.send_command("get_editor_state", {}, max_attempts=1)
+    assert bridge.commands == ["get_editor_state"]
 
 
 def test_scan_sees_connection_opened_after_discovery_started(bridge, monkeypatch):
