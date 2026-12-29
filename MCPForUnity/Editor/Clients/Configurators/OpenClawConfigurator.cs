@@ -72,9 +72,10 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     return client.status;
                 }
 
-                bool matches = ServerMatchesCurrentEndpoint(unityServer);
+                var transport = HttpEndpointUtility.GetCurrentServerTransport();
+                bool matches = ServerMatchesCurrentEndpoint(unityServer, transport);
                 client.SetStatus(matches ? McpStatus.Configured : McpStatus.IncorrectPath);
-                client.configuredTransport = matches ? ResolveTransport(unityServer) : ConfiguredTransport.Unknown;
+                client.configuredTransport = matches ? transport : ConfiguredTransport.Unknown;
             }
             catch (Exception ex)
             {
@@ -103,7 +104,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
             JObject pluginConfig = ConfigJsonBuilder.EnsureObject(pluginEntry, "config");
             JObject server = FindUnityServer(pluginConfig["servers"]);
             ValidateEndpointChange(server);
-            if (server != null && ResolveTransport(server) != ConfiguredTransport.Stdio
+            if (server != null && !IsStdio(server)
                 && HttpEndpointUtility.GetCurrentServerTransport() != ConfiguredTransport.Stdio)
             {
                 server["url"] = HttpEndpointUtility.GetMcpRpcUrl();
@@ -295,21 +296,9 @@ namespace MCPForUnity.Editor.Clients.Configurators
             };
         }
 
-        private bool ServerMatchesCurrentEndpoint(JObject server)
+        private bool ServerMatchesCurrentEndpoint(JObject server, ConfiguredTransport transport)
         {
-            if (server == null)
-            {
-                return false;
-            }
-
-            ConfiguredTransport expectedTransport = HttpEndpointUtility.GetCurrentServerTransport();
-            ConfiguredTransport configuredTransport = ResolveTransport(server);
-            if (configuredTransport != expectedTransport)
-            {
-                return false;
-            }
-
-            if (configuredTransport == ConfiguredTransport.Stdio)
+            if (transport == ConfiguredTransport.Stdio)
             {
                 string configuredUrl = server["url"]?.ToString();
                 string command = server["command"]?.ToString();
@@ -330,10 +319,10 @@ namespace MCPForUnity.Editor.Clients.Configurators
             }
             else
             {
-                string configuredUrl = server["url"]?.ToString();
-                if (string.IsNullOrWhiteSpace(configuredUrl) ||
-                    (!UrlsEqual(configuredUrl, HttpEndpointUtility.GetLocalMcpRpcUrl()) &&
-                     !UrlsEqual(configuredUrl, HttpEndpointUtility.GetRemoteMcpRpcUrl())))
+                // Local and remote scopes can share a URL. Only compare the selected scope.
+                string expectedUrl = transport == ConfiguredTransport.HttpRemote
+                    ? HttpEndpointUtility.GetRemoteMcpRpcUrl() : HttpEndpointUtility.GetLocalMcpRpcUrl();
+                if (IsStdio(server) || !UrlsEqual(server["url"]?.ToString(), expectedUrl))
                 {
                     return false;
                 }
@@ -355,28 +344,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
             return enabledToken == null || enabledToken.Type != JTokenType.Boolean || enabledToken.Value<bool>();
         }
 
-        private ConfiguredTransport ResolveTransport(JObject server)
-        {
-            string configuredTransport = server?["transport"]?.ToString();
-            string configuredUrl = server?["url"]?.ToString();
-
-            if (string.Equals(configuredTransport, StdioTransportName, StringComparison.OrdinalIgnoreCase) ||
-                UrlsEqual(configuredUrl, StdioUrl))
-            {
-                return ConfiguredTransport.Stdio;
-            }
-
-            if (UrlsEqual(configuredUrl, HttpEndpointUtility.GetRemoteMcpRpcUrl()))
-            {
-                return ConfiguredTransport.HttpRemote;
-            }
-
-            if (UrlsEqual(configuredUrl, HttpEndpointUtility.GetLocalMcpRpcUrl()))
-            {
-                return ConfiguredTransport.Http;
-            }
-
-            return ConfiguredTransport.Unknown;
-        }
+        private bool IsStdio(JObject server) =>
+            string.Equals(server["transport"]?.ToString(), StdioTransportName, StringComparison.OrdinalIgnoreCase)
+            || UrlsEqual(server["url"]?.ToString(), StdioUrl);
     }
 }

@@ -140,6 +140,24 @@ namespace MCPForUnityTests.Editor.Helpers
             });
         }
 
+        [Test]
+        public void OpenClaw_SharedHttpUrlUsesTheSelectedScope()
+        {
+            WithExistingHttpEntry("plugins.entries.openclaw-mcp-bridge.config.servers", (client, entry, path) =>
+            {
+                EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, HttpEndpointUtility.GetLocalBaseUrl());
+                EditorConfigCache.Instance.Refresh();
+                File.WriteAllText(path, entry.Root.ToString());
+                Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+                Assert.AreEqual(ConfiguredTransport.Http, client.ConfiguredTransport);
+
+                EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "remote");
+                EditorConfigCache.Instance.Refresh();
+                Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+                Assert.AreEqual(ConfiguredTransport.HttpRemote, client.ConfiguredTransport);
+            });
+        }
+
         [TestCase(null)]
         [TestCase("UnityMCP")]
         public void OpenClaw_ConfigurePreservesAnAcceptedPrefix(string prefix)
