@@ -21,7 +21,7 @@ from utils.focus_nudge import (
 @pytest.fixture(autouse=True)
 def isolate_nudge_state(monkeypatch):
     import utils.focus_nudge as fn
-    monkeypatch.delenv("UNITY_MCP_DISABLE_FOCUS_NUDGE", raising=False)
+    monkeypatch.setenv("UNITY_MCP_DISABLE_FOCUS_NUDGE", "0")
     for name in ("_last_nudge_time", "_consecutive_nudges", "_last_progress_time"):
         monkeypatch.setattr(fn, name, 0)
     monkeypatch.setattr(fn, "_nudge_in_flight", False)
@@ -119,9 +119,9 @@ class TestNudgeUnityFocus:
             assert result is False
 
 
-@pytest.mark.parametrize("value", ["1", "true", " YES ", "On"])
+@pytest.mark.parametrize("value", ["1", " YES ", "", "unexpected"])
 @pytest.mark.asyncio
-async def test_opt_out_prevents_even_forced_nudge_and_stall_decision(monkeypatch, value):
+async def test_disabled_or_invalid_setting_prevents_even_forced_nudges(monkeypatch, value):
     monkeypatch.setenv("UNITY_MCP_DISABLE_FOCUS_NUDGE", value)
     with patch("utils.focus_nudge.subprocess.run") as run, \
          patch("utils.focus_nudge._get_frontmost_app") as frontmost:
@@ -131,8 +131,8 @@ async def test_opt_out_prevents_even_forced_nudge_and_stall_decision(monkeypatch
     frontmost.assert_not_called()
 
 
-@pytest.mark.parametrize("value", ["0", "false", "off", ""])
-def test_opt_out_false_values_preserve_stall_decision(monkeypatch, value):
+@pytest.mark.parametrize("value", ["0", "false", "off", " No "])
+def test_explicit_opt_in_allows_stall_recovery(monkeypatch, value):
     monkeypatch.setenv("UNITY_MCP_DISABLE_FOCUS_NUDGE", value)
     assert should_nudge("running", False, None)
 

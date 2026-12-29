@@ -25,7 +25,7 @@ def policy(monkeypatch):
     monkeypatch.setattr(mod, "_poll_observation_order", count())
     monkeypatch.setattr(mod.config, "transport_mode", "stdio")
     monkeypatch.setattr(mod.config, "http_remote_hosted", False)
-    monkeypatch.delenv("UNITY_MCP_DISABLE_FOCUS_NUDGE", raising=False)
+    monkeypatch.setenv("UNITY_MCP_DISABLE_FOCUS_NUDGE", "0")
     monkeypatch.setattr(mod.focus_nudge, "_BASE_NUDGE_INTERVAL_S", 0)
     monkeypatch.setattr(mod.focus_nudge, "_MAX_NUDGE_INTERVAL_S", 0)
     monkeypatch.setattr(mod, "_get_unity_project_path", AsyncMock(return_value=r"C:\Project"))
@@ -119,11 +119,14 @@ async def test_old_editor_without_background_field_retains_bounded_nudges(policy
 
 
 @pytest.mark.asyncio
-async def test_opt_out_does_not_spend_job_attempts(policy, monkeypatch):
-    monkeypatch.setenv("UNITY_MCP_DISABLE_FOCUS_NUDGE", "1")
-    data = await poll()
+async def test_polling_leaves_unfocused_editor_in_background_by_default(policy, monkeypatch):
+    monkeypatch.delenv("UNITY_MCP_DISABLE_FOCUS_NUDGE", raising=False)
+    for wait in (False, True):
+        data = await poll(wait=wait)
+        await drain()
+        assert data["progress"]["focus_nudge_attempts"] == 0
+    mod._get_unity_project_path.assert_not_awaited()
     policy.assert_not_awaited()
-    assert data["progress"]["focus_nudge_attempts"] == 0
 
 
 @pytest.mark.asyncio
