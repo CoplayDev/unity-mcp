@@ -799,13 +799,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             return buffer;
         }
 
-        private static Task WriteFrameAsync(NetworkStream stream, byte[] payload)
-        {
-            using var cts = new CancellationTokenSource(FrameIOTimeoutMs);
-            return WriteFrameAsync(stream, payload, cts.Token);
-        }
-
-        private static async Task WriteFrameAsync(NetworkStream stream, byte[] payload, CancellationToken cancel)
+        private static async Task WriteFrameAsync(NetworkStream stream, byte[] payload)
         {
             if (payload == null)
             {
@@ -817,6 +811,9 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             }
             byte[] header = new byte[8];
             WriteUInt64BigEndian(header, (ulong)payload.LongLength);
+            using var cts = new CancellationTokenSource(FrameIOTimeoutMs);
+            var cancel = cts.Token;
+            using var abortWrite = cancel.Register(stream.Close);
 #if NETSTANDARD2_1 || NET6_0_OR_GREATER
             await stream.WriteAsync(header.AsMemory(0, header.Length), cancel).ConfigureAwait(false);
             await stream.WriteAsync(payload.AsMemory(0, payload.Length), cancel).ConfigureAwait(false);
