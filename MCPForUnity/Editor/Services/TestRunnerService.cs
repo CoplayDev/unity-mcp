@@ -224,6 +224,11 @@ namespace MCPForUnity.Editor.Services
             await _operationLock.WaitAsync().ConfigureAwait(true);
             if (jobId != TestJobManager.CurrentJobId)
             {
+                // The previous callback may have left the busy flag for this queued job.
+                if (!TestJobManager.HasRunningJob && TestRunStatus.IsRunning)
+                {
+                    TestRunStatus.MarkFinished();
+                }
                 _operationLock.Release();
                 throw new OperationCanceledException("The queued test job is no longer current.");
             }

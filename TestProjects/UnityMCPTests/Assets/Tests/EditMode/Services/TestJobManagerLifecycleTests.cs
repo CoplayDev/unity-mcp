@@ -280,9 +280,29 @@ namespace MCPForUnityTests.Editor.Services
             Assert.IsTrue(stale.IsCanceled);
             service.RunFinished(ResultStub.Suite(new ResultStub("C", "Failed")));
             while (!current.IsCompleted && EditorApplication.timeSinceStartup < deadline) yield return null;
-            Assert.IsTrue(current.IsCompleted);
+            Assert.AreEqual(TaskStatus.RanToCompletion, current.Status);
             Assert.AreEqual(TestJobStatus.Failed, _jobs["C"].Status);
             Assert.AreEqual("C", _jobs["C"].Result.Results.Single().FullName);
+        }
+
+        [UnityTest]
+        public IEnumerator LastQueuedJobClearedAfterCallback_LeavesRunnerIdle()
+        {
+            var service = (TestRunnerService)MCPServiceLocator.Tests;
+            StubScheduler(service, _ => { });
+            AddJob("A");
+            _ = service.RunTestsAsync(TestMode.EditMode);
+            TestJobManager.ClearStuckJob();
+            AddJob("B");
+            var queued = service.RunTestsAsync(TestMode.EditMode);
+
+            // A's callback defers cleanup to B, but B is cleared before it can take the lock.
+            service.RunFinished(ResultStub.Suite(new ResultStub("A", "Passed")));
+            TestJobManager.ClearStuckJob();
+            double deadline = EditorApplication.timeSinceStartup + 5;
+            while (!queued.IsCompleted && EditorApplication.timeSinceStartup < deadline) yield return null;
+            Assert.IsTrue(queued.IsCanceled);
+            Assert.IsFalse(TestRunStatus.IsRunning);
         }
 
         [UnityTest]
