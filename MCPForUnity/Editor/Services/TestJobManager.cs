@@ -469,7 +469,9 @@ namespace MCPForUnity.Editor.Services
             PersistToSessionState(force: true);
         }
 
-        internal static void FinalizeCurrentJobFromRunError(string message, bool keepOwnership = false)
+        /// <param name="cancelPending">The timed-out run was not cancelled yet, so it is not in its cleanup.
+        /// A domain reload then resumes the cancellation, not only the wait for the run to end.</param>
+        internal static void FinalizeCurrentJobFromRunError(string message, bool keepOwnership = false, bool cancelPending = false)
         {
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             lock (LockObj)
@@ -485,7 +487,7 @@ namespace MCPForUnity.Editor.Services
                     && (message == null || message.IndexOf(InitializationTimeoutError, StringComparison.Ordinal) < 0)
                     ? InitializationTimeoutError : message;
                 job.InitializationTimedOut = keepOwnership && job.InitializationTimedOut;
-                job.NativeCleanupPending = keepOwnership;
+                job.NativeCleanupPending = keepOwnership && !cancelPending;
                 if (!keepOwnership) job.UnityRunId = null;
                 job.LastUpdateUnixMs = now;
                 job.FinishedUnixMs = now;

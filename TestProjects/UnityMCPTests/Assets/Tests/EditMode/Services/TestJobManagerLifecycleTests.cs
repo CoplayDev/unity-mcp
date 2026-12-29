@@ -539,8 +539,10 @@ namespace MCPForUnityTests.Editor.Services
             return service;
         }
 
-        private static void MonitorOnce(TestRunnerService service) =>
-            typeof(TestRunnerService).GetMethod("CompleteRunWhenIdle", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(service, null);
+        private static void MonitorOnce(TestRunnerService service) => InvokeService(service, "CompleteRunWhenIdle");
+
+        private static void InvokeService(TestRunnerService service, string name) =>
+            typeof(TestRunnerService).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic).Invoke(service, null);
 
         [Test]
         public void InitializationTimeout_CancellationIsRetriedAfterAFailedActivityQuery()
@@ -561,6 +563,58 @@ namespace MCPForUnityTests.Editor.Services
             MonitorOnce(service);
             Assert.IsFalse(TestJobManager.HasRunningJob);
             Assert.AreEqual(TestJobManager.InitializationTimeoutError, job.Error);
+        }
+
+        [Test]
+        public void InitializationTimeout_FailedCancellationIsRetriedUntilItSucceeds()
+        {
+            int attempts = 0;
+            var service = TimedOutRun(AddJob(), _ => true, _ =>
+            {
+                if (++attempts < 3) throw new InvalidOperationException("Unity is busy.");
+            });
+
+            service.RunStarted(null);
+            Assert.AreEqual(1, attempts);
+            for (int i = 0; i < 4; i++) MonitorOnce(service);
+            Assert.AreEqual(3, attempts, "The third attempt succeeded.");
+        }
+
+        [TestCase(false, false, 1)]
+        [TestCase(true, false, 1)]
+        [TestCase(false, true, 0)]
+        public void InitializationTimeout_OnlyAnUnsentCancellationIsSentAfterReload(bool sentBefore, bool finishedBefore, int expected)
+        {
+            bool? active = null;
+            Func<string, bool> query = _ => active ?? throw new InvalidOperationException("Unity is reloading.");
+            var cancelled = new List<string>();
+            var job = AddJob();
+            var service = TimedOutRun(job, query, cancelled.Add);
+            if (sentBefore) active = true;
+            service.RunStarted(null);
+            active = null;
+            if (finishedBefore) service.OnError("Unity test run failed.");
+            // End the recovery window directly instead of waiting for it.
+            InvokeService(service, "StopMonitoringUnconfirmedRun");
+            StringAssert.Contains(TestRunnerService.NativeStateUnconfirmedError, job.Error);
+
+            // Reload scripts: the jobs come back from SessionState, for a new service.
+            InvokeManager("BeforeAssemblyReload");
+            service.Dispose();
+            _jobs.Clear();
+            ManagerField("_currentJobId").SetValue(null, null);
+            InvokeManager("TryRestoreFromSessionState");
+            ServiceField.SetValue(null, new TestRunnerService { QueryNativeRun = query, CancelNativeRun = cancelled.Add });
+            service = RestoreCallbacks();
+            Assert.AreEqual(job.JobId, TestJobManager.CurrentJobId, "The run may still be active.");
+            active = true;
+            MonitorOnce(service);
+            Assert.AreEqual(expected, cancelled.Count);
+
+            active = false;
+            MonitorOnce(service);
+            Assert.IsFalse(TestJobManager.HasRunningJob);
+            Assert.AreEqual(TestJobManager.InitializationTimeoutError, _jobs[job.JobId].Error);
         }
 
         [Test]
@@ -691,7 +745,7 @@ namespace MCPForUnityTests.Editor.Services
             EditorPrefs.SetInt("ApplicationIdleTime", 0);
             EditorPrefs.SetInt("InteractionMode", 1);
             typeof(TestRunnerService).GetField("_unityRunId", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(service, "synthetic-finished-cleanup");
-            typeof(TestRunnerService).GetMethod("CompleteRunWhenIdle", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(service, null);
+            MonitorOnce(service);
 
             Assert.IsFalse(TestJobManager.HasRunningJob);
             Assert.IsFalse(TestRunStatus.IsRunning);
@@ -709,7 +763,7 @@ namespace MCPForUnityTests.Editor.Services
             TestJobManager.OnRunScheduled(job.JobId, "synthetic-unconfirmed-run");
             var service = RestoreCallbacks();
             // End the recovery window directly instead of waiting for it.
-            typeof(TestRunnerService).GetMethod("StopMonitoringUnconfirmedRun", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(service, null);
+            InvokeService(service, "StopMonitoringUnconfirmedRun");
 
             Assert.AreEqual(TestJobStatus.Failed, job.Status);
             StringAssert.Contains("run_tests(clear_stuck=true)", job.Error);

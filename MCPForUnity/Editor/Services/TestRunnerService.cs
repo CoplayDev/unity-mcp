@@ -162,8 +162,10 @@ namespace MCPForUnity.Editor.Services
         private string _unityRunId;
         private bool _initializationTimedOut;
         private bool _nativeRunStarted;
-        // A timed-out run that has not been cancelled yet, because it has not started or its state is unknown.
+        // A timed-out run that still has to be cancelled: it has not started, its state is unknown,
+        // or an earlier attempt failed.
         private bool _cancelPending;
+        private bool _cancelFailureLogged;
         private TestRunResult _pendingResult;
         private Exception _pendingError;
         // A failed native activity query (for example around a domain reload) leaves the run's
@@ -239,26 +241,29 @@ namespace MCPForUnity.Editor.Services
                 return;
             }
             _cancelPending = true;
+            _cancelFailureLogged = false;
             EditorApplication.update -= CompleteRunWhenIdle;
             EditorApplication.update += CompleteRunWhenIdle;
             if (_nativeRunStarted && IsNativeRunActiveOrUnknown()) CancelTimedOutRun();
         }
 
-        // The idle monitor calls this until the cancellation was sent, so one failed activity
-        // query does not leave the timed-out run going until its last test.
+        // The idle monitor calls this until the cancellation went through, so one failed query or
+        // cancellation does not leave the timed-out run going until its last test.
         private void CancelTimedOutRun()
         {
             // Before RunStarted, cancellation can skip Unity's scene snapshot but still
             // run its scene restore task. Wait until setup has captured the open scenes.
             if (!_cancelPending || !_nativeRunStarted || _nativeQueryFailedSince.HasValue) return;
-            _cancelPending = false;
             try
             {
                 CancelNativeRun(_unityRunId);
+                _cancelPending = false;
             }
             catch (Exception ex)
             {
-                McpLog.Warn($"[TestRunnerService] Failed to cancel timed-out run: {ex.GetBaseException().Message}");
+                if (_cancelFailureLogged) return;
+                _cancelFailureLogged = true;
+                McpLog.Warn($"[TestRunnerService] Failed to cancel timed-out run; retrying while it is active: {ex.GetBaseException().Message}");
             }
         }
 
@@ -335,7 +340,7 @@ namespace MCPForUnity.Editor.Services
             McpLog.Warn($"[TestRunnerService] Stopped querying native test cleanup after {NativeQueryRecoveryWindowSeconds}s of failures. {message}");
             if (IsTrackingCurrentJob)
             {
-                TestJobManager.FinalizeCurrentJobFromRunError(message, keepOwnership: true);
+                TestJobManager.FinalizeCurrentJobFromRunError(message, keepOwnership: true, cancelPending: _cancelPending);
             }
         }
 
