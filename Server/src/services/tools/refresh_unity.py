@@ -11,6 +11,7 @@ from fastmcp import Context
 from mcp.types import ToolAnnotations
 
 from models import MCPResponse
+from services.custom_tool_service import get_user_id_from_context
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 import transport.unity_transport as unity_transport
@@ -189,6 +190,8 @@ async def refresh_unity(
 async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait_for_ready: bool,
                          *, automatic_for: str | None = None):
     unity_instance = await get_unity_instance_from_context(ctx)
+    # Reuse the authenticated request identity before claiming an edit.
+    user_id = await get_user_id_from_context(ctx)
     target = unity_instance or automatic_for
     change = external_changes_scanner.pending_change(target)
     # Claim an edit before sending. Manual requests always proceed.
@@ -215,7 +218,8 @@ async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait
     # so retrying would cause multiple reloads (issue #577)
     try:
         response = await unity_transport.send_with_unity_instance(
-            _legacy_conn.async_send_command_with_retry, target, "refresh_unity", params, retry_on_reload=False,
+            _legacy_conn.async_send_command_with_retry, target, "refresh_unity", params,
+            user_id=user_id, retry_on_reload=False,
         )
     except Exception:
         release_request()

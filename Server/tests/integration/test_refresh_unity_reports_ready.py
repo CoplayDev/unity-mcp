@@ -282,6 +282,27 @@ async def test_stdio_abort_only_recovers_after_the_payload_was_sent(target, monk
 
 
 @pytest.mark.asyncio
+async def test_http_refresh_uses_authenticated_user_without_a_second_lookup(target, monkeypatch):
+    from transport.plugin_hub import PluginHub
+
+    state = ExternalChangesState(dirty=True)
+    monkeypatch.setitem(mod.external_changes_scanner._states, "Game@aaaa", state)
+    monkeypatch.setattr(mod.unity_transport.config, "http_remote_hosted", True)
+    monkeypatch.setattr(mod.unity_transport, "_is_http_transport", lambda: True)
+    await target.set_state("user_id", "test")
+    auth = AsyncMock(side_effect=asyncio.CancelledError())
+    monkeypatch.setattr(mod.unity_transport, "_resolve_user_id_from_request", auth)
+    send = AsyncMock(return_value=COMPILE_START)
+    monkeypatch.setattr(PluginHub, "send_command_for_instance", send)
+
+    await mod.refresh_unity(target, compile="request")
+
+    auth.assert_not_awaited()
+    assert send.await_args.kwargs["user_id"] == "test"
+    assert not state.dirty
+
+
+@pytest.mark.asyncio
 async def test_http_dispatch_abort_is_not_a_lost_reply(target, monkeypatch):
     from transport.plugin_hub import PluginHub
 
