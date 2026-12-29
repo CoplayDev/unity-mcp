@@ -51,6 +51,7 @@ namespace MCPForUnityTests.Editor.Windows
 
     public class WindowFocusRefreshTests : TransportPreferenceTestBase
     {
+        private object[] originalServices;
         private FocusRefreshTestWindow window;
         private string fixtureDir;
         private readonly Dictionary<string, string> savedStrings = new();
@@ -60,6 +61,11 @@ namespace MCPForUnityTests.Editor.Windows
         [SetUp]
         public void Setup()
         {
+            originalServices = new object[]
+            {
+                MCPServiceLocator.Bridge, MCPServiceLocator.Client, MCPServiceLocator.Paths, MCPServiceLocator.Platform,
+                MCPServiceLocator.Server, MCPServiceLocator.TransportManager, MCPServiceLocator.Deployment
+            };
             hadAllowLan = EditorPrefs.HasKey(EditorPrefKeys.AllowLanHttpBind);
             savedAllowLan = EditorPrefs.GetBool(EditorPrefKeys.AllowLanHttpBind, false);
             hadLock = EditorPrefs.HasKey(EditorPrefKeys.LockCursorConfig);
@@ -90,7 +96,8 @@ namespace MCPForUnityTests.Editor.Windows
         [TearDown]
         public void Cleanup()
         {
-            MCPServiceLocator.Reset();
+            // A global reset would dispose the test runner that is executing this suite over MCP.
+            foreach (var service in originalServices) MCPServiceLocator.Register(service);
             foreach (var pair in savedStrings)
             {
                 if (existingPrefs.Contains(pair.Key)) EditorPrefs.SetString(pair.Key, pair.Value);
