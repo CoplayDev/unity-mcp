@@ -180,9 +180,8 @@ namespace MCPForUnity.Editor.Services
         private double? _nativeQueryFailedSince;
         private double _nativeQueryFailureLoggedAt;
         private static readonly MethodInfo CancelRunMethod = typeof(TestRunnerApi).GetMethod("CancelTestRun", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(string) }, null);
-        private static readonly MethodInfo IsRunningMethod =
-            typeof(TestRunnerApi).GetMethod("IsRunActive", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(string) }, null) ??
-            typeof(TestRunnerApi).GetMethod("IsRunning", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(string) }, null);
+        // Not IsRunActive(string) of 2.0: it throws for a run that is over.
+        private static readonly MethodInfo IsRunningMethod = typeof(TestRunnerApi).GetMethod("IsRunning", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(string) }, null);
         private static readonly PropertyInfo RunnerHolderProperty = typeof(TestRunnerApi).GetProperty("m_testJobDataHolder", BindingFlags.Static | BindingFlags.NonPublic);
         private static readonly MethodInfo GetRunnerMethod = RunnerHolderProperty?.PropertyType.GetMethod("GetRunner");
         private static readonly MethodInfo IsRunningJobMethod = GetRunnerMethod?.ReturnType.GetMethod("IsRunningJob");
@@ -274,7 +273,8 @@ namespace MCPForUnity.Editor.Services
                 return (bool)IsRunningMethod.Invoke(null, new object[] { runId });
             }
             // Test Framework 1.3 and 1.4 have only a global activity query. Ask their
-            // holder for this GUID so a manual run cannot keep an MCP lock alive.
+            // holder for this GUID so a manual run cannot keep an MCP lock alive. A run is
+            // active until the last of its tasks is done, and all of its cleanup is in tasks.
             var holder = RunnerHolderProperty.GetValue(null);
             var runner = GetRunnerMethod.Invoke(holder, new object[] { runId });
             return runner != null && (bool)IsRunningJobMethod.Invoke(runner, null);
@@ -367,6 +367,9 @@ namespace MCPForUnity.Editor.Services
                 McpLog.Warn($"[TestRunnerService] Failed to monitor native test cleanup: {ex.GetBaseException().Message}");
             }
         }
+
+        // From scheduling a run until Unity is done with it, also when clear_stuck dropped its job.
+        internal bool HasNativeRun => !string.IsNullOrEmpty(_unityRunId);
 
         private bool IsTrackingCurrentJob =>
             !string.IsNullOrEmpty(_trackedJobId) && TestJobManager.CurrentJobId == _trackedJobId;

@@ -332,6 +332,34 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [UnityTest]
+        public IEnumerator QueuedJobTimeout_ResetsTheStatusOnlyIfNoClearedRunIsActive()
+        {
+            var service = (TestRunnerService)MCPServiceLocator.Tests;
+            StubScheduler(service, _ => { });
+            AddJob("A");
+            _ = service.RunTestsAsync(TestMode.EditMode);
+            TestJobManager.ClearStuckJob();
+            AddJob("B").StartedUnixMs -= 20_000;
+            var queued = service.RunTestsAsync(TestMode.EditMode);
+
+            Assert.AreEqual(TestJobStatus.Failed, TestJobManager.GetJob("B").Status);
+            Assert.IsFalse(TestJobManager.HasRunningJob);
+            Assert.IsTrue(TestRunStatus.IsRunning, "Unity still runs A.");
+
+            service.RunFinished(ResultStub.Suite(new ResultStub("A", "Passed")));
+            Assert.IsFalse(TestRunStatus.IsRunning);
+            double deadline = EditorApplication.timeSinceStartup + 5;
+            while (!queued.IsCompleted && EditorApplication.timeSinceStartup < deadline) yield return null;
+            Assert.IsTrue(queued.IsCanceled);
+
+            // Nothing else runs now, so a timeout resets the status.
+            TestRunStatus.MarkStarted(TestMode.EditMode);
+            AddJob("C").StartedUnixMs -= 20_000;
+            Assert.AreEqual(TestJobStatus.Failed, TestJobManager.GetJob("C").Status);
+            Assert.IsFalse(TestRunStatus.IsRunning);
+        }
+
+        [UnityTest]
         public IEnumerator ClearedRecoveredRun_AfterRunFinished_CanStartNextRun() => CheckRecoveredRunRestart(false);
 
         [UnityTest]
@@ -430,6 +458,7 @@ namespace MCPForUnityTests.Editor.Services
             bool expected = !package.version.StartsWith("1.1.", StringComparison.Ordinal);
             Assert.AreEqual(expected, service.QueryNativeRun != null, $"Activity query in Test Framework {package.version}");
             Assert.AreEqual(expected, service.CancelNativeRun != null, $"Cancellation in Test Framework {package.version}");
+            if (expected) Assert.IsFalse(service.QueryNativeRun("synthetic-finished-run"), "A run that Unity no longer knows is over.");
         }
 
         [UnityTest]

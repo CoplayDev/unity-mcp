@@ -629,7 +629,10 @@ namespace MCPForUnity.Editor.Services
                             if (!cancelRun)
                             {
                                 _currentJobId = null;
-                                TestRunStatus.MarkFinished();
+                                // This job may have waited for a cleared run that Unity still executes.
+                                // The status stays busy then, and that run's end resets it.
+                                bool runnerInUse = MCPServiceLocator.Tests is TestRunnerService tests && tests.HasNativeRun;
+                                if (!runnerInUse) TestRunStatus.MarkFinished();
                             }
                             // A scheduled Unity run still owns its callbacks and operation lock.
                             // Reject a new job until cancellation has finished cleaning up.
