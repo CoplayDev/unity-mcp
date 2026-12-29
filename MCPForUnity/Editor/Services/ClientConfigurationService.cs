@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using MCPForUnity.Editor.Clients;
+using MCPForUnity.Editor.Clients.Configurators;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
@@ -58,6 +59,13 @@ namespace MCPForUnity.Editor.Services
                 }
                 try
                 {
+                    // These clients have no v7 entry to migrate.
+                    if (legacyMigration && configurator is OpenCodeConfigurator or OpenClawConfigurator)
+                    {
+                        summary.SkippedCount++;
+                        continue;
+                    }
+
                     if (legacyMigration && configurator is CodexMcpConfigurator codex)
                     {
                         // v7 wrote only the user file. StartupConfigRewrite cannot
@@ -78,9 +86,34 @@ namespace MCPForUnity.Editor.Services
                         continue;
                     }
 
-                    // Always re-run configuration so core fields stay current
-                    configurator.CheckStatus(attemptAutoRewrite: false);
-                    ConfigureWithTransportCoercion(configurator);
+                    if (legacyMigration && configurator is JsonFileMcpConfigurator json)
+                    {
+                        if (!json.RefreshStdioIfNeeded())
+                        {
+                            // Legacy preferences are removed even on failure. Report blocked upgrades by name.
+                            if (json.Status == McpStatus.VersionMismatch && json.HasManagedStdio())
+                            {
+                                summary.FailureCount++;
+                                summary.Messages.Add($"⚠ {json.DisplayName}: {json.Client.configStatus}");
+                            }
+                            else
+                                summary.SkippedCount++;
+                            continue;
+                        }
+                    }
+                    else if (configurator is ClaudeCliMcpConfigurator claude)
+                    {
+                        if (!claude.RegisterIfNeeded(legacyMigration))
+                        {
+                            summary.SkippedCount++;
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        configurator.CheckStatus(attemptAutoRewrite: false);
+                        ConfigureWithTransportCoercion(configurator);
+                    }
                     summary.SuccessCount++;
                     summary.Messages.Add($"✓ {configurator.DisplayName}: Configured successfully");
                 }

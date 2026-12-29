@@ -1,5 +1,3 @@
-using System;
-using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Security;
@@ -13,22 +11,19 @@ using NUnit.Framework;
 namespace MCPForUnityTests.Editor.AssetGen
 {
     /// <summary>
-    /// Drives the import_model handler with a fake transport and a temp key store (no network).
+    /// Drives the import_model handler with a fake transport and an in-memory key store (no network).
     /// Covers search (key present/absent), import (returns a pending job_id), and the
     /// marketplace-only list_providers shape.
     /// </summary>
     public class ImportModelHandlerTests
     {
-        private string _dir;
-        private EncryptedFileKeyStore _store;
+        private ISecureKeyStore _store;
 
         [SetUp]
         public void SetUp()
         {
             AssetGenJobManager.ResetForTests();
-            Environment.SetEnvironmentVariable("MCPFORUNITY_SKETCHFAB_API_KEY", null);
-            _dir = Path.Combine(Path.GetTempPath(), "mcp_import_" + Guid.NewGuid().ToString("N"));
-            _store = new EncryptedFileKeyStore(_dir);
+            _store = new InMemoryKeyStore();
             SecureKeyStore.OverrideForTests(_store);
             ImportModel.TransportOverrideForTests = null;
         }
@@ -39,7 +34,6 @@ namespace MCPForUnityTests.Editor.AssetGen
             AssetGenJobManager.ResetForTests();
             SecureKeyStore.ResetForTests();
             ImportModel.TransportOverrideForTests = null;
-            try { if (Directory.Exists(_dir)) Directory.Delete(_dir, true); } catch { /* ignore */ }
         }
 
         private static HttpResult Json(string body)

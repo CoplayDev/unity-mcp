@@ -1,3 +1,5 @@
+using System.IO;
+using MCPForUnity.Editor.Clients;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -43,6 +45,300 @@ namespace MCPForUnityTests.Editor.Helpers
             else
                 EditorPrefs.DeleteKey(UseHttpTransportPrefKey);
             EditorConfigCache.Instance.Refresh();
+        }
+
+        [TestCase("mcp")]
+        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers")]
+        public void OnlyExplicitConfigure_UpdatesTheExistingEndpoint(string container)
+        {
+            WithExistingHttpEntry(container, (client, entry, path) =>
+            {
+                string expected = (string)entry["url"];
+                entry["url"] = "http://127.0.0.1:8822/mcp";
+                entry[container == "mcp" ? "timeout" : "requestTimeoutMs"] = 45678;
+                var servers = (JObject)entry.Root.SelectToken(container);
+                servers["other"] = new JObject { ["enabled"] = false };
+                var root = entry.Root;
+                string original = root.ToString();
+                File.WriteAllText(path, original);
+
+                Assert.AreEqual(McpStatus.IncorrectPath, client.CheckStatus());
+                Assert.AreEqual(original, File.ReadAllText(path));
+                Assert.AreEqual("Configure", client.GetConfigureActionLabel());
+
+                client.Configure();
+                entry["url"] = expected;
+                Assert.IsTrue(JToken.DeepEquals(root, JObject.Parse(File.ReadAllText(path))));
+                Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+            });
+        }
+
+        [TestCase("mcp")]
+        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers")]
+        public void AutomaticRefresh_PreservesProtectedEntries(string container)
+        {
+            WithExistingHttpEntry(container, (client, entry, path) =>
+            {
+                entry["url"] = "http://127.0.0.1:8822/mcp";
+                void CheckUnchanged()
+                {
+                    string original = entry.Root.ToString(Newtonsoft.Json.Formatting.None);
+                    File.WriteAllText(path, original);
+                    Assert.AreNotEqual(McpStatus.Configured, client.CheckStatus());
+                    Assert.AreEqual(original, File.ReadAllText(path));
+                }
+
+                entry["enabled"] = false;
+                CheckUnchanged();
+                entry["enabled"] = true;
+                entry["headers"] = new JObject { ["Authorization"] = "fixture" };
+                CheckUnchanged();
+                Assert.Throws<System.InvalidOperationException>(client.Configure);
+                Assert.AreEqual(entry.Root.ToString(Newtonsoft.Json.Formatting.None), File.ReadAllText(path));
+                entry.Remove("headers");
+                entry["url"] = "http://fixture@127.0.0.1:8822/mcp";
+                CheckUnchanged();
+                Assert.Throws<System.InvalidOperationException>(client.Configure);
+                Assert.AreEqual(entry.Root.ToString(Newtonsoft.Json.Formatting.None), File.ReadAllText(path));
+                entry["url"] = "https://custom.invalid/mcp";
+                CheckUnchanged();
+                entry["url"] = "http://127.0.0.1:8822/mcp";
+                EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://fixture@127.0.0.1:8080");
+                CheckUnchanged();
+                EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8080");
+                EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, true);
+                CheckUnchanged();
+                Assert.Throws<System.InvalidOperationException>(client.Configure);
+                Assert.AreEqual(entry.Root.ToString(Newtonsoft.Json.Formatting.None), File.ReadAllText(path));
+            });
+        }
+
+        [TestCase("mcp", true)]
+        [TestCase("mcp", false)]
+        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers", true)]
+        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers", false)]
+        public void Configure_PreservesExistingEntryWhenSwitchIsUnsafe(string container, bool toStdio)
+        {
+            WithExistingHttpEntry(container, (client, entry, path) =>
+            {
+                if (toStdio)
+                {
+                    entry["headers"] = new JObject { ["Authorization"] = "fixture" };
+                    EditorPrefs.SetBool(UseHttpTransportPrefKey, false);
+                }
+                else
+                {
+                    EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "remote");
+                    EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, "");
+                }
+                EditorConfigCache.Instance.Refresh();
+                string original = entry.Root.ToString();
+                File.WriteAllText(path, original);
+                var error = Assert.Throws<System.InvalidOperationException>(client.Configure);
+                StringAssert.Contains(toStdio ? "authentication" : "URL", error.Message);
+                Assert.AreEqual(original, File.ReadAllText(path));
+            });
+        }
+
+        [TestCase("mcp")]
+        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers")]
+        public void Configure_PreservesCustomStdioLaunchers(string container)
+        {
+            WithExistingHttpEntry(container, (client, entry, path) =>
+            {
+                var root = entry.Root;
+                entry.Replace(container == "mcp"
+                    ? JObject.Parse(@"{'type':'local','command':['custom-wrapper','--project'],'environment':{'PROJECT':'example'}}")
+                    : JObject.Parse(@"{'transport':'stdio','url':'stdio://local','command':'custom-wrapper','env':{'PROJECT':'example'}}"));
+                string original = root.ToString();
+                File.WriteAllText(path, original);
+                foreach (bool useHttp in new[] { true, false })
+                {
+                    EditorConfigCache.Instance.SetUseHttpTransport(useHttp);
+                    var error = Assert.Throws<System.InvalidOperationException>(client.Configure);
+                    StringAssert.Contains("custom stdio", error.Message);
+                    Assert.AreEqual(original, File.ReadAllText(path));
+                }
+            });
+        }
+
+        [TestCase("mcp", "timeout")]
+        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers", "requestTimeoutMs")]
+        public void RepeatedSetup_PreservesStdioSettingsForTheSelectedSource(string container, string timeout)
+        {
+            WithExistingHttpEntry(container, (client, _, path) =>
+            {
+                const string key = EditorPrefKeys.GitUrlOverride;
+                string previous = EditorPrefs.HasKey(key) ? EditorPrefs.GetString(key) : null;
+                try
+                {
+                    EditorPrefs.SetString(key, Path.GetDirectoryName(path));
+                    EditorConfigCache.Instance.SetUseHttpTransport(false);
+                    client.Configure();
+                    var root = JObject.Parse(File.ReadAllText(path));
+                    var entry = (JObject)root.SelectToken(container + ".unityMCP");
+                    entry[timeout] = 45678;
+                    File.WriteAllText(path, root.ToString());
+
+                    client.Configure();
+                    Assert.IsTrue(JToken.DeepEquals(root, JObject.Parse(File.ReadAllText(path))));
+                    EditorPrefs.SetString(key, path + ".other");
+                    Assert.Throws<System.InvalidOperationException>(client.Configure);
+                    Assert.IsTrue(JToken.DeepEquals(root, JObject.Parse(File.ReadAllText(path))));
+                }
+                finally
+                {
+                    if (previous == null) EditorPrefs.DeleteKey(key);
+                    else EditorPrefs.SetString(key, previous);
+                }
+            });
+        }
+
+        [Test]
+        public void OpenClaw_SharedHttpUrlUsesTheSelectedScope()
+        {
+            WithExistingHttpEntry("plugins.entries.openclaw-mcp-bridge.config.servers", (client, entry, path) =>
+            {
+                EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, HttpEndpointUtility.GetLocalBaseUrl());
+                EditorConfigCache.Instance.Refresh();
+                File.WriteAllText(path, entry.Root.ToString());
+                Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+                Assert.AreEqual(ConfiguredTransport.Http, client.ConfiguredTransport);
+
+                EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "remote");
+                EditorConfigCache.Instance.Refresh();
+                Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+                Assert.AreEqual(ConfiguredTransport.HttpRemote, client.ConfiguredTransport);
+            });
+        }
+
+        [TestCase(null)]
+        [TestCase("UnityMCP")]
+        public void OpenClaw_ConfigurePreservesAnAcceptedPrefix(string prefix)
+        {
+            const string container = "plugins.entries.openclaw-mcp-bridge.config.servers";
+            WithExistingHttpEntry(container, (client, entry, path) =>
+            {
+                if (prefix == null) entry.Remove("toolPrefix");
+                else entry["toolPrefix"] = prefix;
+                string expected = (string)entry["url"];
+                entry["url"] = "http://127.0.0.1:8822/mcp";
+                File.WriteAllText(path, entry.Root.ToString());
+                client.Configure();
+                Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+                entry["url"] = expected;
+                Assert.IsTrue(JToken.DeepEquals(entry.Root, JObject.Parse(File.ReadAllText(path))));
+            });
+        }
+
+        [Test]
+        public void OpenClaw_OnlyExplicitSetupRepairsMismatchedPrefix()
+        {
+            WithExistingHttpEntry("plugins.entries.openclaw-mcp-bridge.config.servers", (client, entry, path) =>
+            {
+                entry["toolPrefix"] = "other";
+                string original = entry.Root.ToString();
+                File.WriteAllText(path, original);
+                Assert.AreEqual(McpStatus.IncorrectPath, client.CheckStatus());
+                Assert.AreEqual(original, File.ReadAllText(path));
+
+                client.Configure();
+                Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+            });
+        }
+
+        [Test]
+        public void OpenClaw_SwitchesMixedCaseLegacyServerWithoutDuplicatingIt()
+        {
+            const string container = "plugins.entries.openclaw-mcp-bridge.config.servers";
+            WithExistingHttpEntry(container, (client, entry, path) =>
+            {
+                var root = entry.Root;
+                var legacy = new JObject
+                {
+                    ["name"] = "UnityMCP", ["transport"] = "stdio", ["command"] = "uvx",
+                    ["args"] = new JArray("--from", "mcpforunityserver", "mcp-for-unity", "--transport", "stdio")
+                };
+                root.SelectToken(container).Replace(new JArray(legacy));
+                File.WriteAllText(path, root.ToString());
+                client.Configure();
+                var servers = (JObject)JObject.Parse(File.ReadAllText(path)).SelectToken(container);
+                Assert.AreEqual(1, servers.Count);
+                Assert.AreEqual("http", (string)servers["unityMCP"]["transport"]);
+            });
+        }
+
+        [Test]
+        public void OpenClaw_RejectsAmbiguousLegacyServersBeforeNormalization()
+        {
+            const string container = "plugins.entries.openclaw-mcp-bridge.config.servers";
+            WithExistingHttpEntry(container, (client, entry, path) =>
+            {
+                var root = entry.Root;
+                entry["name"] = "unityMCP";
+                entry["url"] = "https://other.invalid/mcp";
+                entry["headers"] = new JObject { ["Authorization"] = "fixture" };
+                var first = new JObject { ["name"] = "UnityMCP", ["transport"] = "stdio" };
+                root.SelectToken(container).Replace(new JArray(first, entry));
+                string original = root.ToString();
+                File.WriteAllText(path, original);
+                Assert.Throws<System.InvalidOperationException>(client.Configure);
+                Assert.AreEqual(original, File.ReadAllText(path));
+            });
+        }
+
+        [Test]
+        public void AuthenticatedSetup_AllowsSchemeCasingButNotPathChanges()
+        {
+            WithExistingHttpEntry("mcp", (client, entry, path) =>
+            {
+                entry["headers"] = new JObject { ["Authorization"] = "fixture" };
+                string url = (string)entry["url"];
+                entry["url"] = url.Replace("http:", "HTTP:");
+                File.WriteAllText(path, entry.Root.ToString());
+                client.Configure();
+                Assert.AreEqual("fixture", (string)JObject.Parse(File.ReadAllText(path)).SelectToken("mcp.unityMCP.headers.Authorization"));
+
+                entry["url"] = url.Replace("/mcp", "/MCP");
+                File.WriteAllText(path, entry.Root.ToString());
+                Assert.Throws<System.InvalidOperationException>(client.Configure);
+            });
+        }
+
+        private static void WithExistingHttpEntry(string container,
+            System.Action<McpClientConfiguratorBase, JObject, string> check)
+        {
+            McpClientConfiguratorBase client = container == "mcp"
+                ? new OpenCodeConfigurator() : new OpenClawConfigurator();
+            string path = Path.GetTempFileName();
+            string scope = EditorPrefs.HasKey(EditorPrefKeys.HttpTransportScope) ? EditorPrefs.GetString(EditorPrefKeys.HttpTransportScope) : null;
+            string url = EditorPrefs.HasKey(EditorPrefKeys.HttpBaseUrl) ? EditorPrefs.GetString(EditorPrefKeys.HttpBaseUrl) : null;
+            string remote = EditorPrefs.HasKey(EditorPrefKeys.HttpRemoteBaseUrl) ? EditorPrefs.GetString(EditorPrefKeys.HttpRemoteBaseUrl) : null;
+            bool hadLock = EditorPrefs.HasKey(EditorPrefKeys.LockCursorConfig);
+            bool locked = EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false);
+            try
+            {
+                EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "local");
+                EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8080");
+                EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, false);
+                EditorConfigCache.Instance.Refresh();
+                client.Client.windowsConfigPath = client.Client.macConfigPath = client.Client.linuxConfigPath = path;
+                Assert.AreEqual(path, client.GetConfigPath());
+                var config = JObject.Parse(client.GetManualSnippet());
+                check(client, (JObject)config.SelectToken(container + ".unityMCP"), path);
+            }
+            finally
+            {
+                if (scope == null) EditorPrefs.DeleteKey(EditorPrefKeys.HttpTransportScope);
+                else EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, scope);
+                if (url == null) EditorPrefs.DeleteKey(EditorPrefKeys.HttpBaseUrl);
+                else EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, url);
+                if (remote == null) EditorPrefs.DeleteKey(EditorPrefKeys.HttpRemoteBaseUrl);
+                else EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, remote);
+                if (hadLock) EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, locked);
+                else EditorPrefs.DeleteKey(EditorPrefKeys.LockCursorConfig);
+                File.Delete(path);
+            }
         }
 
         [Test]

@@ -1,5 +1,3 @@
-using System;
-using System.IO;
 using MCPForUnity.Editor.Security;
 using MCPForUnity.Editor.Services.AssetGen;
 using MCPForUnity.Editor.Services.AssetGen.Http;
@@ -12,8 +10,7 @@ namespace MCPForUnityTests.Editor.AssetGen
 {
     public class GenerateAudioTests
     {
-        private string _dir;
-        private EncryptedFileKeyStore _store;
+        private ISecureKeyStore _store;
 
         [SetUp]
         public void SetUp()
@@ -21,9 +18,7 @@ namespace MCPForUnityTests.Editor.AssetGen
             AssetGenJobManager.ResetForTests();
             AssetGenModelCatalog.ResetForTests(true);
             AssetGenJobManager.SkipModelVerificationForTests = true;
-            Environment.SetEnvironmentVariable("MCPFORUNITY_FAL_API_KEY", null);
-            _dir = Path.Combine(Path.GetTempPath(), "mcp_audiohandler_" + Guid.NewGuid().ToString("N"));
-            _store = new EncryptedFileKeyStore(_dir);
+            _store = new InMemoryKeyStore();
             SecureKeyStore.OverrideForTests(_store);
             AssetGenJobManager.TransportOverrideForTests = new FakeHttpTransport();
         }
@@ -33,7 +28,6 @@ namespace MCPForUnityTests.Editor.AssetGen
         {
             AssetGenJobManager.ResetForTests();
             SecureKeyStore.ResetForTests();
-            try { if (Directory.Exists(_dir)) Directory.Delete(_dir, true); } catch { }
         }
 
         private static JObject Call(JObject p)

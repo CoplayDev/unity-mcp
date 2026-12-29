@@ -6,6 +6,7 @@ using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport;
+using MCPForUnity.Editor.Services.Server;
 using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine;
@@ -57,10 +58,16 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
         private bool connectionToggleInProgress;
         private bool httpServerToggleInProgress;
+        private bool stoppingHttpServer;
         private Task verificationTask;
         private string lastHealthStatus;
         private int consecutiveVerifyFailures;
-        private double lastLocalServerRunningPollTime;
+        private EditorAsyncRefresh<bool> localServerRefresh;
+        private EditorAsyncRefresh<Tuple<string, string>> commandRefresh;
+        internal Func<string, bool> LocalServerProbe = ServerManagementService.IsLocalHttpServerReachable;
+        private string localProbeKey, shownCommandKey;
+        private bool hasLocalProbeResult;
+        private int connectionEpoch;
         private bool lastLocalServerRunning;
         private int consecutiveServerDownPolls;
         private bool sessionWasRunning;
@@ -82,6 +89,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         public McpConnectionSection(VisualElement root)
         {
             Root = root;
+            Root.RegisterCallback<DetachFromPanelEvent>(_ => connectionEpoch++);
             CacheUIElements();
             InitializeUI();
             RegisterCallbacks();
@@ -185,6 +193,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         {
             transportDropdown.RegisterValueChangedCallback(evt =>
             {
+                InvalidateConnectionRefresh();
                 var previous = (TransportProtocol)evt.previousValue;
                 var selected = (TransportProtocol)evt.newValue;
                 bool useHttp = selected != TransportProtocol.Stdio;
@@ -383,9 +392,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             if (ShouldEndOrphanedSession(showLocalServerControls, isRunning, connectionToggleInProgress,
                     editorBusy, consecutiveServerDownPolls))
             {
-                McpLog.Info("Server no longer running; ending orphaned session.");
                 _ = EndOrphanedSessionAsync();
-                isRunning = false; // Update local state for the rest of this method
+                return; // Cleanup updates the UI after confirming the session state.
             }
 
             // For HTTP Local: show session toggle button only when server is running (so user can manually start/end session).
@@ -503,6 +511,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             // Only show the local-server helper UI when HTTP Local is selected.
             if (!useHttp || !httpLocalSelected)
             {
+                commandRefresh?.Invalidate();
+                shownCommandKey = null;
                 httpServerCommandSection.style.display = DisplayStyle.None;
                 httpServerCommandField.value = string.Empty;
                 httpServerCommandField.tooltip = string.Empty;
@@ -522,6 +532,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
             if (!isLocalHttpUrlAllowed)
             {
+                commandRefresh?.Invalidate();
+                shownCommandKey = null;
                 httpServerCommandField.value = string.Empty;
                 httpServerCommandField.tooltip = string.Empty;
                 httpServerCommandField.SetEnabled(false);
@@ -543,7 +555,41 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 httpServerCommandHint.RemoveFromClassList("http-local-url-error");
             }
 
-            if (MCPServiceLocator.Server.TryGetLocalHttpServerCommand(out var command, out var error))
+            var server = MCPServiceLocator.Server;
+            if (server is not ServerManagementService { UsesDefaultCommand: true })
+            {
+                // A replaced service builds its own command.
+                commandRefresh?.Invalidate(retryIfOutdated: false);
+                shownCommandKey = null;
+                bool available = server.TryGetLocalHttpServerCommand(out string replacedCommand, out string replacedError);
+                ApplyHttpServerCommand(available ? replacedCommand : null, replacedError);
+                return;
+            }
+
+            var context = WindowRefreshContext.Capture();
+            // The command on screen belongs to earlier settings. Do not offer it for copying.
+            if (shownCommandKey != context.Key) ApplyHttpServerCommand(null, "Checking...");
+            commandRefresh ??= new EditorAsyncRefresh<Tuple<string, string>>(Root, 30);
+            commandRefresh.Request(context.Key, () =>
+            {
+                context.Resolve();
+                new ServerCommandBuilder().TryBuildCommand(context, out _, out _, out string command, out string error);
+                return Tuple.Create(command, error);
+            }, (result, _) =>
+            {
+                ApplyHttpServerCommand(result.Item1, result.Item2);
+                shownCommandKey = context.Key;
+            }, () => IsHttpLocalSelected() && TryGetLocalHttpLaunchPolicy(out _, out _) && context.IsCurrent,
+                onFailure: _ =>
+                {
+                    ApplyHttpServerCommand(null, null);
+                    shownCommandKey = null;
+                }, onOutdated: UpdateHttpServerCommandDisplay);
+        }
+
+        private void ApplyHttpServerCommand(string command, string error)
+        {
+            if (!string.IsNullOrEmpty(command))
             {
                 httpServerCommandField.value = command;
                 httpServerCommandField.tooltip = command;
@@ -626,26 +672,38 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             bool canStartLocalServer = httpLocalSelected && localUrlAllowedForLaunch;
             bool localServerRunning = false;
 
-            // Avoid running expensive port/PID checks every UI tick; use a fast socket probe for UI state.
             if (httpLocalSelected)
             {
-                double now = EditorApplication.timeSinceStartup;
-                if ((now - lastLocalServerRunningPollTime) > 0.75f || httpServerToggleInProgress)
+                string key = GetConnectionRefreshKey();
+                if (key != localProbeKey)
                 {
-                    lastLocalServerRunningPollTime = now;
-                    lastLocalServerRunning = MCPServiceLocator.Server.IsLocalHttpServerReachable();
-
-                    // Probe results taken while the editor is busy are unreliable (main-thread
-                    // stalls starve the connect wait), so they don't count toward teardown.
-                    if (EditorApplication.isCompiling || EditorApplication.isUpdating)
-                    {
-                        consecutiveServerDownPolls = 0;
-                    }
-                    else
-                    {
-                        consecutiveServerDownPolls = lastLocalServerRunning ? 0 : consecutiveServerDownPolls + 1;
-                    }
+                    localProbeKey = key;
+                    consecutiveServerDownPolls = 0;
+                    hasLocalProbeResult = false;
+                    lastLocalServerRunning = false;
                 }
+                string url = HttpEndpointUtility.GetLocalBaseUrl();
+                var probe = LocalServerProbe;
+                var server = MCPServiceLocator.Server;
+                localServerRefresh ??= new EditorAsyncRefresh<bool>(Root, 0.75);
+                if (server.GetType() != typeof(ServerManagementService))
+                {
+                    // Only the built-in probe is known to be safe on a worker. Ask a replaced service on this
+                    // thread, at the same interval.
+                    bool reachable = localServerRefresh.Covers(key) ? lastLocalServerRunning : server.IsLocalHttpServerReachable();
+                    probe = _ => reachable;
+                }
+                localServerRefresh.Request(key, () => probe(url), (running, fresh) =>
+                {
+                    lastLocalServerRunning = running;
+                    hasLocalProbeResult = true;
+                    if (!fresh) return;
+                    // Only a newly completed probe counts, never cached false on focus.
+                    consecutiveServerDownPolls = EditorApplication.isCompiling || EditorApplication.isUpdating
+                        || httpServerToggleInProgress || connectionToggleInProgress ? 0
+                        : running ? 0 : consecutiveServerDownPolls + 1;
+                    UpdateConnectionStatus();
+                }, () => IsHttpLocalSelected() && GetConnectionRefreshKey() == key);
                 localServerRunning = lastLocalServerRunning;
             }
 
@@ -653,19 +711,24 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             // Session lifecycle is handled by the separate connectionToggleButton.
             bool shouldShowStop = localServerRunning;
             // While we are launching+connecting and the server isn't up yet, show a transient "Starting…" label.
-            if (httpServerToggleInProgress && !localServerRunning)
+            if (stoppingHttpServer)
+            {
+                startHttpServerButton.text = "Stopping…";
+            }
+            else if (httpServerToggleInProgress && !localServerRunning)
             {
                 startHttpServerButton.text = "Starting…";
             }
             else
             {
-                startHttpServerButton.text = shouldShowStop ? "Stop Server" : "Start Server";
+                startHttpServerButton.text = httpLocalSelected && !hasLocalProbeResult ? "Checking..."
+                    : shouldShowStop ? "Stop Server" : "Start Server";
             }
             // Note: Server logs may contain transient HTTP 400s on /mcp during startup probing and
             // CancelledError stack traces on shutdown when streaming requests are cancelled; this is expected.
             startHttpServerButton.EnableInClassList("server-running", localServerRunning);
             startHttpServerButton.SetEnabled(
-                !httpServerToggleInProgress && (shouldShowStop || canStartLocalServer));
+                !httpServerToggleInProgress && hasLocalProbeResult && (shouldShowStop || canStartLocalServer));
             startHttpServerButton.tooltip = httpLocalSelected
                 ? (canStartLocalServer
                     ? string.Empty
@@ -679,6 +742,21 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             UpdateHttpServerCommandDisplay();
         }
 
+        internal static async Task<bool> StopHttpServerAsync(IServerManagementService server, IBridgeControlService bridgeService)
+        {
+            // A refused stop must not disconnect a healthy bridge. The user can also
+            // switch transports or start another session while the original PID exits.
+            var session = MCPServiceLocator.TransportManager.GetState(TransportMode.Http);
+            // Derived services can reimplement the synchronous interface method.
+            bool stopped = server.GetType() == typeof(ServerManagementService)
+                ? await ((ServerManagementService)server).StopLocalHttpServerAsync()
+                : server.StopLocalHttpServer();
+            if (stopped && bridgeService.ActiveMode == TransportMode.Http && bridgeService.IsRunning
+                && ReferenceEquals(session, MCPServiceLocator.TransportManager.GetState(TransportMode.Http)))
+                await bridgeService.StopAsync();
+            return stopped;
+        }
+
         private async void OnHttpServerToggleClicked()
         {
             if (httpServerToggleInProgress)
@@ -686,6 +764,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 return;
             }
 
+            InvalidateConnectionRefresh();
             var bridgeService = MCPServiceLocator.Bridge;
             httpServerToggleInProgress = true;
             startHttpServerButton?.SetEnabled(false);
@@ -697,19 +776,17 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
                 if (serverRunning)
                 {
-                    // Stop Server: end session first (if active), then stop the server.
-                    if (bridgeService.IsRunning)
-                    {
-                        await bridgeService.StopAsync();
-                    }
-                    bool stopped = MCPServiceLocator.Server.StopLocalHttpServer();
+                    stoppingHttpServer = true;
+                    UpdateStartHttpButtonState();
+                    HttpAutoStartHandler.CancelPendingReconnect();
+                    bool stopped = await StopHttpServerAsync(MCPServiceLocator.Server, bridgeService);
                     if (stopped)
                     {
                         McpLog.Info("Server stopped");
                     }
                     else
                     {
-                        McpLog.Warn("Failed to stop HTTP server or no server was running");
+                        McpLog.Warn("Could not confirm HTTP server shutdown. If you started it manually, stop it in its terminal.");
                     }
                 }
                 else
@@ -746,7 +823,10 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             }
             finally
             {
+                stoppingHttpServer = false;
                 httpServerToggleInProgress = false;
+                // A probe from before the server started or stopped would show the wrong action.
+                InvalidateConnectionRefresh();
                 RefreshHttpUi();
                 UpdateConnectionStatus();
             }
@@ -841,6 +921,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 return;
             }
 
+            InvalidateConnectionRefresh();
             var bridgeService = MCPServiceLocator.Bridge;
             connectionToggleInProgress = true;
             connectionToggleButton?.SetEnabled(false);
@@ -950,6 +1031,20 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 connectionToggleInProgress = true;
                 connectionToggleButton?.SetEnabled(false);
 
+                // The listener may have recovered while the last negative result waited for an editor tick.
+                consecutiveServerDownPolls = 0;
+                var server = MCPServiceLocator.Server;
+                string key = GetConnectionRefreshKey();
+                string url = HttpEndpointUtility.GetLocalBaseUrl();
+                var probe = LocalServerProbe;
+                bool reachable = server.GetType() == typeof(ServerManagementService)
+                    ? await Task.Run(() => probe(url))
+                    : server.IsLocalHttpServerReachable();
+                if (key != GetConnectionRefreshKey() || !ReferenceEquals(server, MCPServiceLocator.Server)
+                    || EditorApplication.isCompiling || EditorApplication.isUpdating || reachable)
+                    return;
+
+                McpLog.Info("Server no longer running; ending orphaned session.");
                 // Clear resume flags to prevent getting stuck in "Resuming..." state
                 try { EditorPrefs.DeleteKey(EditorPrefKeys.ResumeStdioAfterReload); } catch { }
                 HttpBridgeReloadHandler.CancelPendingResume();
@@ -1073,6 +1168,26 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             McpLog.Info("API key cleared");
         }
 
+        private string GetConnectionRefreshKey()
+        {
+            var bridge = MCPServiceLocator.Bridge;
+            var mode = bridge.ActiveMode;
+            // A WebSocket can reconnect without changing its session ID.
+            var client = mode.HasValue ? MCPServiceLocator.TransportManager.GetClient(mode.Value) : null;
+            return string.Join("\n", HttpEndpointUtility.GetCurrentServerTransport(),
+                HttpEndpointUtility.GetLocalBaseUrl(), HttpEndpointUtility.GetRemoteBaseUrl(),
+                bridge.IsRunning, bridge.CurrentPort, mode, client?.State?.SessionId, client?.IsConnected, connectionEpoch);
+        }
+
+        private void InvalidateConnectionRefresh()
+        {
+            connectionEpoch++;
+            consecutiveServerDownPolls = 0;
+            consecutiveVerifyFailures = 0;
+            localServerRefresh?.Invalidate();
+            commandRefresh?.Invalidate();
+        }
+
         public async Task VerifyBridgeConnectionAsync()
         {
             // Prevent concurrent verification calls
@@ -1101,7 +1216,10 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 return;
             }
 
+            string key = GetConnectionRefreshKey();
+            var panel = Root.panel;
             var result = await bridgeService.VerifyAsync();
+            if (!ReferenceEquals(Root.panel, panel) || key != GetConnectionRefreshKey()) return;
 
             string newStatus;
             bool isHealthy;
@@ -1168,7 +1286,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         /// </summary>
         /// <param name="clientName">The display name of the client being checked.</param>
         /// <param name="clientTransport">The transport the client is configured to use.</param>
-        public void UpdateTransportMismatchWarning(string clientName, ConfiguredTransport clientTransport)
+        public void UpdateTransportMismatchWarning(string clientName, ConfiguredTransport clientTransport, bool hasProjectDirOverride = false)
         {
             if (transportMismatchWarning == null || transportMismatchText == null)
                 return;
@@ -1183,7 +1301,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             // When a project dir override is active the registered transport belongs
             // to a different project and may legitimately differ from the local server
             // transport, so skip the mismatch check.
-            if (ClaudeCliMcpConfigurator.HasClientProjectDirOverride)
+            if (hasProjectDirOverride)
             {
                 transportMismatchWarning.RemoveFromClassList("visible");
                 return;

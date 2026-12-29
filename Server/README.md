@@ -71,7 +71,7 @@ Use this to run the latest released version from the repository. Change the vers
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/CoplayDev/unity-mcp@v10.3.0#subdirectory=Server",
+        "git+https://github.com/CoplayDev/unity-mcp@v10.4.0#subdirectory=Server",
         "mcp-for-unity",
         "--transport",
         "stdio"
@@ -139,6 +139,21 @@ These options apply to the `mcp-for-unity` command (whether run via `uvx`, Docke
 - `--project-scoped-tools` - Keep custom tools scoped to the active Unity project and enable the custom tools resource
 - `--unity-instance-token TOKEN` - Optional per-launch token set by Unity for deterministic lifecycle management
 - `--pidfile PATH` - Optional path where the server writes its PID on startup (used by Unity-managed terminal launches)
+
+### Shared local HTTP servers
+
+Editors can share a local HTTP server started by Unity. Closing one editor leaves
+the other projects connected, including projects reloading scripts. After a confirmed
+quit, the remaining project can receive commands without an explicit instance ID.
+During a temporary disconnect, select the intended project explicitly.
+
+The server exits once every project's latest session has reported a quit and all
+bridges have disconnected. **End Session** only disconnects the bridge.
+**Stop Server** explicitly stops the shared server for all projects.
+
+A crash, a lost quit notification, or a client that never reports its exit can leave
+the server running. Upgrade all editors sharing the server together. Use **Stop Server**
+to stop a verified local server, or stop it from the terminal that launched it.
 
 ### Environment variables
 
@@ -311,17 +326,14 @@ refresh return `busy` with reason `checking_external_changes` and a retry delay.
 If registration fails, those tools can request a conservative refresh while
 the worker retries. The dirty flag stays set until watching resumes.
 Only a confirmed refresh that imports assets (`assets` or `all`) can clear
-that flag. If the reply is lost during compilation, a recovered connection
-can report `import_confirmed=false`. Run `refresh_unity` with `compile="none"`
-to confirm import before retrying a dependent tool.
+that flag. If the reply is lost during compilation, the server does not
+request another compile for the same edit. Dependent tools return
+`refresh_unconfirmed` until you run `refresh_unity` with `compile="none"`
+to confirm import.
 State reads remain available. If the server cannot finish sending a refresh,
 pending edits remain dirty and the caller can retry. Tools that require the
 refresh stop on failure. A refresh and its readiness checks target the same
-editor. On each new pooled TCP socket, the server checks the project's
-Assets path with a read-only request before sending the caller's command.
-This guards against port reuse by another editor, not impersonation by a
-malicious server. If the editor disappears from discovery, the server stops
-retrying its old port.
+editor.
 Reconnection checks start at refresh dispatch so an edit made while Unity
 was refreshing can still be detected after a disconnect.
 

@@ -10,6 +10,9 @@ namespace MCPForUnity.Editor.Services
     /// </summary>
     public static class MCPServiceLocator
     {
+        // Explicit replacements invalidate results captured by editor windows.
+        internal static int RegistrationVersion { get; private set; }
+
         private static IBridgeControlService _bridgeService;
         private static IClientConfigurationService _clientService;
         private static IPathResolverService _pathService;
@@ -41,6 +44,7 @@ namespace MCPForUnity.Editor.Services
         /// <param name="implementation">The implementation to register</param>
         public static void Register<T>(T implementation) where T : class
         {
+            RegistrationVersion++;
             if (implementation is IBridgeControlService b)
                 _bridgeService = b;
             else if (implementation is IClientConfigurationService c)
@@ -82,6 +86,7 @@ namespace MCPForUnity.Editor.Services
             (_transportManager as IDisposable)?.Dispose();
             (_packageDeploymentService as IDisposable)?.Dispose();
 
+            RegistrationVersion++;
             _bridgeService = null;
             _clientService = null;
             _pathService = null;

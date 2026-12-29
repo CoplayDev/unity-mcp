@@ -69,11 +69,11 @@ async def test_http_refresh_distinguishes_send_failure_from_lost_reply(
     assert result.success is (failure != "send")
     assert state.dirty is (failure != "reply_before_send_error")
     if failure in {"disconnect", "timeout"}:
-        assert result.data["import_confirmed"] is False
+        assert result.data["reason"] == {"disconnect": "session_disconnected", "timeout": "response_timeout"}[failure]
     if failure == "send":
         assert result.data["reason"] == "send_failed"
     if failure == "reply_before_send_error":
-        assert result.data == {"received": True}
+        assert result.data["received"] is True
 
 
 @pytest.mark.asyncio
@@ -120,7 +120,6 @@ async def test_tcp_refresh_aborted_during_payload_keeps_pending_changes(
     socket = Mock()
     socket.sendall.side_effect = [None, ConnectionAbortedError("connection aborted")]
     conn = tcp.UnityConnection(port=6400, instance_id=inst, sock=socket, use_framing=True)
-    monkeypatch.setattr(conn, "_ensure_live_connection", lambda: None)
     pool = tcp.UnityConnectionPool()
     pool._default_instance_id = inst
     monkeypatch.setattr(pool, "discover_all_instances", lambda: [Mock(id=inst), Mock(id="Other@456")])
@@ -129,8 +128,8 @@ async def test_tcp_refresh_aborted_during_payload_keeps_pending_changes(
     monkeypatch.setattr(tcp.stdio_port_registry, "get_instances", lambda **kwargs: [])
     result = await refresh_unity(DummyContext(), compile="request", wait_for_ready=wait)
     assert socket.sendall.call_count == 2
-    assert not result.success and result.data["reason"] == "send_failed"
-    assert state.dirty and state.last_cleared_unix_ms is None
+    assert not result.success and result.error == "connection aborted"
+    assert state.dirty and state.pending_refreshes == 0 and state.last_cleared_unix_ms is None
 
 
 @pytest.mark.asyncio
@@ -147,7 +146,7 @@ async def test_preflight_guards_reconciliation_and_refresh_failure(monkeypatch: 
     read = AsyncMock(return_value={"success": True, "data": data})
     monkeypatch.setattr(editor_state, "get_editor_state", read)
     refresh = AsyncMock(return_value=MCPResponse(success=False, hint="retry", error="send_failed"))
-    monkeypatch.setattr(refresh_unity, "refresh_unity", refresh)
+    monkeypatch.setattr(refresh_unity, "_refresh_unity", refresh)
     monkeypatch.setitem(external_changes_scanner._states, inst, ExternalChangesState())
     external_changes_scanner.retire(inst)
     gate = await preflight.preflight(ctx, refresh_if_dirty=True)
@@ -159,10 +158,11 @@ async def test_preflight_guards_reconciliation_and_refresh_failure(monkeypatch: 
     gate = await preflight.preflight(ctx, refresh_if_dirty=True)
     assert gate.error == "send_failed"
     refresh.assert_awaited_once()
-    refresh.return_value = MCPResponse(success=True, data={"import_confirmed": False})
+    refresh.return_value = MCPResponse(success=True)
+    release = external_changes_scanner.begin_refresh(inst, automatic=True)
     gate = await preflight.preflight(ctx, refresh_if_dirty=True)
     assert gate.error == "refresh_unconfirmed"
-    refresh.return_value = MCPResponse(success=True)
+    release()
     assert await preflight.preflight(ctx, refresh_if_dirty=True) is None
 
 
@@ -286,7 +286,8 @@ async def test_no_import_ack_for_lost_default_editor_reply(
     monkeypatch.setattr(mod._legacy_conn, "get_unity_connection_pool", lambda: pool)
     state = ExternalChangesState(dirty=True)
     monkeypatch.setitem(external_changes_scanner._states, inst, state)
-    send = AsyncMock(return_value=MCPResponse(success=False, error="timeout receiving Unity reply"))
+    send = AsyncMock(return_value=MCPResponse(
+        success=False, error="timeout receiving Unity reply", data={"reason": "response_timeout"}))
     ready = AsyncMock(return_value=(True, 0.1))
     monkeypatch.setattr(mod._legacy_conn, "async_send_command_with_retry", send)
     monkeypatch.setattr(mod, "wait_for_editor_ready", ready)
@@ -294,7 +295,7 @@ async def test_no_import_ack_for_lost_default_editor_reply(
     assert send.await_args.kwargs["instance_id"] == inst
     assert ready.await_count == int(wait)
     assert state.dirty and state.last_cleared_unix_ms is None
-    assert result.data["import_confirmed"] is False
+    assert result.data["reason"] == "response_timeout"
 
 
 @pytest.mark.asyncio
@@ -324,7 +325,34 @@ async def test_refresh_unity_recovers_from_retry_disconnect(monkeypatch):
     assert payload["success"] is True
     assert payload.get("data", {}).get("recovered_from_disconnect") is True
 
-    assert payload["data"]["import_confirmed"] is False
     assert external_changes_scanner._states[inst].dirty is True
 
 
+
+
+def test_refresh_claims_are_per_editor_and_end_with_the_edit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from core.config import config
+
+    scanner = type(external_changes_scanner)()
+    monkeypatch.setattr(config, "transport_mode", "http")
+    scanner._http_bindings = {"a": tmp_path, "b": tmp_path}
+    state = scanner._states[tmp_path] = ExternalChangesState(project_root=tmp_path)
+    for project_hash in "ab":
+        state.editor_record(project_hash)
+    state.mark_dirty()
+
+    release = scanner.begin_refresh("P@a", automatic=True)
+    assert release and scanner.begin_refresh("P@a", automatic=True) is None
+    assert scanner.refresh_pending("P@a") and not scanner.refresh_pending("P@b")
+    assert scanner.begin_refresh("P@b", automatic=True)
+
+    state.mark_dirty()
+    assert not scanner.refresh_pending("P@a")
+    assert scanner.begin_refresh("P@a", automatic=True)
+    release()  # A late reply for the first edit leaves the new claim alone.
+    assert scanner.refresh_pending("P@a")
+
+    scanner.retire(tmp_path)
+    assert not scanner.refresh_pending("P@a")

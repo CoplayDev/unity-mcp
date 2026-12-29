@@ -66,25 +66,27 @@ async def preflight(
     if refresh_if_dirty:
         assets = data.get("assets")
         dirty = assets.get("external_changes_dirty") if isinstance(assets, dict) else None
-        unity = data.get("unity")
-        instance = unity.get("instance_id") if isinstance(unity, dict) else None
-        if isinstance(instance, str) and instance:
+        instance_id = (data.get("unity") or {}).get("instance_id")
+        if instance_id:
             from services.state.external_changes_scanner import external_changes_scanner
-            dirty = external_changes_scanner.preflight_dirty(instance, dirty)
+            dirty = external_changes_scanner.preflight_dirty(instance_id, dirty)
             if dirty is None:
                 return _busy("checking_external_changes", 250)
-        if dirty is True:
+        if instance_id and dirty is True:
             try:
-                from services.tools.refresh_unity import refresh_unity
-                refreshed = await refresh_unity(ctx, mode="if_dirty", scope="all", compile="request", wait_for_ready=True)
+                from services.tools.refresh_unity import _refresh_unity
+                refreshed = await _refresh_unity(ctx, mode="if_dirty", scope="all", compile="request",
+                                                 wait_for_ready=True, automatic_for=instance_id)
                 if isinstance(refreshed, dict):
                     refreshed = MCPResponse(**refreshed)
-                if not refreshed.success:
+                if refreshed is not None and not refreshed.success:
                     return refreshed
-                if isinstance(refreshed.data, dict) and refreshed.data.get("import_confirmed") is False:
+                # A lost reply or another caller's refresh leaves the claim in
+                # place. Do not run against files Unity may not have imported.
+                if external_changes_scanner.refresh_pending(instance_id):
                     return MCPResponse(
                         success=False, error="refresh_unconfirmed",
-                        message="Unity did not confirm import. Run refresh_unity with compile='none' before retrying.",
+                        message="Unity has not confirmed import. Run refresh_unity with compile='none' before retrying.",
                     )
             except Exception:
                 return _busy("refresh_failed", 250)

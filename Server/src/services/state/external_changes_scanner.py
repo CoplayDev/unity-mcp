@@ -7,7 +7,7 @@ import os
 import stat
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -33,14 +33,20 @@ class _ChangeRecord:
     dirty_since_unix_ms: int | None = None
     external_changes_last_seen_unix_ms: int | None = None
     last_cleared_unix_ms: int | None = None
+    edit: int = 0  # Late replies must not release a newer edit's claims.
+    pending_refreshes: int = 0  # In flight or unconfirmed for the current edit.
 
     def observe(self, now_ms: int) -> None:
+        self.edit += 1
+        self.pending_refreshes = 0
         self.external_changes_last_seen_unix_ms = now_ms
         if self.dirty_since_unix_ms is None:
             self.dirty_since_unix_ms = now_ms
         self.dirty = True
 
     def confirm(self, now_ms: int) -> None:
+        self.edit += 1
+        self.pending_refreshes = 0
         self.dirty = False
         self.dirty_since_unix_ms = None
         self.last_cleared_unix_ms = now_ms
@@ -434,6 +440,9 @@ class ExternalChangesScanner:
         if project is not None:
             self._http_candidates[project_hash] = project
 
+    def has_http_project(self, project_hash: str) -> bool:
+        return project_hash in self._http_candidates
+
     def _unbind_http_project(self, project_hash: str) -> None:
         project = self._http_bindings.pop(project_hash, None)
         if project is None:
@@ -506,6 +515,7 @@ class ExternalChangesScanner:
             # separate and invalidate refreshes dispatched before disconnect.
             self._states[instance_id] = replace(
                 state, worker=None, registering=True, resuming=True, revision=object(), editors={},
+                pending_refreshes=0,
                 stop=threading.Event(), lock=threading.Lock(),
             )
 
@@ -545,6 +555,40 @@ class ExternalChangesScanner:
                 return None
             record = state.editor_record(instance_id.rpartition("@")[2]) if isinstance(key, Path) else state
             return bool(reported or record.dirty)
+
+    def begin_refresh(self, instance_id: str | None, *, automatic: bool = False) -> Callable[[], None] | None:
+        """Claim the pending edit and return its release callback.
+
+        None tells an automatic refresh to skip: there is nothing to import, or
+        this edit already has a refresh in flight or unconfirmed. Manual
+        requests always proceed.
+        """
+        key = self._key(instance_id) if instance_id else None
+        state = self._states.get(key) if key is not None else None
+        if state is None:
+            return None if automatic else lambda: None
+        with state.lock:
+            record = state.editor_record(instance_id.rpartition("@")[2]) if isinstance(key, Path) else state
+            if not record.dirty or (automatic and record.pending_refreshes):
+                return None if automatic else lambda: None
+            record.pending_refreshes += 1
+            edit = record.edit
+
+        def release() -> None:
+            with state.lock:
+                if record.edit == edit:
+                    record.pending_refreshes -= 1
+
+        return release
+
+    def refresh_pending(self, instance_id: str) -> bool:
+        key = self._key(instance_id)
+        state = self._states.get(key) if key is not None else None
+        if state is None:
+            return False
+        with state.lock:
+            record = state.editors.get(instance_id.rpartition("@")[2]) if isinstance(key, Path) else state
+            return record is not None and record.dirty and record.pending_refreshes > 0
 
     def revision(self, instance_id: str) -> RefreshRevision | None:
         key = self._key(instance_id)

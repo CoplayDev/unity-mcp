@@ -176,6 +176,10 @@ class PluginHub(WebSocketEndpoint):
         return cls._registry is not None and cls._lock is not None
 
     async def on_connect(self, websocket: WebSocket) -> None:
+        if self._registry is not None and self._registry.stopping:
+            await websocket.close(code=1013)
+            return
+
         # Validate API key in remote-hosted mode (fail closed)
         if config.http_remote_hosted:
             if not ApiKeyService.is_initialized():
@@ -306,6 +310,15 @@ class PluginHub(WebSocketEndpoint):
             logger.debug("Could not persist Unity disconnects", exc_info=True)
 
     @classmethod
+    def clear_recent_disconnect(cls, project_hash: str) -> None:
+        """A reconnect or confirmed quit ends this project's reload grace period."""
+        keys = [key for key in cls._recent_disconnects if key.rpartition("@")[2] == project_hash]
+        if keys:
+            for key in keys:
+                del cls._recent_disconnects[key]
+            cls._save_recent_disconnects()
+
+    @classmethod
     async def _record_disconnect(cls, session_id: str) -> None:
         if config.http_remote_hosted or config.transport_mode != "http" or cls._registry is None:
             return
@@ -315,9 +328,11 @@ class PluginHub(WebSocketEndpoint):
             logger.debug("Could not read departing Unity session", exc_info=True)
             return
         session = sessions.get(session_id)
+        if not session or not cls._registry.may_reload(session):
+            return
         # Closing the only editor and then opening a different project is normal.
         # Keep tracking the last socket during a multi-editor server restart.
-        if session and (len(sessions) > 1 or cls.recently_disconnected_instances()):
+        if len(sessions) > 1 or cls.recently_disconnected_instances():
             cls._recent_disconnects[f"{session.project_name}@{session.project_hash}"] = time.monotonic()
             cls._save_recent_disconnects()
 
@@ -440,8 +455,16 @@ class PluginHub(WebSocketEndpoint):
                 result = await asyncio.wait_for(future, timeout=server_wait_s)
                 return result
             except PluginDisconnectedError as exc:
-                return MCPResponse(success=False, error=str(exc), hint="retry").model_dump()
+                return MCPResponse(
+                    success=False, error=str(exc), hint="retry",
+                    data={"reason": "session_disconnected"} if command_type == "refresh_unity" else None,
+                ).model_dump()
             except asyncio.TimeoutError:
+                if command_type == "refresh_unity":
+                    # Only this timeout follows a successful send. The editor may still be importing.
+                    return MCPResponse(
+                        success=False, error="TimeoutError", hint="retry", data={"reason": "response_timeout"},
+                    ).model_dump()
                 if command_type in cls._FAST_FAIL_COMMANDS:
                     return MCPResponse(
                         success=False,
@@ -541,17 +564,16 @@ class PluginHub(WebSocketEndpoint):
         user_id = getattr(websocket.state, "user_id", None)
 
         session_id = str(uuid.uuid4())
-        # Inform the plugin of its assigned session ID
-        response = RegisteredMessage(session_id=session_id)
-        await websocket.send_json(response.model_dump())
-
-        session, evicted_session_id = await registry.register(session_id, project_name, project_hash, unity_version, project_path, user_id=user_id)
-        # Hashes identify worktrees even if a project was renamed while offline.
-        for key in list(cls._recent_disconnects):
-            if key.rpartition("@")[2] == project_hash:
-                del cls._recent_disconnects[key]
-                cls._save_recent_disconnects()
-                break
+        # A connection may have been accepted just before the last editor quit.
+        if registry.stopping:
+            await websocket.close(code=1013)
+            return
+        with registry.registering():
+            await websocket.send_json(RegisteredMessage(session_id=session_id).model_dump())
+            session, evicted_session_id = await registry.register(
+                session_id, project_name, project_hash, unity_version, project_path, user_id=user_id
+            )
+        cls.clear_recent_disconnect(project_hash)
         evicted_ws = None
         async with lock:
             # Clean up the evicted session's connection, ping loop, and pending commands
@@ -794,10 +816,11 @@ class PluginHub(WebSocketEndpoint):
         This helps detect connections that die silently (e.g., Windows OSError 64).
         """
         logger.debug(f"[Ping] Starting ping loop for session {session_id}")
+        last_tick = time.monotonic()
+        resumed_at = 0.0
         try:
             while True:
                 await asyncio.sleep(cls.PING_INTERVAL)
-
                 # Check if we're still supposed to be running and get last pong time (under lock)
                 lock = cls._lock
                 if lock is None:
@@ -806,11 +829,21 @@ class PluginHub(WebSocketEndpoint):
                     if session_id not in cls._connections:
                         logger.debug(f"[Ping] Session {session_id} no longer in connections, stopping ping loop")
                         break
-                    # Read last pong time under lock for consistency
                     last_pong = cls._last_pong.get(session_id, 0)
 
-                # Check staleness: has it been too long since we got a pong?
-                elapsed = time.monotonic() - last_pong
+                now = time.monotonic()
+                gap = now - last_tick
+                last_tick = now
+                # A suspended server couldn't ping Unity. Allow one fresh probe per real
+                # pong, so repeated delays cannot keep an unresponsive session alive.
+                if gap > cls.PING_TIMEOUT and last_pong > resumed_at:
+                    resumed_at = now
+                    logger.info(
+                        f"[Ping] Resumed after {gap:.0f}s without running; "
+                        f"giving session {session_id} a fresh ping before judging it."
+                    )
+
+                elapsed = now - max(last_pong, resumed_at)
                 if elapsed > cls.PING_TIMEOUT:
                     logger.warning(
                         f"[Ping] Session {session_id} stale: no pong for {elapsed:.1f}s "
