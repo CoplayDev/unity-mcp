@@ -203,10 +203,12 @@ namespace MCPForUnity.Editor.Clients.Configurators
             entry.Remove("command");
             entry.Remove("args");
             entry.Remove("env");
-            entry.Remove("connectTimeoutMs");
+            if (!IsStdio(desiredEntry)) entry.Remove("connectTimeoutMs");
 
             foreach (var property in desiredEntry.Properties())
             {
+                if (property.Name is "requestTimeoutMs" or "connectTimeoutMs" && entry[property.Name] != null)
+                    continue;
                 entry[property.Name] = property.Value.DeepClone();
             }
 

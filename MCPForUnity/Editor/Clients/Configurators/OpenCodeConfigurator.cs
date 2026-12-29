@@ -83,20 +83,12 @@ namespace MCPForUnity.Editor.Clients.Configurators
             var config = McpConfigurationHelper.ParseJsonConfig(original);
             if (original == null) config["$schema"] = SchemaUrl;
             var servers = ConfigJsonBuilder.EnsureObject(config, "mcp");
-            var entry = servers[ServerName] as JObject;
+            var entry = ConfigJsonBuilder.EnsureObject(servers, ServerName);
             ValidateEndpointChange(entry);
             var desired = BuildServerEntry();
-            if (entry?["url"] != null
-                && (string)desired["type"] == RemoteType)
-            {
-                entry["url"] = desired["url"];
-                entry["type"] = RemoteType;
-                entry["enabled"] = true;
-            }
-            else
-            {
-                servers[ServerName] = desired;
-            }
+            entry.Remove((string)desired["type"] == RemoteType ? "command" : "url");
+            foreach (var field in desired.Properties())
+                entry[field.Name] = field.Value;
 
             if (!McpConfigurationHelper.TryWriteJsonConfig(path, original, config))
                 throw new IOException("OpenCode configuration changed. Check the latest settings and try again.");

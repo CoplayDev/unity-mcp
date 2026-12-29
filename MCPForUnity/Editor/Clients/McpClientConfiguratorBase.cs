@@ -103,9 +103,12 @@ namespace MCPForUnity.Editor.Clients
                 string executable = (string)(argv == null ? command : argv.First);
                 string[] args = argv != null ? argv.Skip(1).Values<string>().ToArray() : entry["args"]?.ToObject<string[]>();
                 string source = McpConfigurationHelper.ExtractUvxUrl(args);
-                if (Path.GetFileName(executable?.Replace('\\', '/')) is not ("uvx" or "uvx.exe")
+                bool selectedOverride = !string.IsNullOrEmpty(source)
+                    && source == EditorPrefs.GetString(EditorPrefKeys.GitUrlOverride, "")
+                    && McpConfigurationHelper.MatchesStdioArgs(args, source, isOverride: true);
+                if (Path.GetFileName(executable?.Replace('\\', '/')) is not ("uvx" or "uvx.exe" or "uv" or "uv.exe")
                     || entry["env"] != null || entry["environment"] != null || entry["cwd"] != null
-                    || !McpConfigurationHelper.IsGeneratedStdioArgs(args, source, allowLegacyGit: true))
+                    || (!selectedOverride && !McpConfigurationHelper.IsGeneratedStdioArgs(args, source, allowLegacyGit: true)))
                     throw new InvalidOperationException("Update the custom stdio launcher in the client configuration file.");
             }
 

@@ -162,6 +162,38 @@ namespace MCPForUnityTests.Editor.Helpers
             });
         }
 
+        [TestCase("mcp", "timeout")]
+        [TestCase("plugins.entries.openclaw-mcp-bridge.config.servers", "requestTimeoutMs")]
+        public void RepeatedSetup_PreservesStdioSettingsForTheSelectedSource(string container, string timeout)
+        {
+            WithExistingHttpEntry(container, (client, _, path) =>
+            {
+                const string key = EditorPrefKeys.GitUrlOverride;
+                string previous = EditorPrefs.HasKey(key) ? EditorPrefs.GetString(key) : null;
+                try
+                {
+                    EditorPrefs.SetString(key, Path.GetDirectoryName(path));
+                    EditorConfigCache.Instance.SetUseHttpTransport(false);
+                    client.Configure();
+                    var root = JObject.Parse(File.ReadAllText(path));
+                    var entry = (JObject)root.SelectToken(container + ".unityMCP");
+                    entry[timeout] = 45678;
+                    File.WriteAllText(path, root.ToString());
+
+                    client.Configure();
+                    Assert.IsTrue(JToken.DeepEquals(root, JObject.Parse(File.ReadAllText(path))));
+                    EditorPrefs.SetString(key, path + ".other");
+                    Assert.Throws<System.InvalidOperationException>(client.Configure);
+                    Assert.IsTrue(JToken.DeepEquals(root, JObject.Parse(File.ReadAllText(path))));
+                }
+                finally
+                {
+                    if (previous == null) EditorPrefs.DeleteKey(key);
+                    else EditorPrefs.SetString(key, previous);
+                }
+            });
+        }
+
         [Test]
         public void OpenClaw_SharedHttpUrlUsesTheSelectedScope()
         {
