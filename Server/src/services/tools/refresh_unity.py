@@ -11,6 +11,7 @@ from fastmcp import Context
 from mcp.types import ToolAnnotations
 
 from models import MCPResponse
+from services.custom_tool_service import get_user_id_from_context
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 import transport.unity_transport as unity_transport
@@ -189,19 +190,20 @@ async def refresh_unity(
 async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait_for_ready: bool,
                          *, automatic_for: str | None = None):
     unity_instance = await get_unity_instance_from_context(ctx)
+    # Reuse the authenticated request identity before claiming an edit.
+    user_id = await get_user_id_from_context(ctx)
     target = unity_instance or automatic_for
     change = external_changes_scanner.pending_change(target)
     # Claim an edit before sending. Manual requests always proceed.
-    if automatic_for and (target != automatic_for or not change or change.refresh_requested):
+    if automatic_for and (target != automatic_for or not change or change.pending_refreshes):
         return
     if change:
-        revision = change.last_seen_mtime_ns
-        already_requested = change.refresh_requested
-        change.refresh_requested = True
+        revision = change.revision
+        change.pending_refreshes += 1
 
     def release_request():
-        if change and change.last_seen_mtime_ns == revision:
-            change.refresh_requested = already_requested
+        if change and change.revision == revision:
+            change.pending_refreshes -= 1
 
     params: dict[str, Any] = {
         "mode": mode,
@@ -216,7 +218,8 @@ async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait
     # so retrying would cause multiple reloads (issue #577)
     try:
         response = await unity_transport.send_with_unity_instance(
-            _legacy_conn.async_send_command_with_retry, target, "refresh_unity", params, retry_on_reload=False,
+            _legacy_conn.async_send_command_with_retry, target, "refresh_unity", params,
+            user_id=user_id, retry_on_reload=False,
         )
     except Exception:
         release_request()
@@ -277,7 +280,7 @@ async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait
         )
 
     # A newer edit observed during the wait needs its own refresh.
-    if change and change.last_seen_mtime_ns == revision and (not recovered_from_disconnect or ready_confirmed):
+    if change and change.revision == revision and (not recovered_from_disconnect or ready_confirmed):
         external_changes_scanner.clear_dirty(target)
 
     if not wait_for_ready and not recovered_from_disconnect:

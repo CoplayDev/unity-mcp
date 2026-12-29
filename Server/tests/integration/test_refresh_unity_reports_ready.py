@@ -147,27 +147,88 @@ async def test_failed_dispatch_preserves_error_and_dirty_state(transport, monkey
     assert state.dirty
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("reason, attempts", [
-    ("session_disconnected", 1), ("response_timeout", 1), ("dispatch_failed", 2),
-])
-async def test_preflight_retries_only_a_failed_dispatch(target, transport, monkeypatch, reason, attempts) -> None:
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    send, get_state = transport
+@pytest.fixture
+def dirty_edit(transport, monkeypatch):
+    monkeypatch.setattr("services.tools.preflight._in_pytest", lambda: False)
+    _, get_state = transport
     get_state.return_value = {"success": True, "data": {
         "unity": {"instance_id": "Game@aaaa"}, "assets": {"external_changes_dirty": True},
         "advice": {"ready_for_tools": True},
     }}
-    send.return_value = {"success": False, "error": "lost connection", "data": {"reason": reason}}
     state = ExternalChangesState(dirty=True, last_seen_mtime_ns=1)
     monkeypatch.setitem(mod.external_changes_scanner._states, "Game@aaaa", state)
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason, attempts", [
+    ("session_disconnected", 1), ("response_timeout", 1), ("dispatch_failed", 2),
+])
+async def test_preflight_retries_only_a_failed_dispatch(target, transport, dirty_edit, reason, attempts) -> None:
+    send, _ = transport
+    send.return_value = {"success": False, "error": "lost connection", "data": {"reason": reason}}
 
     await preflight(target, refresh_if_dirty=True)
     await preflight(target, refresh_if_dirty=True)
-    assert state.dirty and send.await_count == attempts
+    assert dirty_edit.dirty and send.await_count == attempts
 
     await mod.refresh_unity(target, compile="request")
     assert send.await_count == attempts + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual_first", [True, False])
+@pytest.mark.parametrize("manual_reason, attempts", [("session_disconnected", 2), ("dispatch_failed", 3)])
+async def test_overlapping_refreshes_release_only_their_own_request(
+    target, transport, dirty_edit, manual_first, manual_reason, attempts,
+) -> None:
+    send, _ = transport
+    pending = asyncio.Queue()
+
+    async def dispatch(*args, **kwargs):
+        reply = asyncio.get_running_loop().create_future()
+        pending.put_nowait(reply)
+        return await reply
+
+    send.side_effect = dispatch
+    automatic = asyncio.create_task(preflight(target, refresh_if_dirty=True))
+    auto_reply = await asyncio.wait_for(pending.get(), timeout=1)
+    manual = asyncio.create_task(mod.refresh_unity(target, compile="request"))
+    manual_reply = await asyncio.wait_for(pending.get(), timeout=1)
+
+    order = [(automatic, auto_reply, "dispatch_failed"), (manual, manual_reply, manual_reason)]
+    for task, reply, reason in (reversed(order) if manual_first else order):
+        reply.set_result({"success": False, "error": "lost connection", "data": {"reason": reason}})
+        await task
+
+    assert dirty_edit.dirty
+    send.side_effect = None
+    await preflight(target, refresh_if_dirty=True)
+    assert send.await_count == attempts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_reply", [COMPILE_START, {"success": False, "error": "dispatch failed"}])
+async def test_late_refresh_cannot_touch_a_new_edit_with_the_same_mtime(
+    target, transport, dirty_edit, monkeypatch, tmp_path, late_reply,
+):
+    send, _ = transport
+    scanner = mod.external_changes_scanner
+    dirty_edit.project_root = str(tmp_path)
+    monkeypatch.setattr("services.state.external_changes_scanner._in_pytest", lambda: False)
+    monkeypatch.setattr(scanner, "_scan_interval_ms", 0)
+    monkeypatch.setattr(scanner, "_scan_paths_max_mtime_ns", Mock(side_effect=[0, 1]))
+
+    async def delayed_reply(*args, **kwargs):
+        send.side_effect = None
+        await mod.refresh_unity(target, compile="request")
+        scanner.update_and_get("Game@aaaa")  # Lower baseline after the manual refresh.
+        scanner.update_and_get("Game@aaaa")  # Restored file has the original mtime.
+        return late_reply
+
+    send.side_effect = delayed_reply
+    await preflight(target, refresh_if_dirty=True)
+    assert dirty_edit.dirty and dirty_edit.pending_refreshes == 0
 
 
 @pytest.mark.asyncio
@@ -218,6 +279,27 @@ async def test_stdio_abort_only_recovers_after_the_payload_was_sent(target, monk
     else:
         get_state.assert_not_awaited()
         assert not result.success and result.error == str(abort)
+
+
+@pytest.mark.asyncio
+async def test_http_refresh_uses_authenticated_user_without_a_second_lookup(target, monkeypatch):
+    from transport.plugin_hub import PluginHub
+
+    state = ExternalChangesState(dirty=True)
+    monkeypatch.setitem(mod.external_changes_scanner._states, "Game@aaaa", state)
+    monkeypatch.setattr(mod.unity_transport.config, "http_remote_hosted", True)
+    monkeypatch.setattr(mod.unity_transport, "_is_http_transport", lambda: True)
+    await target.set_state("user_id", "test")
+    auth = AsyncMock(side_effect=asyncio.CancelledError())
+    monkeypatch.setattr(mod.unity_transport, "_resolve_user_id_from_request", auth)
+    send = AsyncMock(return_value=COMPILE_START)
+    monkeypatch.setattr(PluginHub, "send_command_for_instance", send)
+
+    await mod.refresh_unity(target, compile="request")
+
+    auth.assert_not_awaited()
+    assert send.await_args.kwargs["user_id"] == "test"
+    assert not state.dirty
 
 
 @pytest.mark.asyncio
