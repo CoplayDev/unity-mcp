@@ -6,7 +6,7 @@ by waiting for the plugin to reconnect instead of failing immediately.
 """
 import asyncio
 import pytest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 from datetime import datetime
 
 from .test_helpers import DummyContext
@@ -69,38 +69,19 @@ async def test_plugin_hub_waits_for_reconnection_during_reload():
 
 
 @pytest.mark.asyncio
-async def test_plugin_hub_fails_after_timeout():
-    """Test that PluginHub._resolve_session_id eventually times out if plugin never reconnects."""
-    from transport.plugin_hub import PluginHub
+async def test_plugin_hub_fails_after_timeout(monkeypatch):
+    """An empty registry is retried before reporting the missing session."""
+    from transport.plugin_hub import NoUnitySessionError, PluginHub
     from transport.plugin_registry import PluginRegistry
 
-    # Create a mock registry that never returns sessions
-    mock_registry = AsyncMock(spec=PluginRegistry)
+    registry = AsyncMock(spec=PluginRegistry)
+    registry.list_sessions.return_value = {}
+    monkeypatch.setattr(PluginHub, "_registry", registry)
+    monkeypatch.setenv("UNITY_MCP_SESSION_RESOLVE_MAX_WAIT_S", "0.05")
 
-    async def mock_list_sessions(**kwargs):
-        return {}  # Never returns sessions
-
-    mock_registry.list_sessions = mock_list_sessions
-
-    # Configure PluginHub with our mock while preserving the original state
-    original_registry = PluginHub._registry
-    original_lock = PluginHub._lock
-    PluginHub._registry = mock_registry
-    PluginHub._lock = asyncio.Lock()
-
-    # Temporarily override config for a short timeout
-    with patch('transport.plugin_hub.config') as mock_config:
-        mock_config.reload_max_retries = 3  # Only 3 retries
-        mock_config.reload_retry_ms = 10    # 10ms between retries
-
-        try:
-            # Should raise RuntimeError after timeout
-            with pytest.raises(RuntimeError, match="No Unity plugins are currently connected"):
-                await PluginHub._resolve_session_id(unity_instance=None)
-        finally:
-            # Clean up: restore original PluginHub state
-            PluginHub._registry = original_registry
-            PluginHub._lock = original_lock
+    with pytest.raises(NoUnitySessionError, match="No Unity plugins are currently connected"):
+        await PluginHub._resolve_session_id(unity_instance=None)
+    assert registry.list_sessions.await_count >= 2
 
 
 @pytest.mark.asyncio

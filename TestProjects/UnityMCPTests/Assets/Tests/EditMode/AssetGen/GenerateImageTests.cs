@@ -16,8 +16,7 @@ namespace MCPForUnityTests.Editor.AssetGen
     public class GenerateImageTests
     {
         private const string TestFolder = "Assets/Generated/__assetgen_imgtest";
-        private string _dir;
-        private EncryptedFileKeyStore _store;
+        private ISecureKeyStore _store;
 
         [SetUp]
         public void SetUp()
@@ -25,10 +24,7 @@ namespace MCPForUnityTests.Editor.AssetGen
             AssetGenJobManager.ResetForTests();
             AssetGenModelCatalog.ResetForTests(true);
             AssetGenJobManager.SkipModelVerificationForTests = true;
-            Environment.SetEnvironmentVariable("MCPFORUNITY_FAL_API_KEY", null);
-            Environment.SetEnvironmentVariable("MCPFORUNITY_OPENROUTER_API_KEY", null);
-            _dir = Path.Combine(Path.GetTempPath(), "mcp_imghandler_" + Guid.NewGuid().ToString("N"));
-            _store = new EncryptedFileKeyStore(_dir);
+            _store = new InMemoryKeyStore();
             SecureKeyStore.OverrideForTests(_store);
             AssetGenJobManager.TransportOverrideForTests = new FakeHttpTransport();
         }
@@ -38,7 +34,6 @@ namespace MCPForUnityTests.Editor.AssetGen
         {
             AssetGenJobManager.ResetForTests();
             SecureKeyStore.ResetForTests();
-            try { if (Directory.Exists(_dir)) Directory.Delete(_dir, true); } catch { }
             try
             {
                 string dp = Application.dataPath.Replace('\\', '/');
