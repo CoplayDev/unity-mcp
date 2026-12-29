@@ -31,8 +31,23 @@ class _OutcomeUnknown(ConnectionError):
     """A request may have executed before the transport failed."""
 
 
+# Mixed batches and unknown commands can mutate the project. Only replay known reads.
+_READ_ACTIONS = {
+    "read_console": (None, "get"),
+    "manage_asset": ("search", "get_info", "get_components"),
+    "manage_camera": ("ping", "list_cameras", "get_brain_status"),
+    "manage_material": ("get_material_info",),
+    "manage_physics": ("ping", "get_settings", "get_collision_matrix", "get_rigidbody"),
+    "manage_prefabs": ("get_info", "get_hierarchy"),
+    "manage_scene": ("get_hierarchy", "get_active", "get_build_settings", "get_loaded_scenes"),
+    "manage_script": ("read", "get_sha", "validate"),
+    "manage_shader": ("read",),
+    "manage_sprite": ("get_info",),
+    "manage_ui": ("read", "get_visual_tree", "list"),
+}
+
+
 def _can_replay(command: str, params: dict[str, Any]) -> bool:
-    # Custom tools and mixed batches can mutate the project. Only replay known reads.
     if command in {
         "ping", "find_gameobjects", "unity_reflect", "get_editor_state", "get_project_info",
         "get_gameobject", "get_gameobject_component", "get_gameobject_components",
@@ -42,18 +57,7 @@ def _can_replay(command: str, params: dict[str, Any]) -> bool:
         "get_volumes", "get_windows",
     }:
         return True
-    action = params.get("action")
-    return (
-        (command == "read_console" and action in (None, "get"))
-        or (command == "manage_asset" and action in ("search", "get_info", "get_components"))
-        or (command == "manage_prefabs" and action in ("get_info", "get_hierarchy"))
-        or (command == "manage_script" and action in ("read", "get_sha", "validate"))
-        or (command == "manage_ui" and action in ("read", "get_visual_tree", "list"))
-        or (command == "manage_shader" and action == "read")
-        or (command == "manage_scene" and action in (
-            "get_hierarchy", "get_active", "get_build_settings", "get_loaded_scenes",
-        ))
-    )
+    return params.get("action") in _READ_ACTIONS.get(command, ())
 
 
 @dataclass
