@@ -1,5 +1,6 @@
 """Check how manage_asset handles properties at the Unity transport boundary."""
 import json
+from copy import deepcopy
 from unittest.mock import AsyncMock
 
 import pytest
@@ -18,10 +19,10 @@ MATERIAL = {
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "properties, expected",
-    [(json.dumps(MATERIAL), MATERIAL), (MATERIAL, MATERIAL), ("{}", {}), (None, None)],
+    [(json.dumps(MATERIAL), MATERIAL), (deepcopy(MATERIAL), MATERIAL), ("{}", {}), (None, None)],
     ids=["json", "dict", "empty-object", "omitted"],
 )
-async def test_create_forwards_normalized_properties(monkeypatch, properties, expected):
+async def test_create_forwards_normalized_properties(monkeypatch, properties, expected) -> None:
     send = AsyncMock(return_value={"success": True, "message": "Asset created"})
     monkeypatch.setattr("services.tools.manage_asset.async_send_command_with_retry", send)
 
@@ -40,7 +41,7 @@ async def test_create_forwards_normalized_properties(monkeypatch, properties, ex
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("properties", ['{"invalid": json}', "not json", "[]"])
-async def test_invalid_properties_never_reach_unity(monkeypatch, properties):
+async def test_invalid_properties_never_reach_unity(monkeypatch, properties) -> None:
     send = AsyncMock()
     monkeypatch.setattr("services.tools.manage_asset.async_send_command_with_retry", send)
 
