@@ -49,9 +49,10 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
         // Data
         private readonly List<IMcpClientConfigurator> configurators;
-        private readonly Dictionary<IMcpClientConfigurator, DateTime> lastStatusChecks = new();
         private readonly HashSet<IMcpClientConfigurator> statusRefreshInFlight = new();
-        private static readonly TimeSpan StatusRefreshInterval = TimeSpan.FromSeconds(45);
+        private EditorAsyncRefresh<McpClientConfiguratorBase.ClientRefreshResult> clientRefresh;
+        private WindowRefreshContext displayedContext;
+        private IMcpClientConfigurator displayedClient;
         private int selectedClientIndex = 0;
         private bool isSkillSyncInProgress;
 
@@ -69,11 +70,14 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         public event Action<string, string> OnClientConfigMismatch;
 
         public VisualElement Root { get; private set; }
+        public bool HasClientProjectDirOverride { get; private set; }
 
-        public McpClientConfigSection(VisualElement root)
+        public McpClientConfigSection(VisualElement root) : this(root, MCPServiceLocator.Client.GetAllClients()) { }
+
+        internal McpClientConfigSection(VisualElement root, IEnumerable<IMcpClientConfigurator> clients)
         {
             Root = root;
-            configurators = MCPServiceLocator.Client.GetAllClients().ToList();
+            configurators = clients.ToList();
             CacheUIElements();
             InitializeUI();
             RegisterCallbacks();
@@ -147,7 +151,6 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
             // Initialize the configuration display for the first selected client
             UpdateClientStatus();
-            UpdateManualConfiguration();
             UpdateClaudeCliPathVisibility();
             UpdateClientProjectDirVisibility();
             UpdateInstallSkillsVisibility();
@@ -174,7 +177,6 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                     EditorPrefs.SetString(EditorPrefKeys.LastSelectedClientId, configurators[selectedClientIndex].Id);
                 }
                 UpdateClientStatus();
-                UpdateManualConfiguration();
                 UpdateClaudeCliPathVisibility();
                 UpdateClientProjectDirVisibility();
                 UpdateInstallSkillsVisibility();
@@ -197,13 +199,16 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             copyJsonButton.clicked += OnCopyJsonClicked;
         }
 
-        public void UpdateClientStatus()
+        public void UpdateClientStatus() => UpdateSelectedClient(attemptAutoRewrite: true);
+
+        public void UpdateManualConfiguration() => UpdateSelectedClient(attemptAutoRewrite: false);
+
+        private void UpdateSelectedClient(bool attemptAutoRewrite)
         {
             if (selectedClientIndex < 0 || selectedClientIndex >= configurators.Count)
                 return;
 
-            var client = configurators[selectedClientIndex];
-            RefreshClientStatus(client);
+            RefreshClientStatus(configurators[selectedClientIndex], attemptAutoRewrite: attemptAutoRewrite);
         }
 
         private string GetStatusDisplayString(McpStatus status)
@@ -225,86 +230,29 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             };
         }
 
-        public void UpdateManualConfiguration()
-        {
-            if (selectedClientIndex < 0 || selectedClientIndex >= configurators.Count)
-                return;
-
-            var client = configurators[selectedClientIndex];
-
-            string configPath = client.GetConfigPath();
-            configPathField.value = configPath;
-
-            string configJson = client.GetManualSnippet();
-            configJsonField.value = configJson;
-
-            var steps = client.GetInstallationSteps();
-            if (steps != null && steps.Count > 0)
-            {
-                var numbered = steps.Select((s, i) => $"{i + 1}. {s}");
-                installationStepsLabel.text = string.Join("\n", numbered);
-            }
-            else
-            {
-                installationStepsLabel.text = "Configuration steps not available for this client.";
-            }
-        }
-
         private void UpdateClaudeCliPathVisibility()
         {
-            if (selectedClientIndex < 0 || selectedClientIndex >= configurators.Count)
-                return;
-
-            var client = configurators[selectedClientIndex];
-
-            if (client is ClaudeCliMcpConfigurator)
-            {
-                string claudePath = MCPServiceLocator.Paths.GetClaudeCliPath();
-                if (string.IsNullOrEmpty(claudePath))
-                {
-                    claudeCliPathRow.style.display = DisplayStyle.Flex;
-                    claudeCliPath.value = "Not found - click Browse to select";
-                }
-                else
-                {
-                    claudeCliPathRow.style.display = DisplayStyle.Flex;
-                    claudeCliPath.value = claudePath;
-                }
-            }
-            else
-            {
-                claudeCliPathRow.style.display = DisplayStyle.None;
-            }
+            bool isClaude = selectedClientIndex >= 0 && selectedClientIndex < configurators.Count
+                && configurators[selectedClientIndex] is ClaudeCliMcpConfigurator;
+            claudeCliPathRow.style.display = isClaude ? DisplayStyle.Flex : DisplayStyle.None;
+            if (isClaude)
+                claudeCliPath.SetValueWithoutNotify(displayedContext == null ? "Checking..."
+                    : displayedContext.Paths.ClaudePath ?? "Not found - click Browse to select");
         }
 
         private void UpdateClientProjectDirVisibility()
         {
-            if (selectedClientIndex < 0 || selectedClientIndex >= configurators.Count)
-                return;
-
-            var client = configurators[selectedClientIndex];
-
-            if (client is ClaudeCliMcpConfigurator)
-            {
-                clientProjectDirRow.style.display = DisplayStyle.Flex;
-                string projectDir = ClaudeCliMcpConfigurator.GetClientProjectDir();
-                if (ClaudeCliMcpConfigurator.HasClientProjectDirOverride)
-                {
-                    clientProjectDirField.value = projectDir + "  (override)";
-                }
-                else
-                {
-                    clientProjectDirField.value = projectDir;
-                }
-            }
-            else
-            {
-                clientProjectDirRow.style.display = DisplayStyle.None;
-            }
+            bool isClaude = selectedClientIndex >= 0 && selectedClientIndex < configurators.Count
+                && configurators[selectedClientIndex] is ClaudeCliMcpConfigurator;
+            clientProjectDirRow.style.display = isClaude ? DisplayStyle.Flex : DisplayStyle.None;
+            if (isClaude)
+                clientProjectDirField.SetValueWithoutNotify(displayedContext == null ? "Checking..."
+                    : displayedContext.ProjectDir + (displayedContext.HasProjectDirOverride ? "  (override)" : ""));
         }
 
         private void OnConfigureAllClientsClicked()
         {
+            clientRefresh?.Invalidate();
             try
             {
                 var summary = MCPServiceLocator.Client.ConfigureAllDetectedClients();
@@ -317,18 +265,10 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
                 EditorUtility.DisplayDialog("Configure Detected Clients", message, "OK");
 
-                // The bulk path mutated state for every detected client. Clear the per-client
-                // status cache so any subsequent dropdown switch (or the currently-selected
-                // client refresh below) reads fresh status from disk instead of the pre-bulk
-                // value — otherwise every other client in the dropdown looks like it still
-                // has Missing/IncorrectPath status until 45 s elapses on the throttle.
-                lastStatusChecks.Clear();
+                // Pending display results were invalidated before bulk configuration.
+                // Recheck the selected client's files using the new configuration.
 
-                if (selectedClientIndex >= 0 && selectedClientIndex < configurators.Count)
-                {
-                    UpdateClientStatus();
-                    UpdateManualConfiguration();
-                }
+                UpdateClientStatus();
             }
             catch (Exception ex)
             {
@@ -338,6 +278,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
         private void OnConfigureClicked()
         {
+            clientRefresh?.Invalidate();
             if (selectedClientIndex < 0 || selectedClientIndex >= configurators.Count)
                 return;
 
@@ -353,9 +294,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             try
             {
                 ApplyManualConfiguration(client);
-                lastStatusChecks.Remove(client);
                 RefreshClientStatus(client, forceImmediate: true);
-                UpdateManualConfiguration();
             }
             catch (Exception ex)
             {
@@ -382,6 +321,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             if (statusRefreshInFlight.Contains(client))
                 return;
 
+            clientRefresh?.Invalidate();
             statusRefreshInFlight.Add(client);
             ApplyStatusToUi(client, showChecking: true, customMessage: unregister ? "Unregistering..." : "Configuring...");
 
@@ -447,7 +387,6 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 {
                     configureAllButton.SetEnabled(true);
                     statusRefreshInFlight.Remove(client);
-                    lastStatusChecks.Remove(client);
 
                     if (errorMessage != null)
                     {
@@ -460,9 +399,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                     }
                     else
                     {
-                        // Registration succeeded - trust the status set by RegisterWithCapturedValues
-                        // and update UI without re-verifying (which could fail due to CLI timing/scope issues)
-                        lastStatusChecks[client] = DateTime.UtcNow;
+                        // Show the explicit operation's result before the read-only file refresh.
                         ApplyStatusToUi(client);
                     }
                     UpdateManualConfiguration();
@@ -613,114 +550,106 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
         public void RefreshSelectedClient(bool forceImmediate = false)
         {
-            if (selectedClientIndex >= 0 && selectedClientIndex < configurators.Count)
-            {
-                var client = configurators[selectedClientIndex];
-                // Force immediate for non-Claude CLI, or when explicitly requested
-                bool shouldForceImmediate = forceImmediate || client is not ClaudeCliMcpConfigurator;
-                RefreshClientStatus(client, shouldForceImmediate);
-                UpdateManualConfiguration();
-                UpdateClaudeCliPathVisibility();
-            }
+            if (selectedClientIndex < 0 || selectedClientIndex >= configurators.Count)
+                return;
+
+            // A check started before focus returned may have read a registration that was replaced externally.
+            var client = configurators[selectedClientIndex];
+            RefreshClientStatus(client, forceImmediate || client is not ClaudeCliMcpConfigurator);
         }
 
-        private void RefreshClientStatus(IMcpClientConfigurator client, bool forceImmediate = false)
+        private void RefreshClientStatus(IMcpClientConfigurator client, bool forceImmediate = false,
+            bool attemptAutoRewrite = true)
         {
-            if (client is ClaudeCliMcpConfigurator)
+            // An explicitly requested configuration operation owns the client until it completes.
+            if (statusRefreshInFlight.Contains(client))
             {
-                RefreshClaudeCliStatus(client, forceImmediate);
+                if (ReferenceEquals(displayedClient, client) && displayedContext?.IsCurrent == true) return;
+                ClearClientDetails(string.Empty);
+                ApplyStatusToUi(client, showChecking: true);
+                return;
+            }
+            // A replacement service owns file checks. Claude CLI has always used its own read-only worker.
+            var service = MCPServiceLocator.Client;
+            if (client is not McpClientConfiguratorBase { RefreshesOnWorker: true } baseClient ||
+                (client is not ClaudeCliMcpConfigurator && service.GetType() != typeof(ClientConfigurationService)))
+            {
+                // A previous worker no longer owns the display or permission to retry a repair.
+                clientRefresh?.Invalidate(retryIfOutdated: false);
+                service.CheckClientStatus(client, attemptAutoRewrite);
+                HasClientProjectDirOverride = ClaudeCliMcpConfigurator.HasClientProjectDirOverride;
+                ShowClientDetails(client, client.GetConfigPath(), client.GetManualSnippet(), client.GetInstallationSteps());
+                ApplyStatusToUi(client);
                 return;
             }
 
-            if (forceImmediate || ShouldRefreshClient(client))
+            var context = WindowRefreshContext.Capture();
+            var work = baseClient.CaptureRefresh(context);
+            string key = context.Key + "\n" + client.Id;
+            clientRefresh ??= new EditorAsyncRefresh<McpClientConfiguratorBase.ClientRefreshResult>(Root, 45);
+            // Ordinary UI updates can share an in-flight read, but should not reuse a cached file.
+            if (client is not ClaudeCliMcpConfigurator && clientRefresh.HasResult(key))
+                clientRefresh.Invalidate();
+            // The path and text on screen may belong to another client or to earlier settings.
+            if (!ReferenceEquals(displayedClient, client) || displayedContext?.Key != context.Key)
+                ClearClientDetails(string.Empty);
+            ApplyStatusToUi(client, showChecking: true);
+            copyJsonButton?.SetEnabled(false);
+            clientRefresh.Request(key, work, (result, fresh) =>
             {
-                MCPServiceLocator.Client.CheckClientStatus(client);
-                lastStatusChecks[client] = DateTime.UtcNow;
-            }
-
-            ApplyStatusToUi(client);
-        }
-
-        private void RefreshClaudeCliStatus(IMcpClientConfigurator client, bool forceImmediate)
-        {
-            bool hasStatus = lastStatusChecks.ContainsKey(client);
-            bool needsRefresh = !hasStatus || ShouldRefreshClient(client);
-
-            if (!hasStatus)
-            {
-                ApplyStatusToUi(client, showChecking: true);
-            }
-            else
-            {
+                baseClient.ApplyRefresh(result, fresh, attemptAutoRewrite);
+                displayedContext = result.Context;
+                HasClientProjectDirOverride = result.Context.HasProjectDirOverride;
+                ShowClientDetails(client, result.ConfigPath, result.Snippet, result.Steps);
+                UpdateClaudeCliPathVisibility();
+                UpdateClientProjectDirVisibility();
                 ApplyStatusToUi(client);
-            }
-
-            if ((forceImmediate || needsRefresh) && !statusRefreshInFlight.Contains(client))
-            {
-                statusRefreshInFlight.Add(client);
-                ApplyStatusToUi(client, showChecking: true);
-
-                // Capture main-thread-only values before async task
-                string projectDir = ClaudeCliMcpConfigurator.GetClientProjectDir();
-                bool useHttpTransport = EditorConfigurationCache.Instance.UseHttpTransport;
-                string claudePath = MCPServiceLocator.Paths.GetClaudeCliPath();
-                RuntimePlatform platform = Application.platform;
-                bool isRemoteScope = HttpEndpointUtility.IsRemoteScope();
-                string httpUrl = HttpEndpointUtility.GetMcpRpcUrl();
-                string apiKey = isRemoteScope ? EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty) : null;
-                bool allowInsecureRemoteHttp = HttpEndpointUtility.AllowInsecureRemoteHttp();
-                // Get expected package source based on installed package version and overrides.
-                string expectedPackageSource = GetExpectedPackageSourceForCurrentPackage();
-                bool hasProjectDirOverride = ClaudeCliMcpConfigurator.HasClientProjectDirOverride;
-
-                Task.Run(() =>
+            }, () => selectedClientIndex >= 0 && selectedClientIndex < configurators.Count
+                && ReferenceEquals(configurators[selectedClientIndex], client)
+                && ReferenceEquals(service, MCPServiceLocator.Client)
+                && !statusRefreshInFlight.Contains(client) && context.IsCurrent,
+                forceImmediate, onFailure: ex =>
                 {
-                    // Defensive: RefreshClientStatus routes Claude CLI clients here, but avoid hard-cast
-                    // so accidental future call sites can't crash the UI.
-                    if (client is ClaudeCliMcpConfigurator claudeConfigurator)
-                    {
-                        // Use thread-safe version with captured main-thread values
-                        claudeConfigurator.CheckStatusWithProjectDir(projectDir, useHttpTransport, claudePath, platform,
-                            isRemoteScope, expectedPackageSource, httpUrl, apiKey, allowInsecureRemoteHttp,
-                            attemptAutoRewrite: false, hasProjectDirOverride: hasProjectDirOverride);
-                    }
-                }).ContinueWith(t =>
-                {
-                    bool faulted = false;
-                    string errorMessage = null;
-                    if (t.IsFaulted && t.Exception != null)
-                    {
-                        var baseException = t.Exception.GetBaseException();
-                        errorMessage = baseException?.Message ?? "Status check failed";
-                        McpLog.Error($"Failed to refresh Claude CLI status: {errorMessage}");
-                        faulted = true;
-                    }
-
-                    EditorApplication.delayCall += () =>
-                    {
-                        statusRefreshInFlight.Remove(client);
-                        lastStatusChecks[client] = DateTime.UtcNow;
-                        if (faulted)
-                        {
-                            if (client is McpClientConfiguratorBase baseConfigurator)
-                            {
-                                baseConfigurator.Client.SetStatus(McpStatus.Error, errorMessage ?? "Status check failed");
-                            }
-                        }
-                        ApplyStatusToUi(client);
-                    };
-                });
-            }
+                    baseClient.Client.SetStatus(McpStatus.Error, $"Status check failed: {ex.Message}");
+                    baseClient.Client.configuredTransport = ConfiguredTransport.Unknown;
+                    ClearClientDetails("Configuration details are unavailable because the status check failed.");
+                    HasClientProjectDirOverride = false;
+                    claudeCliPath.SetValueWithoutNotify("Unavailable");
+                    clientProjectDirField.SetValueWithoutNotify("Unavailable");
+                    ApplyStatusToUi(client);
+                }, onOutdated: () => UpdateSelectedClient(attemptAutoRewrite));
         }
 
-        private bool ShouldRefreshClient(IMcpClientConfigurator client)
+        private void ShowClientDetails(IMcpClientConfigurator client, string configPath, string snippet, IList<string> steps)
         {
-            if (!lastStatusChecks.TryGetValue(client, out var last))
-            {
-                return true;
-            }
+            displayedClient = client;
+            configPathField.SetValueWithoutNotify(configPath);
+            configJsonField.SetValueWithoutNotify(snippet);
+            installationStepsLabel.text = steps != null && steps.Count > 0
+                ? string.Join("\n", steps.Select((step, i) => $"{i + 1}. {step}"))
+                : "Configuration steps not available for this client.";
+            SetDetailButtonsEnabled(true);
+        }
 
-            return (DateTime.UtcNow - last) > StatusRefreshInterval;
+        private void ClearClientDetails(string message)
+        {
+            displayedClient = null;
+            displayedContext = null;
+            OnClientTransportDetected?.Invoke(string.Empty, ConfiguredTransport.Unknown);
+            OnClientConfigMismatch?.Invoke(string.Empty, null);
+            configPathField.SetValueWithoutNotify(string.Empty);
+            configJsonField.SetValueWithoutNotify(string.Empty);
+            installationStepsLabel.text = message;
+            SetDetailButtonsEnabled(false);
+            UpdateClaudeCliPathVisibility();
+            UpdateClientProjectDirVisibility();
+        }
+
+        private void SetDetailButtonsEnabled(bool enabled)
+        {
+            copyPathButton?.SetEnabled(enabled);
+            openFileButton?.SetEnabled(enabled);
+            copyJsonButton?.SetEnabled(enabled);
         }
 
         private void ApplyStatusToUi(IMcpClientConfigurator client, bool showChecking = false, string customMessage = null)
@@ -747,6 +676,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 clientStatusLabel.style.color = StyleKeyword.Null;
                 clientStatusIndicator.AddToClassList("warning");
                 configureButton.text = client.GetConfigureActionLabel();
+                // The previous action may target a different project or transport.
+                configureButton.SetEnabled(false);
                 return;
             }
 
@@ -755,7 +686,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             // in the overridden project may legitimately differ from the local server.
             bool hasTransportMismatch = false;
             if (client.ConfiguredTransport != ConfiguredTransport.Unknown
-                && !ClaudeCliMcpConfigurator.HasClientProjectDirOverride)
+                && !HasClientProjectDirOverride)
             {
                 ConfiguredTransport serverTransport = HttpEndpointUtility.GetCurrentServerTransport();
                 hasTransportMismatch = client.ConfiguredTransport != serverTransport;
@@ -793,6 +724,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
             clientStatusLabel.style.color = StyleKeyword.Null;
             configureButton.text = client.GetConfigureActionLabel();
+            // A failed lookup clears the details. A reported mismatch still permits repair.
+            configureButton.SetEnabled(ReferenceEquals(displayedClient, client));
 
             // Notify listeners about the client's configured transport
             OnClientTransportDetected?.Invoke(client.DisplayName, client.ConfiguredTransport);
@@ -810,16 +743,6 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 // Clear any previous mismatch warning
                 OnClientConfigMismatch?.Invoke(client.DisplayName, null);
             }
-        }
-
-        /// <summary>
-        /// Gets the expected package source for validation based on installed package version.
-        /// Uses the same logic as registration to ensure validation matches what was registered.
-        /// MUST be called from the main thread due to EditorPrefs access.
-        /// </summary>
-        private static string GetExpectedPackageSourceForCurrentPackage()
-        {
-            return AssetPathUtility.GetMcpServerPackageSource();
         }
 
         private int FindConfiguratorIndex(string persistedClientValue)
