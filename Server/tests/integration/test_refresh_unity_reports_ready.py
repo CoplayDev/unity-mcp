@@ -147,27 +147,64 @@ async def test_failed_dispatch_preserves_error_and_dirty_state(transport, monkey
     assert state.dirty
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("reason, attempts", [
-    ("session_disconnected", 1), ("response_timeout", 1), ("dispatch_failed", 2),
-])
-async def test_preflight_retries_only_a_failed_dispatch(target, transport, monkeypatch, reason, attempts) -> None:
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    send, get_state = transport
+@pytest.fixture
+def dirty_edit(transport, monkeypatch):
+    monkeypatch.setattr("services.tools.preflight._in_pytest", lambda: False)
+    _, get_state = transport
     get_state.return_value = {"success": True, "data": {
         "unity": {"instance_id": "Game@aaaa"}, "assets": {"external_changes_dirty": True},
         "advice": {"ready_for_tools": True},
     }}
-    send.return_value = {"success": False, "error": "lost connection", "data": {"reason": reason}}
     state = ExternalChangesState(dirty=True, last_seen_mtime_ns=1)
     monkeypatch.setitem(mod.external_changes_scanner._states, "Game@aaaa", state)
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason, attempts", [
+    ("session_disconnected", 1), ("response_timeout", 1), ("dispatch_failed", 2),
+])
+async def test_preflight_retries_only_a_failed_dispatch(target, transport, dirty_edit, reason, attempts) -> None:
+    send, _ = transport
+    send.return_value = {"success": False, "error": "lost connection", "data": {"reason": reason}}
 
     await preflight(target, refresh_if_dirty=True)
     await preflight(target, refresh_if_dirty=True)
-    assert state.dirty and send.await_count == attempts
+    assert dirty_edit.dirty and send.await_count == attempts
 
     await mod.refresh_unity(target, compile="request")
     assert send.await_count == attempts + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual_first", [True, False])
+@pytest.mark.parametrize("manual_reason, attempts", [("session_disconnected", 2), ("dispatch_failed", 3)])
+async def test_overlapping_refreshes_release_only_their_own_request(
+    target, transport, dirty_edit, manual_first, manual_reason, attempts,
+) -> None:
+    send, _ = transport
+    pending = asyncio.Queue()
+
+    async def dispatch(*args, **kwargs):
+        reply = asyncio.get_running_loop().create_future()
+        pending.put_nowait(reply)
+        return await reply
+
+    send.side_effect = dispatch
+    automatic = asyncio.create_task(preflight(target, refresh_if_dirty=True))
+    auto_reply = await asyncio.wait_for(pending.get(), timeout=1)
+    manual = asyncio.create_task(mod.refresh_unity(target, compile="request"))
+    manual_reply = await asyncio.wait_for(pending.get(), timeout=1)
+
+    order = [(automatic, auto_reply, "dispatch_failed"), (manual, manual_reply, manual_reason)]
+    for task, reply, reason in (reversed(order) if manual_first else order):
+        reply.set_result({"success": False, "error": "lost connection", "data": {"reason": reason}})
+        await task
+
+    assert dirty_edit.dirty
+    send.side_effect = None
+    await preflight(target, refresh_if_dirty=True)
+    assert send.await_count == attempts
 
 
 @pytest.mark.asyncio

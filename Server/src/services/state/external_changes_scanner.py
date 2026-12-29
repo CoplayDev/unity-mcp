@@ -23,7 +23,7 @@ class ExternalChangesState:
     last_scan_unix_ms: int | None = None
     last_seen_mtime_ns: int | None = None
     dirty: bool = False
-    refresh_requested: bool = False
+    pending_refreshes: int = 0  # In flight or unconfirmed for the current edit.
     dirty_since_unix_ms: int | None = None
     external_changes_last_seen_unix_ms: int | None = None
     last_cleared_unix_ms: int | None = None
@@ -61,7 +61,7 @@ class ExternalChangesScanner:
     def clear_dirty(self, instance_id: str) -> None:
         st = self._get_state(instance_id)
         st.dirty = False
-        st.refresh_requested = False
+        st.pending_refreshes = 0
         st.dirty_since_unix_ms = None
         st.last_cleared_unix_ms = _now_unix_ms()
         # Reset baseline to “now” on next scan.
@@ -235,7 +235,7 @@ class ExternalChangesScanner:
         elif newest > st.last_seen_mtime_ns:
             st.last_seen_mtime_ns = newest
             st.external_changes_last_seen_unix_ms = now
-            st.refresh_requested = False
+            st.pending_refreshes = 0
             if not st.dirty:
                 st.dirty = True
                 st.dirty_since_unix_ms = now

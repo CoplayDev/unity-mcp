@@ -192,16 +192,15 @@ async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait
     target = unity_instance or automatic_for
     change = external_changes_scanner.pending_change(target)
     # Claim an edit before sending. Manual requests always proceed.
-    if automatic_for and (target != automatic_for or not change or change.refresh_requested):
+    if automatic_for and (target != automatic_for or not change or change.pending_refreshes):
         return
     if change:
         revision = change.last_seen_mtime_ns
-        already_requested = change.refresh_requested
-        change.refresh_requested = True
+        change.pending_refreshes += 1
 
     def release_request():
-        if change and change.last_seen_mtime_ns == revision:
-            change.refresh_requested = already_requested
+        if change and change.dirty and change.last_seen_mtime_ns == revision:
+            change.pending_refreshes -= 1
 
     params: dict[str, Any] = {
         "mode": mode,
