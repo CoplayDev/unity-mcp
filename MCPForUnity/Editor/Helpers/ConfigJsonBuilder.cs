@@ -144,7 +144,7 @@ namespace MCPForUnity.Editor.Helpers
             return string.IsNullOrEmpty(client?.ServerContainerKey) ? "mcpServers" : client.ServerContainerKey;
         }
 
-        private static JObject EnsureObject(JObject parent, string name)
+        internal static JObject EnsureObject(JObject parent, string name)
         {
             if (parent[name] is JObject o) return o;
             var created = new JObject();

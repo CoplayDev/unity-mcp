@@ -188,6 +188,43 @@ namespace MCPForUnity.Editor.Clients
             catch { return false; }
         }
 
+        private static bool HasHttpCredentials(JObject entry, Uri url) =>
+            !string.IsNullOrEmpty(url?.UserInfo) || entry["headers"] != null || entry["oauth"] != null || entry["auth"] != null;
+
+        protected void ValidateEndpointChange(JObject entry)
+        {
+            var transport = CurrentTransport;
+            if (transport == ConfiguredTransport.HttpRemote && !HttpEndpointUtility.IsCurrentRemoteUrlAllowed(out var error))
+                throw new InvalidOperationException(error);
+
+            // Switching to stdio must not discard credentials or carry them to a later HTTP endpoint.
+            if (entry == null) return;
+            // Both batch setup and individual Configure can replace an existing launcher.
+            if (entry["command"] is JToken command)
+            {
+                var argv = command as JArray;
+                string executable = (string)(argv == null ? command : argv.First);
+                string[] args = argv != null ? argv.Skip(1).Values<string>().ToArray() : entry["args"]?.ToObject<string[]>();
+                string source = McpConfigurationHelper.ExtractUvxUrl(args);
+                bool selectedOverride = !string.IsNullOrEmpty(source)
+                    && source == EditorPrefs.GetString(EditorPrefKeys.GitUrlOverride, "")
+                    && McpConfigurationHelper.MatchesStdioArgs(args, source, isOverride: true);
+                bool knownLauncher = Path.GetFileName(executable?.Replace('\\', '/')) is "uvx" or "uvx.exe" or "uv" or "uv.exe"
+                    || (!string.IsNullOrEmpty(executable) && executable == EditorPrefs.GetString(EditorPrefKeys.UvxPathOverride, ""));
+                if (!knownLauncher
+                    || entry["env"] != null || entry["environment"] != null || entry["cwd"] != null
+                    || (!selectedOverride && !McpConfigurationHelper.IsGeneratedStdioArgs(args, source, allowLegacyGit: true)))
+                    throw new InvalidOperationException("Update the custom stdio launcher in the client configuration file.");
+            }
+
+            Uri.TryCreate((string)entry["url"], UriKind.Absolute, out var previous);
+            if (!HasHttpCredentials(entry, previous)) return;
+            if (transport == ConfiguredTransport.Stdio || previous == null
+                || !Uri.TryCreate(RpcUrl, UriKind.Absolute, out var current)
+                || previous.AbsoluteUri != current.AbsoluteUri)
+                throw new InvalidOperationException("Update the client URL and authentication together in its configuration file.");
+        }
+
         protected bool UrlsEqual(string a, string b)
         {
             if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
