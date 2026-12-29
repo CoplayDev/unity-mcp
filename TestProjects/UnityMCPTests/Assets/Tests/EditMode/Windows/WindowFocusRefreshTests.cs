@@ -115,12 +115,15 @@ namespace MCPForUnityTests.Editor.Windows
         [UnityTest]
         public IEnumerator AdvancedRefresh_ReturnsBeforeSlowValidation_AndUpdatesFieldsSilently()
         {
+            bool hasGraphics = SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null;
+            if (hasGraphics) TestWindow.Show();
             var paths = new SlowPathResolver();
             MCPServiceLocator.Register<IPathResolverService>(paths);
             var root = CreateRoot("Advanced", "McpAdvancedSection");
             var section = UninitializedSection<McpAdvancedSection>(root);
             int callbacks = 0;
-            root.Q<TextField>("git-url-override").RegisterValueChangedCallback(_ => callbacks++);
+            var gitUrl = root.Q<TextField>("git-url-override");
+            gitUrl.RegisterValueChangedCallback(_ => callbacks++);
             root.Q<Toggle>("debug-logs-toggle").RegisterValueChangedCallback(_ => callbacks++);
             root.Q<TextField>("deploy-source-path").RegisterValueChangedCallback(_ => callbacks++);
             int mainThread = Thread.CurrentThread.ManagedThreadId;
@@ -135,6 +138,11 @@ namespace MCPForUnityTests.Editor.Windows
             yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<TextField>("uv-path-override").value == "fixture-uvx");
             Assert.AreEqual(0, callbacks);
             Assert.AreEqual(fixtureDir, EditorPrefs.GetString(EditorPrefKeys.GitUrlOverride), "Read-only refresh normalized a preference.");
+            if (hasGraphics)
+            {
+                gitUrl.value = "callback-probe";
+                Assert.AreEqual(1, callbacks, "A normal field edit must reach the registered callback.");
+            }
         }
 
         [UnityTest]

@@ -32,7 +32,7 @@ def test_version_bump_and_dry_run(tmp_path):
         path.parent.mkdir(exist_ok=True)
         path.write_text(content, encoding="utf-8")
 
-    command = [sys.executable, str(script), "--version", "2.0.0"]
+    command = [sys.executable, "-I", "-X", "utf8", str(script), "--version", "2.0.0"]
     subprocess.run([*command, "--dry-run"], check=True)
     for name, content in files.items():
         assert (tmp_path / name).read_text(encoding="utf-8") == content
