@@ -177,8 +177,12 @@ def create(
 
     result = run_command("manage_gameobject", params, config)
 
-    # Add components separately since componentsToAdd doesn't work
+    # Apply optional components to the scene instance, never to the saved asset.
     target = created_object_id(result) if components else None
+    if target is not None and save_prefab and tool_result(result)["data"].get("scenePath") is None:
+        # Older Unity packages return the asset (null path). Unsaved scenes have an empty path.
+        print_warning("Skipped components: Unity returned the prefab asset. Update the Unity package and add them to the scene instance.")
+        target = None
     if target is not None:
         component_list = [c.strip() for c in components.split(",")]
         failed_components = []

@@ -186,3 +186,14 @@ def test_editor_job_commands_preserve_table_output(unity) -> None:
         result, _ = unity(["-f", "table", "editor", *args], lambda *_: reply)
         assert result.exit_code == 0, result.output
         assert result.output.rstrip() == format_as_table(reply).rstrip()
+
+
+def test_save_prefab_skips_component_writes_to_legacy_asset_ids(unity) -> None:
+    reply = _ok({"instanceID": 42, "scenePath": None})
+    result, sent = unity(
+        ["-f", "json", "gameobject", "create", "Item", "--save-prefab",
+         "--prefab-path", "Assets/Item.prefab", "--components", "BoxCollider"],
+        lambda *_: reply)
+    assert len(sent) == 1
+    assert json.loads(result.stdout) == reply
+    assert "Skipped components" in result.stderr
