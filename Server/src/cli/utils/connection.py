@@ -17,25 +17,24 @@ class UnityConnectionError(Exception):
     pass
 
 
-class UnityReply(dict):
-    """Unity's reply as /api/command returns it: ``{"status", "result": {"success", "data", ...}}``.
+def tool_result(reply: dict[str, Any]) -> dict[str, Any]:
+    """Read the tool outcome without changing the envelope printed by --format json."""
+    inner = reply.get("result")
+    if reply.get("status") == "success" and isinstance(inner, dict):
+        return inner
+    return reply
 
-    The contents stay as received, because ``--format json`` prints them. Reading a key that
-    the envelope lacks looks it up in ``result``, so ``reply.get("success")`` is the tool's
-    own answer and not always ``None``.
-    """
 
-    def get(self, key: Any, default: Any = None) -> Any:
-        try:
-            return self[key]
-        except KeyError:
-            return default
-
-    def __missing__(self, key: Any) -> Any:
-        inner = dict.get(self, "result")
-        if isinstance(inner, dict):
-            return inner[key]
-        raise KeyError(key)
+def created_object_id(reply: dict[str, Any]) -> int | None:
+    """Follow-up writes must target the new object, even if its name is already in use."""
+    result = tool_result(reply)
+    if result.get("success") is not True:
+        return None
+    data = result.get("data")
+    instance_id = data.get("instanceID") if isinstance(data, dict) else None
+    if type(instance_id) is not int or not instance_id:
+        raise UnityConnectionError("Unity returned no valid instanceID. Skipping component setup.")
+    return instance_id
 
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -134,8 +133,7 @@ async def send_command(
             if cfg.verbose:
                 click.echo(f"< {response.status_code} {response.text}", err=True)
             response.raise_for_status()
-            reply = response.json()
-            return UnityReply(reply) if isinstance(reply, dict) else reply
+            return response.json()
     except httpx.ConnectError as e:
         raise UnityConnectionError(
             f"Cannot connect to Unity MCP server at {cfg.host}:{cfg.port}. "

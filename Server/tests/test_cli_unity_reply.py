@@ -14,7 +14,7 @@ from click.testing import CliRunner
 
 from cli.main import cli
 from cli.utils import config as cli_config
-from cli.utils.output import format_as_table, print_success
+from cli.utils.output import format_as_table, print_error, print_success
 
 
 def _ok(data=None):
@@ -56,6 +56,7 @@ def test_lighting_create_runs_every_step(unity):
     assert [(c["params"]["action"], c["params"].get("property")) for c in sent] == [
         ("create", None), ("add", None), ("set_property", "type"),
         ("set_property", "color"), ("set_property", "intensity")]
+    assert [c["params"]["target"] for c in sent[1:]] == [1, 1, 1, 1]
     assert "Created Spot light: Sun" in result.output
 
 
@@ -70,10 +71,11 @@ def test_batch_run_reports_failed_commands(unity, tmp_path):
 
 
 @pytest.mark.parametrize("reply", [
+    _ok({"results": []}),
     _refused("A maximum of 25 commands are allowed per batch."),
     {"status": "error", "error": "Tool 'batch_execute' is disabled in the Unity Editor."},
 ])
-def test_batch_run_does_not_claim_success_when_unity_refuses_the_batch(unity, tmp_path, reply):
+def test_batch_run_requires_results_before_claiming_success(unity, tmp_path, reply):
     commands = tmp_path / "commands.json"
     commands.write_text('[{"tool": "manage_scene"}]')
     result, _ = unity(["batch", "run", str(commands)], lambda *_: reply)
@@ -96,9 +98,10 @@ def test_create_stops_when_unity_refuses_the_object(unity, args):
 
 
 def test_gameobject_create_names_the_components_unity_refused(unity):
-    result, _ = unity(
+    result, sent = unity(
         ["gameobject", "create", "Item", "--components", "Rigidbody,Nope"],
-        lambda _, params: _refused("not found") if params.get("componentType") == "Nope" else _ok())
+        lambda _, params: _refused("not found") if params.get("componentType") == "Nope" else _ok({"instanceID": -42}))
+    assert [c["params"]["target"] for c in sent[1:]] == [-42, -42]
     assert "Failed to add components: Nope" in result.output
 
 
@@ -120,11 +123,15 @@ def test_json_output_stays_the_documented_envelope(unity):
     assert "Scene saved" in result.stderr
 
 
-def test_status_line_survives_a_stdout_that_cannot_encode_it(monkeypatch):
+def test_status_lines_use_the_destination_encoding(monkeypatch):
     raw = io.BytesIO()
     monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252", write_through=True))
     print_success("Scene saved")
     assert b"Scene saved" in raw.getvalue()
+    errors = io.BytesIO()
+    monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(errors, encoding="ascii", write_through=True))
+    print_error("Café")
+    assert b"Caf\\xe9" in errors.getvalue()
 
 
 def test_batch_run_keeps_stdout_valid_json(unity, tmp_path):
@@ -139,6 +146,35 @@ def test_batch_run_keeps_stdout_valid_json(unity, tmp_path):
 def test_create_canvas_does_not_claim_success_without_its_components(unity):
     result, _ = unity(
         ["ui", "create-canvas", "Item"],
-        lambda _, params: _refused("not found") if params.get("componentType") == "CanvasScaler" else _ok())
+        lambda _, params: _refused("not found") if params.get("componentType") == "CanvasScaler" else _ok({"instanceID": 3}))
     assert "Failed to add components: CanvasScaler" in result.output
     assert "Created Canvas" not in result.output
+
+
+def test_missing_create_id_never_falls_back_to_name(unity) -> None:
+    result, sent = unity(["lighting", "create", "Sun"], lambda *_: _ok())
+    assert len(sent) == 1
+    assert "instanceID" in result.output
+    assert "Created Point light" not in result.output
+
+
+def test_button_requires_its_own_label_before_setting_text(unity) -> None:
+    def reply(_, params):
+        if params.get("name") == "Item_Label":
+            return _refused("Label creation failed")
+        return _ok({"instanceID": -10})
+
+    result, sent = unity(["ui", "create-button", "Item", "--parent", "Canvas"], reply)
+    assert [c["params"].get("target") for c in sent[1:3]] == [-10, -10]
+    assert len(sent) == 4 and sent[-1]["params"]["parent"] == -10
+    assert "Label creation failed" in result.output and "Created Button" not in result.output
+
+
+def test_cancelled_job_with_no_result_keeps_json_intact(unity) -> None:
+    reply = _ok({"status": "failed", "result": None, "error": "Test job canceled"})
+    result, _ = unity(["-f", "json", "editor", "poll-test", "job-1"], lambda *_: reply)
+    assert result.exit_code == 0
+    assert json.loads(result.stdout) == reply
+    result, _ = unity(["editor", "poll-test", "job-1"], lambda *_: reply)
+    assert result.exit_code == 0
+    assert "Test job canceled" in result.output and "0 failures" not in result.output

@@ -7,6 +7,7 @@ from typing import Any
 import click
 
 from cli.utils.config import get_config
+from cli.utils.connection import tool_result
 
 
 def format_output(data: Any, format_type: str = "text") -> str:
@@ -25,6 +26,15 @@ def format_output(data: Any, format_type: str = "text") -> str:
         return format_as_table(data)
     else:
         return format_as_text(data)
+
+
+def format_read_output(reply: dict[str, Any], format_type: str) -> str:
+    """Only text mode prints raw source for script and shader reads."""
+    outcome = tool_result(reply)
+    data = outcome.get("data")
+    if format_type == "text" and outcome.get("success") and isinstance(data, dict) and "contents" in data:
+        return data["contents"]
+    return format_output(reply, format_type)
 
 
 def format_as_json(data: Any) -> str:
@@ -178,15 +188,16 @@ def _build_table(data: list[Any], headers: list[str] | None = None) -> str:
     return "\n".join(lines)
 
 
-def _printable(message: str) -> str:
-    """Escape what stdout cannot encode: a redirected stdout on Windows uses the ANSI code page, which has no ✅."""
-    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+def _printable(message: str, *, err: bool = False) -> str:
+    """Escape characters unsupported by a redirected Windows stream."""
+    encoding = getattr(sys.stderr if err else sys.stdout, "encoding", None) or "utf-8"
     return message.encode(encoding, "backslashreplace").decode(encoding)
 
 
-def _print_status(message: str) -> None:
+def _print_status(message: str, *, err: bool = False) -> None:
     """Print a status line, on stderr with --format json so that stdout stays valid JSON."""
-    click.echo(_printable(message), err=get_config().format == "json")
+    err = err or get_config().format == "json"
+    click.echo(_printable(message, err=err), err=err)
 
 
 def print_success(message: str) -> None:
@@ -196,7 +207,7 @@ def print_success(message: str) -> None:
 
 def print_error(message: str) -> None:
     """Print an error message to stderr."""
-    click.echo(f"❌ {message}", err=True)
+    _print_status(f"❌ {message}", err=True)
 
 
 def print_warning(message: str) -> None:
