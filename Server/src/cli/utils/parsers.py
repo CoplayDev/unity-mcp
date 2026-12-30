@@ -1,9 +1,27 @@
 """JSON and value parsing utilities for CLI commands."""
 import json
+import re
 import sys
 from typing import Any
 
 from cli.utils.output import print_error, print_info
+
+
+# A lone opening quote must stop the scan rather than restart it at every
+# escaped quote inside the unfinished value.
+_JSON_FALLBACK_TOKEN = re.compile(r""" "(?:[^"\\]|\\.)*" | '(?:[^'\\]|\\.)*' | \b(?:True|False)\b | ['"] """, re.VERBOSE)
+
+
+def _normalize_json_token(match: re.Match[str]) -> str:
+    token = match[0]
+    if len(token) == 1:
+        raise json.JSONDecodeError("Unterminated string starting at", match.string, match.start())
+    if token.startswith('"'):
+        return token
+    if token.startswith("'"):
+        text = re.sub(r'''\\.|"''', lambda m: {r"\'": "'", '"': r'\"'}.get(m[0], m[0]), token[1:-1])
+        return '"' + text + '"'
+    return token.lower()
 
 
 def parse_value_safe(value: str) -> Any:
@@ -59,7 +77,7 @@ def parse_json_or_exit(value: str, context: str = "parameter") -> Any:
     except json.JSONDecodeError:
         # Try to fix common shell quoting issues (single quotes, Python bools)
         try:
-            fixed = value.replace("'", '"').replace("True", "true").replace("False", "false")
+            fixed = _JSON_FALLBACK_TOKEN.sub(_normalize_json_token, value)
             return json.loads(fixed)
         except json.JSONDecodeError as e:
             print_error(f"Invalid JSON for {context}: {e}")
