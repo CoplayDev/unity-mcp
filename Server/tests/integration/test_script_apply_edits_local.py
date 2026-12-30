@@ -357,6 +357,15 @@ async def test_invalid_batch_never_writes(
 
 
 @pytest.mark.asyncio
+async def test_empty_text_does_not_mask_anchor_replacement(unity: tuple[AsyncMock, AsyncMock]) -> None:
+    _, write = unity
+    anchors = [{"op": "anchor_insert", "anchor": "int x", "replacement": "// field"},
+               {"op": "anchor_replace", "anchor": "int x", "replacement": "float x"}]
+    await apply([APPEND] + [dict(edit, text="") for edit in anchors])
+    assert write.await_args.args[3]["edits"] == anchors
+
+
+@pytest.mark.asyncio
 async def test_lost_reply_cannot_verify_by_unrelated_save(unity: tuple[AsyncMock, AsyncMock]) -> None:
     _, write = unity
     write.return_value = MCPResponse(success=False, error="disconnected")

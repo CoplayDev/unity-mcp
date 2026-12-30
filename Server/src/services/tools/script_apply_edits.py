@@ -819,6 +819,9 @@ async def script_apply_edits(
             e["anchor"] = e.pop("pattern")
         if "newText" in e and not e.get("text"):
             e["text"] = e.pop("newText")
+        # Unity prefers even an empty text field over the supplied replacement.
+        if op in ("anchor_insert", "anchor_replace") and e.get("text") == "" and e.get("replacement"):
+            del e["text"]
 
         # CI compatibility (T‑A/T‑E):
         # Accept method-anchored anchor_insert and upgrade to insert_method
