@@ -1,13 +1,12 @@
 using MCPForUnity.Editor.Services;
 using NUnit.Framework;
 using UnityEditor.TestTools.TestRunner.Api;
-using UnityEngine;
 
 namespace MCPForUnityTests.Editor.Services
 {
     public class TestRunnerApiLeakTests
     {
-        private static int CountInstances() => Resources.FindObjectsOfTypeAll<TestRunnerApi>().Length;
+        private static int CountInstances() => UnityEngine.Resources.FindObjectsOfTypeAll<TestRunnerApi>().Length;
 
         [TestCase(false)]
         [TestCase(true)]

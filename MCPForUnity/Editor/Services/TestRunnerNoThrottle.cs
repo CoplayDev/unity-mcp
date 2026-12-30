@@ -40,7 +40,7 @@ namespace MCPForUnity.Editor.Services
         {
             try
             {
-                // Unity keeps the callbacks independently of the API object.
+                // Test Framework 1.1 requires an instance to register callbacks, but stores them separately.
                 var api = ScriptableObject.CreateInstance<TestRunnerApi>();
                 try
                 {
