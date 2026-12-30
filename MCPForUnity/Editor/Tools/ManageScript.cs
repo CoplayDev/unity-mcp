@@ -229,6 +229,8 @@ namespace MCPForUnity.Editor.Tools
                     return UpdateScript(fullPath, relativePath, name, contents);
                 case "delete":
                     return DeleteScript(fullPath, relativePath);
+                // A distinct action makes older Editors reject previews instead of applying them.
+                case "preview_text_edits":
                 case "apply_text_edits":
                     {
                         var textEdits = p.GetRaw("edits") as JArray;
@@ -237,7 +239,8 @@ namespace MCPForUnity.Editor.Tools
                         var optionsObj = p.GetRaw("options") as JObject;
                         string refreshOpt = optionsObj?["refresh"]?.ToString()?.ToLowerInvariant();
                         string validateOpt = optionsObj?["validate"]?.ToString()?.ToLowerInvariant();
-                        return ApplyTextEdits(fullPath, relativePath, name, textEdits, precondition, refreshOpt, validateOpt);
+                        return ApplyTextEdits(fullPath, relativePath, name, textEdits, precondition,
+                            refreshOpt, validateOpt, previewOnly: action == "preview_text_edits");
                     }
                 case "validate":
                     {
@@ -308,7 +311,7 @@ namespace MCPForUnity.Editor.Tools
                     }
                 default:
                     return new ErrorResponse(
-                        $"Unknown action: '{action}'. Valid actions are: create, delete, apply_text_edits, validate, read (deprecated), update (deprecated), edit (deprecated)."
+                        $"Unknown action: '{action}'. Valid actions are: create, delete, apply_text_edits, preview_text_edits, validate, read (deprecated), update (deprecated), edit (deprecated)."
                     );
             }
         }
@@ -521,7 +524,8 @@ namespace MCPForUnity.Editor.Tools
             JArray edits,
             string preconditionSha256,
             string refreshModeFromCaller = null,
-            string validateMode = null)
+            string validateMode = null,
+            bool previewOnly = false)
         {
             if (!File.Exists(fullPath))
                 return new ErrorResponse($"Script not found at '{relativePath}'.");
@@ -627,6 +631,9 @@ namespace MCPForUnity.Editor.Tools
                             // If the edit overlaps the method span significantly, treat as replace_method
                             if (sp.start <= mStart + 2 && sp.end >= mStart + 1)
                             {
+                                if (previewOnly)
+                                    return new ErrorResponse("preview_unsupported", new { status = "preview_unsupported", hint = "This range would be applied as a structured method edit." });
+
                                 var structEdits = new JArray();
 
                                 // Apply the edit to get a candidate string, then recompute method span on the edited text
@@ -693,6 +700,10 @@ namespace MCPForUnity.Editor.Tools
             {
                 working = working.Remove(sp.start, sp.end - sp.start).Insert(sp.start, sp.text ?? string.Empty);
             }
+
+            // Preview the actual spans before any file writes or refresh. Syntax checks still run on apply.
+            if (previewOnly)
+                return new SuccessResponse("Text edit preview.", new { contents = working });
 
             // No-op guard: if resulting text is identical, avoid writes and return explicit no-op
             if (string.Equals(working, original, StringComparison.Ordinal))
