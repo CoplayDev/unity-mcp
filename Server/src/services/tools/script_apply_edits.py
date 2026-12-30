@@ -3,6 +3,7 @@ import difflib
 import hashlib
 import re
 from bisect import bisect_right
+from io import StringIO
 from itertools import islice
 from typing import Annotated, Any, Union
 
@@ -508,7 +509,10 @@ def _text_spans(contents: str, edits: list[dict[str, Any]], *, mixed: bool) -> l
         return line, column
 
     eof = position(len(contents))
-    for i, edit in enumerate(edits):
+    # In an empty file the start and EOF coincide. Keep headers first and retain error indices.
+    indexed = enumerate(edits)
+    ordered = indexed if contents else sorted(indexed, key=lambda item: item[1]["op"] != "prepend")
+    for i, edit in ordered:
         op = edit["op"]
         values = [edit[k] for k in ("text", "insert", "content", "replacement") if k in edit]
         if not values or any(not isinstance(v, str) for v in values):
@@ -562,7 +566,8 @@ def _text_spans(contents: str, edits: list[dict[str, Any]], *, mixed: bool) -> l
 
 
 def _preview_diff(before: str, after: str) -> str:
-    diff = difflib.unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True),
+    # Match Unity's CR, LF and CRLF boundaries without translating the line endings.
+    diff = difflib.unified_diff(StringIO(before, newline="").readlines(), StringIO(after, newline="").readlines(),
                                 fromfile="before", tofile="after")
     lines = list(islice(diff, 2001))
     if len(lines) > 2000:

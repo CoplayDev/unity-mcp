@@ -306,13 +306,27 @@ async def test_regex_preserves_unmatched_crlf_parts(
 
 
 @pytest.mark.asyncio
+async def test_prepend_stays_first_in_empty_file(unity: tuple[AsyncMock, AsyncMock]) -> None:
+    read, write = unity
+    read.return_value = {"success": True, "data": {"contents": ""}}
+    header = {"op": "prepend", "text": "using System;\n"}
+    body = {"op": "append", "text": "class A {}\n"}
+    for edits in ([body, header], [header, body]):
+        write.reset_mock()
+        await apply(edits)
+        assert write.await_args.args[3]["edits"] == [
+            {"startLine": 1, "startCol": 1, "endLine": 1, "endCol": 1, "newText": "using System;\nclass A {}\n"}]
+
+
+@pytest.mark.asyncio
 async def test_preview_uses_only_read_actions_and_shows_final_newline(unity: tuple[AsyncMock, AsyncMock]) -> None:
     read, write = unity
-    read.side_effect = [{"success": True, "data": {"contents": "class A {}"}},
-                        {"success": True, "data": {"contents": "class A {}\n"}}]
+    source = "class A {\fint x;}"  # A form feed is not a physical line break in Unity.
+    read.side_effect = [{"success": True, "data": {"contents": source}},
+                        {"success": True, "data": {"contents": source + "\n"}}]
     result = await apply([{"op": "append", "text": ""}], preview="true")
     assert [call.args[3]["action"] for call in read.await_args_list] == ["read", "preview_text_edits"]
-    assert result["data"]["diff"].endswith("-class A {}\n\\ No newline at end of file\n+class A {}\n")
+    assert result["data"]["diff"].endswith(f"-{source}\n\\ No newline at end of file\n+{source}\n")
     write.assert_not_awaited()
 
 
