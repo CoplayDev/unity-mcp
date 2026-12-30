@@ -410,7 +410,7 @@ async def create_script(
         return {"success": False, "code": "bad_path", "message": "path must not contain traversal or be absolute."}
     if not name:
         return {"success": False, "code": "bad_path", "message": "path must include a script file name."}
-    if not norm_path.lower().endswith(".cs"):
+    if not path.lower().endswith(".cs"):
         return {"success": False, "code": "bad_extension", "message": "script file must end with .cs."}
     params: dict[str, Any] = {
         "action": "create",

@@ -46,6 +46,15 @@ async def test_create_script_rejects_paths_outside_assets(send, path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["Assets/My.cs/", "Assets/My.cs/."])
+async def test_create_script_rejects_directory_suffix(send: AsyncMock, path: str) -> None:
+    response = await module.create_script(AsyncMock(), path, "class My {}")
+
+    send.assert_not_called()
+    assert response["code"] == "bad_extension"
+
+
+@pytest.mark.asyncio
 async def test_reported_edit_limit_matches_unity():
     limit = re.search(r"MaxEditPayloadBytes = (\d+) \* 1024;", MANAGE_SCRIPT.read_text(encoding="utf-8"))
     response = await module.manage_script_capabilities(AsyncMock())
