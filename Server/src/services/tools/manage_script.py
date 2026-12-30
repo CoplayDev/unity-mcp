@@ -8,6 +8,7 @@ from mcp.types import ToolAnnotations
 
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
+from services.tools.utils import coerce_bool
 from services.tools.refresh_unity import send_mutation, verify_edit_by_sha
 from transport.unity_transport import send_with_unity_instance
 import transport.legacy.unity_connection
@@ -81,6 +82,7 @@ def _split_uri(uri: str) -> tuple[str, str]:
     Notes:
         - For method/class operations, use script_apply_edits (safer, structured edits)
         - For pattern-based replacements, consider anchor operations in script_apply_edits
+        - options.preview=true returns normalized ranges without writing or validating the proposed changes
         - Lines, columns are 1-indexed
         - Tabs count as 1 column"""
     ),
@@ -296,25 +298,17 @@ async def apply_text_edits(
             opts["applyMode"] = "atomic"
     except Exception:
         pass
-    # Support optional debug preview for span-by-span simulation without write
-    if opts.get("debug_preview"):
-        try:
-            import difflib
-            # Apply locally to preview final result
-            lines = []
-            # Build an indexable original from a read if we normalized from read; otherwise skip
-            prev = ""
-            # We cannot guarantee file contents here without a read; return normalized spans only
-            return {
-                "success": True,
-                "message": "Preview only (no write)",
-                "data": {
-                    "normalizedEdits": normalized_edits,
-                    "preview": True
-                }
-            }
-        except Exception as e:
-            return {"success": False, "code": "preview_failed", "message": f"debug_preview failed: {e}", "data": {"normalizedEdits": normalized_edits}}
+    # Preview normalized ranges without issuing a write, even on older Editors.
+    raw_preview = opts.get("preview", False)
+    preview = coerce_bool(raw_preview)
+    if preview is None or (not isinstance(raw_preview, str) and raw_preview not in (True, False)):
+        return {"success": False, "code": "invalid_preview", "message": "options.preview must be a boolean."}
+    if preview or opts.get("debug_preview"):
+        return {
+            "success": True,
+            "message": "Preview of normalized ranges only. Nothing was written.",
+            "data": {"normalizedEdits": normalized_edits, "preview": True},
+        }
 
     params = {
         "action": "apply_text_edits",
