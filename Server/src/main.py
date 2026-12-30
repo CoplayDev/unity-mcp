@@ -607,8 +607,16 @@ def create_mcp_server(project_scoped_tools: bool) -> FastMCP:
                     )
                     return JSONResponse(result.model_dump())
 
-                # Send command to Unity
-                result = await PluginHub.send_command(session_id, command_type, params)
+                try:
+                    result = await PluginHub.send_command(session_id, command_type, params)
+                except asyncio.TimeoutError:
+                    # A waiting CLI can recheck a running job, but must never replay run_tests.
+                    if command_type != "get_test_job":
+                        raise
+                    return JSONResponse(
+                        {"success": False, "error": "Unity timed out returning test job status."},
+                        status_code=503,
+                    )
                 return JSONResponse(result)
 
             except Exception as e:

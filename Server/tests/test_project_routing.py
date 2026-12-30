@@ -149,23 +149,41 @@ async def test_new_session_during_restart_never_pins_the_surviving_editor(local_
             await hub.on_disconnect(new_ws, 1000)
 
 
-@pytest.mark.asyncio
-async def test_cli_rejects_ambiguous_targets_and_guards_disconnects(
-    local_hub: PluginRegistry, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.fixture
+def cli_transport(monkeypatch: pytest.MonkeyPatch) -> httpx.ASGITransport:
     import main
 
     monkeypatch.setattr(main, "register_all_tools", lambda *a, **kw: None)
     monkeypatch.setattr(main, "register_all_resources", lambda *a, **kw: None)
     monkeypatch.setattr(main, "custom_tool_service", None)
     monkeypatch.setattr(main, "CustomToolService", lambda *a, **kw: None)
+    server = main.create_mcp_server(project_scoped_tools=False)
+    return httpx.ASGITransport(app=server.http_app())
+
+
+@pytest.mark.asyncio
+async def test_cli_only_marks_test_status_timeouts_as_unavailable(
+    local_hub: PluginRegistry, cli_transport: httpx.ASGITransport, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await local_hub.register("sa", "Game", "aaaa", "6000")
+    send = AsyncMock(side_effect=[asyncio.TimeoutError(), asyncio.TimeoutError(), ValueError("bad job")])
+    monkeypatch.setattr(PluginHub, "send_command", send)
+    async with httpx.AsyncClient(transport=cli_transport, base_url="http://test") as client:
+        for command, status in [("get_test_job", 503), ("run_tests", 500), ("get_test_job", 500)]:
+            response = await client.post("/api/command", json={"type": command, "unity_instance": "aaaa"})
+            assert response.status_code == status
+    assert send.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_cli_rejects_ambiguous_targets_and_guards_disconnects(
+    local_hub: PluginRegistry, cli_transport: httpx.ASGITransport, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     send = AsyncMock(return_value={"success": True})
     monkeypatch.setattr(PluginHub, "send_command", send)
-    server = main.create_mcp_server(project_scoped_tools=False)
-    transport = httpx.ASGITransport(app=server.http_app())
     await local_hub.register("sa", "Game", "aaaa", "6000")
     await local_hub.register("sb", "Game", "bbbb", "6000")
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=cli_transport, base_url="http://test") as client:
         async def call(**kwargs: str | None) -> httpx.Response:
             return await client.post("/api/command", json={"type": "manage_scene", **kwargs})
 
