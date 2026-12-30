@@ -9,7 +9,6 @@ from transport.legacy.unity_connection import get_unity_connection_pool, UnityCo
 from services.tools import register_all_tools
 from core.telemetry import record_milestone, record_telemetry, MilestoneType, RecordType, get_package_version
 from services.resources import register_all_resources
-from services.state.external_changes_scanner import external_changes_scanner
 from transport.plugin_registry import PluginRegistry
 from transport.plugin_hub import PluginHub
 from transport.models import SessionDetails
@@ -173,17 +172,6 @@ def _recover_reset_self_pipe(loop: asyncio.AbstractEventLoop, context: dict[str,
     loop.default_exception_handler(context)
 
 
-async def _monitor_tcp_watchers() -> None:
-    # TCP has no WebSocket disconnect callback. Also cover idle servers
-    # that receive no more requests after an editor is closed.
-    while True:
-        await asyncio.sleep(60)
-        try:
-            await external_changes_scanner.retire_missing_tcp()
-        except Exception:
-            logger.warning("Could not check TCP editor availability", exc_info=True)
-
-
 @asynccontextmanager
 async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
     """Handle server startup and shutdown."""
@@ -316,9 +304,6 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
             }
         )).start()
 
-    monitor = None
-    if (config.transport_mode or "stdio").lower() == "stdio":
-        monitor = asyncio.create_task(_monitor_tcp_watchers())
     try:
         # Yield shared state for lifespan consumers (e.g., middleware)
         yield {
@@ -326,10 +311,6 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
             "plugin_registry": _plugin_registry,
         }
     finally:
-        if monitor is not None:
-            monitor.cancel()
-            await asyncio.gather(monitor, return_exceptions=True)
-        external_changes_scanner.close_all()
         if _plugin_registry:
             _plugin_registry.cancel_quit()
         if _unity_connection_pool:
@@ -626,8 +607,16 @@ def create_mcp_server(project_scoped_tools: bool) -> FastMCP:
                     )
                     return JSONResponse(result.model_dump())
 
-                # Send command to Unity
-                result = await PluginHub.send_command(session_id, command_type, params)
+                try:
+                    result = await PluginHub.send_command(session_id, command_type, params)
+                except asyncio.TimeoutError:
+                    # A waiting CLI can recheck a running job, but must never replay run_tests.
+                    if command_type != "get_test_job":
+                        raise
+                    return JSONResponse(
+                        {"success": False, "error": "Unity timed out returning test job status."},
+                        status_code=503,
+                    )
                 return JSONResponse(result)
 
             except Exception as e:
@@ -1008,7 +997,6 @@ Examples:
             "UNITY_MCP_HTTP_HOST") or parsed_url.hostname or "127.0.0.1"
         port = args.http_port or _env_port or parsed_url.port or 8080
         logger.info(f"Starting FastMCP with HTTP transport on {host}:{port}")
-        external_changes_scanner.configure_http_roots(host, args.pidfile)
         if not _managed_http_token():
             mcp.run(transport=transport, host=host, port=port)
             return

@@ -155,7 +155,7 @@ def dirty_edit(transport, monkeypatch):
         "unity": {"instance_id": "Game@aaaa"}, "assets": {"external_changes_dirty": True},
         "advice": {"ready_for_tools": True},
     }}
-    state = ExternalChangesState(dirty=True)
+    state = ExternalChangesState(dirty=True, last_seen_mtime_ns=1)
     monkeypatch.setitem(mod.external_changes_scanner._states, "Game@aaaa", state)
     return state
 
@@ -174,6 +174,22 @@ async def test_preflight_retries_only_a_failed_dispatch(target, transport, dirty
 
     await mod.refresh_unity(target, compile="request")
     assert send.await_count == attempts + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope, reply", [
+    ("scripts", {"success": False, "data": {"reason": "response_timeout"}}),
+    ("scripts", {"success": True, "data": {"compile_requested": True}}),
+    ("all", {"success": True, "data": {"refresh_triggered": False}}),
+])
+async def test_skipped_import_leaves_assets_for_next_preflight(target, transport, dirty_edit, scope, reply):
+    send, _ = transport
+    send.side_effect = [reply, COMPILE_START]
+    await mod.refresh_unity(target, scope=scope, compile="request", wait_for_ready=False)
+    assert dirty_edit.dirty and dirty_edit.pending_refreshes == 0
+
+    await preflight(target, refresh_if_dirty=True)
+    assert send.await_count == 2 and not dirty_edit.dirty
 
 
 @pytest.mark.asyncio
@@ -209,16 +225,21 @@ async def test_overlapping_refreshes_release_only_their_own_request(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("late_reply", [COMPILE_START, {"success": False, "error": "dispatch failed"}])
-async def test_late_refresh_cannot_touch_a_new_edit(
-    target, transport, dirty_edit, late_reply,
+async def test_late_refresh_cannot_touch_a_new_edit_with_the_same_mtime(
+    target, transport, dirty_edit, monkeypatch, tmp_path, late_reply,
 ):
     send, _ = transport
+    scanner = mod.external_changes_scanner
+    dirty_edit.project_root = str(tmp_path)
+    monkeypatch.setattr("services.state.external_changes_scanner._in_pytest", lambda: False)
+    monkeypatch.setattr(scanner, "_scan_interval_ms", 0)
+    monkeypatch.setattr(scanner, "_scan_paths_max_mtime_ns", Mock(side_effect=[0, 1]))
 
     async def delayed_reply(*args, **kwargs):
         send.side_effect = None
         await mod.refresh_unity(target, compile="request")
-        assert not dirty_edit.dirty
-        dirty_edit.mark_dirty()
+        await scanner.update_and_get("Game@aaaa")  # Lower baseline after the manual refresh.
+        await scanner.update_and_get("Game@aaaa")  # Restored file has the original mtime.
         return late_reply
 
     send.side_effect = delayed_reply

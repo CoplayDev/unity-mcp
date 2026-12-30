@@ -7,7 +7,7 @@ from typing import Optional, Any
 
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_error, print_success, print_info
-from cli.utils.connection import run_command, handle_unity_errors
+from cli.utils.connection import tool_result, run_command, handle_unity_errors
 from cli.utils.parsers import parse_json_list_or_exit
 
 
@@ -67,20 +67,21 @@ def batch_run(file: str, parallel: bool, fail_fast: bool):
     if fail_fast:
         params["failFast"] = True
 
-    click.echo(f"Executing {len(commands)} commands...")
+    click.echo(f"Executing {len(commands)} commands...", err=config.format == "json")
 
     result = run_command("batch_execute", params, config)
     click.echo(format_output(result, config.format))
 
     if isinstance(result, dict):
-        results = result.get("data", {}).get("results", [])
-        succeeded = sum(1 for r in results if r.get("success"))
+        outcome = tool_result(result)
+        results = (outcome.get("data") or {}).get("results") or []
+        succeeded = sum(1 for r in results if r.get("callSucceeded"))
         failed = len(results) - succeeded
 
-        if failed == 0:
+        if outcome.get("success") and results and succeeded == len(commands) and not failed:
             print_success(
                 f"All {succeeded} commands completed successfully")
-        else:
+        elif results:
             print_info(f"{succeeded} succeeded, {failed} failed")
 
 

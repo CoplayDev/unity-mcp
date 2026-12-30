@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using NUnit.Framework;
+using UnityEditor;
+using MCPForUnity.Runtime.Helpers;
 using UnityEngine;
 using UnityEditorInternal;
 using Newtonsoft.Json.Linq;
@@ -557,29 +559,34 @@ namespace MCPForUnityTests.Editor.Tools
 
         #region Response Structure Tests
 
-        [Test]
-        public void Create_Success_ReturnsInstanceID()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Create_Success_ReturnsSceneInstanceID(bool saveAsPrefab)
         {
-            var p = new JObject
+            string name = $"TestInstanceID_{System.Guid.NewGuid():N}";
+            string path = $"Assets/{name}.prefab";
+            var args = new JObject { ["action"] = "create", ["name"] = name };
+            if (saveAsPrefab)
             {
-                ["action"] = "create",
-                ["name"] = "TestInstanceID"
-            };
+                args["saveAsPrefab"] = true;
+                args["prefabPath"] = path;
+            }
 
-            var result = ManageGameObject.HandleCommand(p);
-            var resultObj = result as JObject ?? JObject.FromObject(result);
-
-            Assert.IsTrue(resultObj.Value<bool>("success"), resultObj.ToString());
-            
-            var data = resultObj["data"];
-            Assert.IsNotNull(data, "Response should include data");
-            
-            // Check that instanceID is returned (case-insensitive check)
-            var instanceID = data["instanceID"]?.Value<int>() ?? data["InstanceID"]?.Value<int>();
-            Assert.IsTrue(instanceID.HasValue && instanceID.Value != 0, 
-                $"Response should include a non-zero instanceID. Data: {data}");
-
-            FindAndTrack("TestInstanceID");
+            try
+            {
+                var reply = JObject.FromObject(ManageGameObject.HandleCommand(args));
+                var created = FindAndTrack(name);
+                Assert.IsTrue(reply.Value<bool>("success"), reply.ToString());
+                Assert.IsNotNull(created);
+                Assert.AreEqual(created.GetInstanceIDCompat(), reply["data"].Value<int>("instanceID"));
+                if (saveAsPrefab)
+                    Assert.AreEqual(path, PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(created));
+            }
+            finally
+            {
+                if (saveAsPrefab)
+                    AssetDatabase.DeleteAsset(path);
+            }
         }
 
         [Test]

@@ -52,8 +52,6 @@ async def preflight(
         # If we cannot determine readiness, fall back to proceeding (tools already contain retry logic).
         return None
 
-    if isinstance(state, dict) and state.get("error") == "instance_mismatch":
-        return MCPResponse(**state)
     if not isinstance(state, dict) or not state.get("success", False):
         # Unknown state; proceed rather than blocking (avoids false positives when Unity is reachable but status isn't).
         return None
@@ -65,31 +63,15 @@ async def preflight(
     # Optional refresh-if-dirty
     if refresh_if_dirty:
         assets = data.get("assets")
-        dirty = assets.get("external_changes_dirty") if isinstance(assets, dict) else None
         instance_id = (data.get("unity") or {}).get("instance_id")
-        if instance_id:
-            from services.state.external_changes_scanner import external_changes_scanner
-            dirty = external_changes_scanner.preflight_dirty(instance_id, dirty)
-            if dirty is None:
-                return _busy("checking_external_changes", 250)
-        if instance_id and dirty is True:
+        if instance_id and isinstance(assets, dict) and assets.get("external_changes_dirty") is True:
             try:
                 from services.tools.refresh_unity import _refresh_unity
-                refreshed = await _refresh_unity(ctx, mode="if_dirty", scope="all", compile="request",
-                                                 wait_for_ready=True, automatic_for=instance_id)
-                if isinstance(refreshed, dict):
-                    refreshed = MCPResponse(**refreshed)
-                if refreshed is not None and not refreshed.success:
-                    return refreshed
-                # A lost reply or another caller's refresh leaves the claim in
-                # place. Do not run against files Unity may not have imported.
-                if external_changes_scanner.refresh_pending(instance_id):
-                    return MCPResponse(
-                        success=False, error="refresh_unconfirmed",
-                        message="Unity has not confirmed import. Run refresh_unity with compile='none' before retrying.",
-                    )
+                await _refresh_unity(ctx, mode="if_dirty", scope="all", compile="request",
+                                     wait_for_ready=True, automatic_for=instance_id)
             except Exception:
-                return _busy("refresh_failed", 250)
+                # Best-effort only; fall through to normal tool dispatch.
+                pass
 
     # Tests running: fail fast for tools that require exclusivity.
     if requires_no_tests:

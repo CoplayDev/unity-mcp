@@ -22,6 +22,7 @@ Apply small text edits to a C# script identified by URI.
     Notes:
         - For method/class operations, use script_apply_edits (safer, structured edits)
         - For pattern-based replacements, consider anchor operations in script_apply_edits
+        - options.preview=true returns normalized ranges without writing or validating the proposed changes
         - Lines, columns are 1-indexed
         - Tabs count as 1 column
 

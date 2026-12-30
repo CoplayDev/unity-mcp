@@ -22,18 +22,12 @@ import services.resources.editor_state as editor_state
 logger = logging.getLogger(__name__)
 
 
-class _EditorMismatch(Exception):
-    """Readiness came from an editor other than the refresh target."""
-
-
 def _in_pytest() -> bool:
     """Return True when running inside pytest to avoid polling unmocked resources."""
     return "PYTEST_CURRENT_TEST" in os.environ
 
 
-async def wait_for_editor_ready(
-    ctx: Context, timeout_s: float = 30.0, *, expected_instance: str | None = None,
-) -> tuple[bool | None, float]:
+async def wait_for_editor_ready(ctx: Context, timeout_s: float = 30.0) -> tuple[bool | None, float]:
     """Poll editor_state until Unity is ready for tool calls.
 
     Returns (ready, elapsed_seconds). None means only a stale snapshot was
@@ -49,14 +43,8 @@ async def wait_for_editor_ready(
         try:
             state_resp = await editor_state.get_editor_state(ctx)
             state = state_resp.model_dump() if hasattr(state_resp, "model_dump") else state_resp
-            if isinstance(state, dict) and state.get("error") == "instance_mismatch":
-                raise _EditorMismatch(expected_instance)
             data = (state or {}).get("data") if isinstance(state, dict) else None
             advice = (data or {}).get("advice") if isinstance(data, dict) else None
-            if expected_instance and isinstance(data, dict):
-                observed = (data.get("unity") or {}).get("instance_id")
-                if observed and observed != expected_instance:
-                    raise _EditorMismatch(observed)
             if isinstance(advice, dict):
                 if advice.get("ready_for_tools") is True:
                     return (True, time.monotonic() - start)
@@ -64,8 +52,6 @@ async def wait_for_editor_ready(
                 # without reporting stale data as a fresh readiness confirmation.
                 if advice.get("blocking_reasons") == ["stale_status"]:
                     return (None, time.monotonic() - start)
-        except _EditorMismatch:
-            raise
         except Exception:
             pass  # not ready yet — keep polling
         await asyncio.sleep(0.25)
@@ -201,32 +187,24 @@ async def refresh_unity(
     return await _refresh_unity(ctx, mode, scope, compile, wait_for_ready)
 
 
-async def _infer_target(ctx: Context) -> str | None:
-    if unity_transport._is_http_transport():
-        from transport.unity_instance_middleware import get_unity_instance_middleware
-        return await get_unity_instance_middleware()._maybe_autoselect_instance(ctx)
-    pool = _legacy_conn.get_unity_connection_pool()
-    try:
-        instances = await asyncio.to_thread(pool.discover_all_instances)
-        return pool._resolve_instance_id(None, instances).id
-    except ConnectionError:
-        return None  # The transport reports the missing or ambiguous editor.
-
-
 async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait_for_ready: bool,
                          *, automatic_for: str | None = None):
     unity_instance = await get_unity_instance_from_context(ctx)
     # Reuse the authenticated request identity before claiming an edit.
     user_id = await get_user_id_from_context(ctx)
-    # An unpinned request keeps one target for dispatch, readiness and
-    # acknowledgement, even if another editor becomes the default meanwhile.
-    target = unity_instance or automatic_for or await _infer_target(ctx)
-    if automatic_for and target != automatic_for:
+    target = unity_instance or automatic_for
+    # Scripts-only requests never import assets, even if the compile reply gets lost.
+    change = external_changes_scanner.pending_change(target) if scope in ("all", "assets") else None
+    # Claim an edit before sending. Manual requests always proceed.
+    if automatic_for and (target != automatic_for or not change or change.pending_refreshes):
         return
-    release_request = external_changes_scanner.begin_refresh(target, automatic=bool(automatic_for))
-    if release_request is None:
-        return
-    revision = external_changes_scanner.revision(target) if target else None
+    if change:
+        revision = change.revision
+        change.pending_refreshes += 1
+
+    def release_request():
+        if change and change.revision == revision:
+            change.pending_refreshes -= 1
 
     params: dict[str, Any] = {
         "mode": mode,
@@ -249,8 +227,8 @@ async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait
         raise
 
     response_dict = response if isinstance(response, dict) else (response.model_dump() if hasattr(response, "model_dump") else response.__dict__)
+    details = response_dict.get("data")
     if not response_dict.get("success", True):
-        details = response_dict.get("data")
         reason = details.get("reason") if isinstance(details, dict) else None
         if reason in ("response_timeout", "session_disconnected"):
             unconfirmed_reason = reason
@@ -263,33 +241,21 @@ async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait
         if not (unconfirmed_reason or legacy_disconnect):
             release_request()
             return MCPResponse(**response_dict)
-        if compile != "request" and not (wait_for_ready and target):
+        if compile != "request" and not (wait_for_ready and unity_instance):
             return MCPResponse(**response_dict)
         recovered_from_disconnect = True
+    elif isinstance(details, dict) and details.get("refresh_triggered") is False:
+        release_request()
+        change = None
 
     # Optional server-side wait loop (defensive): if Unity tool doesn't wait or returns quickly,
     # poll the canonical editor_state resource until ready or timeout.
     ready_confirmed = None
     waited_s = 0.0
-    # Without a target, another editor can become the default during reload.
-    # Its readiness and dirty state belong to that editor.
-    if wait_for_ready and target:
-        # editor_state reads the target from request state. Do not persist an
-        # inferred instance as a session selection.
-        if not unity_instance:
-            await ctx.set_state("unity_instance", target, serializable=False)
-        try:
-            ready_confirmed, waited_s = await wait_for_editor_ready(
-                ctx, timeout_s=60.0, expected_instance=target)
-        except _EditorMismatch:
-            return MCPResponse(
-                success=False,
-                message="A different Unity editor reported readiness. The refresh was not acknowledged.",
-                data={"reason": "instance_mismatch", "expected_instance": target},
-            )
-        finally:
-            if not unity_instance:
-                await ctx.set_state("unity_instance", unity_instance, serializable=False)
+    # Without a request-bound target, another editor can become the default
+    # during reload. Its readiness and dirty state belong to that editor.
+    if wait_for_ready and unity_instance:
+        ready_confirmed, waited_s = await wait_for_editor_ready(ctx, timeout_s=60.0)
 
         # If we timed out without confirming readiness, log and return failure
         if ready_confirmed is False:
@@ -317,16 +283,10 @@ async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait
             },
         )
 
-    # Only a real reply confirms import. Readiness after a lost reply does not,
-    # and Unity skips AssetDatabase.Refresh for scripts-only requests.
-    if not recovered_from_disconnect:
-        result = response_dict.get("data")
-        skipped = isinstance(result, dict) and result.get("refresh_triggered") is False
-        if target and scope in ("assets", "all") and not skipped:
-            external_changes_scanner.clear_dirty(target, revision)
-        # The request finished. If it could not acknowledge the edit (scripts
-        # only, or the watcher is restarting), let the next refresh try.
-        release_request()
+    # A newer edit observed during the wait needs its own refresh.
+    if (change and change.revision == revision and (not recovered_from_disconnect or ready_confirmed)
+            and external_changes_scanner.pending_change(target) is change):
+        external_changes_scanner.clear_dirty(target)
 
     if not wait_for_ready and not recovered_from_disconnect:
         return MCPResponse(**response_dict) if isinstance(response, dict) else response
@@ -349,7 +309,7 @@ async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait
     else:
         message = "Refresh requested; editor readiness was not confirmed."
         data["resulting_state"] = "unknown"
-        if wait_for_ready and not target:
+        if wait_for_ready and not unity_instance:
             data["hint"] = "Select the refreshed Unity instance before checking editor state."
         elif wait_for_ready:
             data["hint"] = "The last editor snapshot was stale. Check editor state if the next call reports Unity is busy."

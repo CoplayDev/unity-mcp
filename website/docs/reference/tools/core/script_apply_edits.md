@@ -13,6 +13,8 @@ description: "Structured C# edits (methods/classes) with safer boundaries - pref
 ## Description
 
 Structured C# edits (methods/classes) with safer boundaries - prefer this over raw text.
+    For regex_replace, replace_range, prepend and append, supply text or replacement.
+    Set options.preview=true for a read-only text diff. Older Editors and structured edits reject previews without writing.
     Best practices:
     - Prefer anchor_* ops for pattern-based insert/replace near stable markers
     - Use replace_method/delete_method for whole-method changes (keeps signatures balanced)
