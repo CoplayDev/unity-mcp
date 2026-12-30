@@ -7,11 +7,15 @@ from typing import Any
 from cli.utils.output import print_error, print_info
 
 
-_JSON_FALLBACK_TOKEN = re.compile(r""" "(?:[^"\\]|\\.)*" | '(?:[^'\\]|\\.)*' | \b(?:True|False)\b """, re.VERBOSE)
+# A lone opening quote must stop the scan rather than restart it at every
+# escaped quote inside the unfinished value.
+_JSON_FALLBACK_TOKEN = re.compile(r""" "(?:[^"\\]|\\.)*" | '(?:[^'\\]|\\.)*' | \b(?:True|False)\b | ['"] """, re.VERBOSE)
 
 
 def _normalize_json_token(match: re.Match[str]) -> str:
     token = match[0]
+    if len(token) == 1:
+        raise json.JSONDecodeError("Unterminated string starting at", match.string, match.start())
     if token.startswith('"'):
         return token
     if token.startswith("'"):

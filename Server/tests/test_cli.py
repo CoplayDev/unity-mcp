@@ -1343,6 +1343,17 @@ class TestBatchCommands:
         assert result.exit_code == 1
         assert "Invalid JSON" in result.output
 
+    @pytest.mark.parametrize("unfinished", [r"'Player\'s hand", r'"The \"Blue\" cube'])
+    def test_batch_inline_reports_unclosed_string_at_start(self, runner, unfinished):
+        prefix = '[{"tool":"manage_gameobject","params":{"name":'
+        with patch("cli.commands.batch.run_command") as run:
+            result = runner.invoke(cli, ["batch", "inline", prefix + unfinished])
+
+        assert result.exit_code == 1
+        assert "Unterminated string" in result.output
+        assert f"char {len(prefix)}" in result.output
+        run.assert_not_called()
+
     def test_batch_template(self, runner):
         """Test generating batch template."""
         result = runner.invoke(cli, ["batch", "template"])
