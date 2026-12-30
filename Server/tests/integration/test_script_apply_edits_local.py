@@ -343,6 +343,8 @@ async def test_old_editor_never_falls_back_to_apply(unity: tuple[AsyncMock, Asyn
 @pytest.mark.parametrize(("edits", "preview"), [
     ([], True), ([METHOD], True), ([APPEND, METHOD], True), ([APPEND], "ture"),
     ([REGEX], False), ([{"op": "replace_range", "startLine": 1, "text": "x"}], False),
+    ([{"op": "anchor_insert", "anchor": "int x;"}], False),
+    ([APPEND, {"op": "anchor_insert", "anchor": "int x;", "text": ""}], False),
     ([APPEND, {**REGEX, "pattern": "missing", "text": ""}], False),
     ([{**REGEX, "pattern": "missing", "text": ""}, METHOD], False),
 ])

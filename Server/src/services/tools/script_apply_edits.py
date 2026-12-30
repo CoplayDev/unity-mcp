@@ -871,10 +871,6 @@ async def script_apply_edits(
                 e.pop(key, None)
             normalized_edits.append(e)
             continue
-        if op == "anchor_insert" and not (e.get("text") or e.get("insert") or e.get("content") or e.get("replacement")):
-            e["op"] = "anchor_delete"
-            normalized_edits.append(e)
-            continue
         normalized_edits.append(e)
 
     edits = normalized_edits
