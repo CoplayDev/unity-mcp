@@ -166,21 +166,6 @@ namespace MCPForUnity.Editor.Services
             AssemblyReloadEvents.beforeAssemblyReload += ReleaseTestRunnerApi;
         }
 
-        /// <summary>
-        /// The service lives in a static field, so a domain reload drops it without Dispose() while
-        /// the HideAndDontSave TestRunnerApi survives. Destroy it first so reloads do not pile up
-        /// orphaned instances. A run in flight is resumed by a new service after the reload
-        /// (see TestJobManager), which creates its own TestRunnerApi.
-        /// </summary>
-        internal void ReleaseTestRunnerApi()
-        {
-            AssemblyReloadEvents.beforeAssemblyReload -= ReleaseTestRunnerApi;
-            if (_testRunnerApi != null)
-            {
-                ScriptableObject.DestroyImmediate(_testRunnerApi);
-            }
-        }
-
         internal void ResumeJobAfterReload(string jobId, string mode)
         {
             if (_runCompletionSource != null || _trackedJobId != null ||
@@ -331,18 +316,29 @@ namespace MCPForUnity.Editor.Services
 
         public void Dispose()
         {
+            ReleaseTestRunnerApi();
+            _operationLock.Dispose();
+        }
+
+        // The native object survives a domain reload. TestJobManager restores active jobs.
+        internal void ReleaseTestRunnerApi()
+        {
+            AssemblyReloadEvents.beforeAssemblyReload -= ReleaseTestRunnerApi;
+            if (_testRunnerApi == null)
+            {
+                return;
+            }
+
             try
             {
-                _testRunnerApi?.UnregisterCallbacks(this);
+                _testRunnerApi.UnregisterCallbacks(this);
             }
             catch
             {
-                // Ignore cleanup errors
+                // Still destroy the native object if the test framework is shutting down.
             }
 
-            ReleaseTestRunnerApi();
-
-            _operationLock.Dispose();
+            ScriptableObject.DestroyImmediate(_testRunnerApi);
         }
 
         #region TestRunnerApi callbacks
