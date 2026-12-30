@@ -182,7 +182,12 @@ MCP for Unity 支持同时开多个 Unity 编辑器实例。想把操作定向�
 
 ## Star 历史
 
-[![Star History Chart](https://star-history.dera.page/svg?repos=CoplayDev/unity-mcp&type=Date)](https://star-history.dera.page/#CoplayDev/unity-mcp&Date)
+<a href="https://www.starhistory.link/CoplayDev/unity-mcp">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://www.starhistory.link/CoplayDev/unity-mcp.svg?style=default&amp;theme=violet">
+    <img alt="CoplayDev/unity-mcp 的 GitHub Star 数量变化趋势" src="https://www.starhistory.link/CoplayDev/unity-mcp.svg?style=light&amp;theme=violet" width="100%">
+  </picture>
+</a>
 
 <details>
 <summary><strong>论文引用</strong></summary>
