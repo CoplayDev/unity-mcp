@@ -311,7 +311,7 @@ async def test_prepend_stays_first_in_empty_file(unity: tuple[AsyncMock, AsyncMo
     read.return_value = {"success": True, "data": {"contents": ""}}
     header = {"op": "prepend", "text": "using System;\n"}
     body = {"op": "append", "text": "class A {}\n"}
-    for edits in ([body, header], [header, body]):
+    for edits in ([body, header], [header, body], [{**body, "op": "prepend"}, header]):
         write.reset_mock()
         await apply(edits)
         assert write.await_args.args[3]["edits"] == [

@@ -509,10 +509,11 @@ def _text_spans(contents: str, edits: list[dict[str, Any]], *, mixed: bool) -> l
         return line, column
 
     eof = position(len(contents))
-    # In an empty file the start and EOF coincide. Keep headers first and retain error indices.
-    indexed = enumerate(edits)
-    ordered = indexed if contents else sorted(indexed, key=lambda item: item[1]["op"] != "prepend")
-    for i, edit in ordered:
+    # When start and EOF coincide, each prepend goes before all earlier inserts.
+    indices = range(len(edits))
+    order = indices if contents else sorted(indices, key=lambda i: -i if edits[i]["op"] == "prepend" else i)
+    for i in order:
+        edit = edits[i]
         op = edit["op"]
         values = [edit[k] for k in ("text", "insert", "content", "replacement") if k in edit]
         if not values or any(not isinstance(v, str) for v in values):
