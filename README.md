@@ -79,7 +79,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Branch off `beta`, not `main`. The full 
 
 ## Star History
 
-[![Star History Chart](https://star-history.dera.page/svg?repos=CoplayDev/unity-mcp&type=Date)](https://star-history.dera.page/#CoplayDev/unity-mcp&Date)
+<a href="https://www.starhistory.link/CoplayDev/unity-mcp">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://www.starhistory.link/CoplayDev/unity-mcp.svg?style=default&amp;theme=violet">
+    <img alt="GitHub stars for CoplayDev/unity-mcp over time" src="https://www.starhistory.link/CoplayDev/unity-mcp.svg?style=light&amp;theme=violet" width="100%">
+  </picture>
+</a>
 
 ## Citation
 
