@@ -245,6 +245,7 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
                     # Try to connect to default instance
                     try:
                         _unity_connection_pool.get_connection()
+                        connection_time_ms = (time.perf_counter() - start_clk) * 1000
                         logger.info(
                             "Connected to default Unity instance on startup")
 
@@ -278,7 +279,7 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
                             RecordType.UNITY_CONNECTION,
                             {
                                 "status": "connected",
-                                "connection_time_ms": (time.perf_counter() - start_clk) * 1000,
+                                "connection_time_ms": connection_time_ms,
                                 "instance_count": len(instances)
                             }
                         ))
@@ -288,8 +289,12 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
                 else:
                     logger.warning("No Unity instances found on startup")
 
-        except ConnectionError as e:
-            logger.warning(f"Could not connect to Unity on startup: {e}")
+        except Exception as e:
+            connection_time_ms = (time.perf_counter() - start_clk) * 1000
+            if isinstance(e, ConnectionError):
+                logger.warning(f"Could not connect to Unity on startup: {e}")
+            else:
+                logger.warning(f"Unexpected error connecting to Unity on startup: {e}")
 
             # Record connection failure (deferred)
             _err_msg = str(e)[:200]
@@ -298,18 +303,7 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
                 {
                     "status": "failed",
                     "error": _err_msg,
-                    "connection_time_ms": (time.perf_counter() - start_clk) * 1000,
-                }
-            ))
-        except Exception as e:
-            logger.warning(f"Unexpected error connecting to Unity on startup: {e}")
-            _err_msg = str(e)[:200]
-            defer_telemetry(lambda: record_telemetry(
-                RecordType.UNITY_CONNECTION,
-                {
-                    "status": "failed",
-                    "error": _err_msg,
-                    "connection_time_ms": (time.perf_counter() - start_clk) * 1000,
+                    "connection_time_ms": connection_time_ms,
                 }
             ))
 
