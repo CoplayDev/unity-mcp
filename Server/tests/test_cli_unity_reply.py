@@ -245,22 +245,15 @@ def test_polling_is_opt_in_and_stops_on_expiry(unity) -> None:
     clock.sleep.assert_called_once()
 
 
-def test_wait_preserves_last_status_across_reload_and_deadline(unity) -> None:
+def test_wait_rechecks_running_job_after_reload_and_read_timeout(unity) -> None:
     running = _ok({"job_id": "j", "status": "running"})
-    unavailable = httpx.Response(503, request=httpx.Request("POST", "http://localhost/api/command"))
-    replies = iter([running, unavailable, {"success": False, "hint": "retry"}, None])
-    with patch("cli.commands.editor.time") as clock:
-        clock.monotonic.return_value = 0
-
-        def answer(*_):
-            reply = next(replies)
-            if reply is unavailable:
-                unavailable.raise_for_status()
-            if reply is None:
-                clock.monotonic.return_value = 7
-                raise httpx.ReadTimeout("deadline")
-            return reply
-
-        result, sent = unity(["-f", "json", "editor", "poll-test", "j", "--wait", "7"], answer)
-    assert result.exit_code == 0 and json.loads(result.stdout) == running
-    assert [r["type"] for r in sent] == ["get_test_job"] * 4
+    done = _ok({"job_id": "j", "status": "succeeded"})
+    request = httpx.Request("POST", "http://localhost/api/command")
+    unavailable = httpx.HTTPStatusError("reloading", request=request, response=httpx.Response(503))
+    replies = MagicMock(side_effect=[
+        running, unavailable, {"success": False, "hint": "retry"}, httpx.ReadTimeout("stall"), done,
+    ])
+    with patch("cli.commands.editor.time.sleep"):
+        result, sent = unity(["-f", "json", "editor", "poll-test", "j", "--wait", "60"], replies)
+    assert result.exit_code == 0 and json.loads(result.stdout) == done
+    assert [r["type"] for r in sent] == ["get_test_job"] * 5

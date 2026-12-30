@@ -428,9 +428,7 @@ def poll_test(job_id: str, wait: int, details: bool, failed_only: bool):
         try:
             reply = get_status(remaining)
         except UnityConnectionError as exc:
-            if exc.is_read_timeout and time.monotonic() >= deadline:
-                break
-            if exc.is_unavailable:
+            if exc.is_read_timeout or exc.is_unavailable:
                 continue
             raise
         status = tool_result(reply)
