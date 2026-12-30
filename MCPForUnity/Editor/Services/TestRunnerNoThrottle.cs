@@ -36,16 +36,20 @@ namespace MCPForUnity.Editor.Services
         private const string SessionKey_PrevInteractionMode = "TestRunnerNoThrottle_PrevInteractionMode";
         private const string SessionKey_SettingsCaptured = "TestRunnerNoThrottle_SettingsCaptured";
 
-        // Keep reference to avoid GC and set HideFlags to avoid serialization issues
-        private static TestRunnerApi _api;
-
         static TestRunnerNoThrottle()
         {
             try
             {
-                _api = ScriptableObject.CreateInstance<TestRunnerApi>();
-                _api.hideFlags = HideFlags.HideAndDontSave;
-                _api.RegisterCallbacks(new TestCallbacks());
+                // Unity keeps the callbacks independently of the API object.
+                var api = ScriptableObject.CreateInstance<TestRunnerApi>();
+                try
+                {
+                    api.RegisterCallbacks(new TestCallbacks());
+                }
+                finally
+                {
+                    ScriptableObject.DestroyImmediate(api);
+                }
 
                 // Check if recovering from domain reload during an active test run
                 if (IsTestRunActive())

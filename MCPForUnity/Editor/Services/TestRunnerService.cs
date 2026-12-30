@@ -163,6 +163,7 @@ namespace MCPForUnity.Editor.Services
             _testRunnerApi = ScriptableObject.CreateInstance<TestRunnerApi>();
             _testRunnerApi.hideFlags = HideFlags.HideAndDontSave;
             _testRunnerApi.RegisterCallbacks(this);
+            AssemblyReloadEvents.beforeAssemblyReload += ReleaseTestRunnerApi;
         }
 
         internal void ResumeJobAfterReload(string jobId, string mode)
@@ -328,21 +329,29 @@ namespace MCPForUnity.Editor.Services
 
         public void Dispose()
         {
+            ReleaseTestRunnerApi();
+            _operationLock.Dispose();
+        }
+
+        // The native object survives a domain reload. TestJobManager restores active jobs.
+        internal void ReleaseTestRunnerApi()
+        {
+            AssemblyReloadEvents.beforeAssemblyReload -= ReleaseTestRunnerApi;
+            if (_testRunnerApi == null)
+            {
+                return;
+            }
+
             try
             {
-                _testRunnerApi?.UnregisterCallbacks(this);
+                _testRunnerApi.UnregisterCallbacks(this);
             }
             catch
             {
-                // Ignore cleanup errors
+                // Still destroy the native object if the test framework is shutting down.
             }
 
-            if (_testRunnerApi != null)
-            {
-                ScriptableObject.DestroyImmediate(_testRunnerApi);
-            }
-
-            _operationLock.Dispose();
+            ScriptableObject.DestroyImmediate(_testRunnerApi);
         }
 
         #region TestRunnerApi callbacks
