@@ -17,6 +17,50 @@ For the canonical changelog with PR links, see [GitHub Releases](https://github.
 
 ## v10.4 series
 
+### [v10.4.1](https://github.com/CoplayDev/unity-mcp/releases/tag/v10.4.1) — 2026-12-30
+
+<details>
+<summary>Show release notes</summary>
+
+## What's Changed
+* chore: sync main (v10.4.0) into beta by @github-actions[bot] in https://github.com/CoplayDev/unity-mcp/pull/1569
+* docs: sync release notes from GitHub Releases by @github-actions[bot] in https://github.com/CoplayDev/unity-mcp/pull/1570
+* docs: update the Unity package install examples for v10.4.0 by @Scriptwonder in https://github.com/CoplayDev/unity-mcp/pull/1571
+* fix: guard TransformHandle against reflection serialization (destroyed-object NRE) by @agudmund in https://github.com/CoplayDev/unity-mcp/pull/1274
+* fix: register undo when deleting GameObjects via manage_gameobject by @Dallon in https://github.com/CoplayDev/unity-mcp/pull/1135
+* fix(server): don't drop the Unity session after the machine sleeps by @KamilDev in https://github.com/CoplayDev/unity-mcp/pull/1546
+* fix(transport): advertise per-call unity_instance in tool schemas and keep it request-scoped by @Knobelboy in https://github.com/CoplayDev/unity-mcp/pull/1521
+* fix(editor): keep Claude Code registered during setup and migration by @Scriptwonder in https://github.com/CoplayDev/unity-mcp/pull/1573
+* chore: update Unity package to beta version 10.4.1-beta.2 by @github-actions[bot] in https://github.com/CoplayDev/unity-mcp/pull/1576
+* fix(stdio): don't probe the editor port while connected to it by @eray-ozdemir in https://github.com/CoplayDev/unity-mcp/pull/1577
+* chore: update Unity package to beta version 10.4.1-beta.3 by @github-actions[bot] in https://github.com/CoplayDev/unity-mcp/pull/1578
+* fix: report refresh_unity as ready once its own wait has confirmed it by @KamilDev in https://github.com/CoplayDev/unity-mcp/pull/1498
+* fix(editor): keep window focus refresh off the main thread by @haranishi in https://github.com/CoplayDev/unity-mcp/pull/1465
+* fix(editor): persist existing OpenCode and OpenClaw HTTP endpoint updates by @Scriptwonder in https://github.com/CoplayDev/unity-mcp/pull/1575
+* chore: update Unity package to beta version 10.4.1-beta.4 by @github-actions[bot] in https://github.com/CoplayDev/unity-mcp/pull/1580
+* fix(server): keep overlapping refresh requests independent for each edit by @Scriptwonder in https://github.com/CoplayDev/unity-mcp/pull/1579
+* chore: update Unity package to beta version 10.4.1-beta.5 by @github-actions[bot] in https://github.com/CoplayDev/unity-mcp/pull/1581
+* fix(tests): keep Unity in the background by default during job polling by @Scriptwonder in https://github.com/CoplayDev/unity-mcp/pull/1582
+* ci: skip duplicate Unity push tests when the same PR commit is running by @Scriptwonder in https://github.com/CoplayDev/unity-mcp/pull/1584
+* test: trim 100 redundant cases and cut repeated Unity fixture work by @Scriptwonder in https://github.com/CoplayDev/unity-mcp/pull/1583
+* chore: update Unity package to beta version 10.4.1-beta.6 by @github-actions[bot] in https://github.com/CoplayDev/unity-mcp/pull/1585
+* fix(tests): prevent cleared jobs from running as their replacements by @Scriptwonder in https://github.com/CoplayDev/unity-mcp/pull/1586
+* fix(stdio): avoid replaying writes when a Unity reply is lost by @Scriptwonder in https://github.com/CoplayDev/unity-mcp/pull/1587
+* chore: update Unity package to beta version 10.4.1-beta.7 by @github-actions[bot] in https://github.com/CoplayDev/unity-mcp/pull/1588
+* fix(stdio): keep independent Unity bridge clients connected by @Scriptwonder in https://github.com/CoplayDev/unity-mcp/pull/1593
+* chore: update Unity package to beta version 10.4.1-beta.8 by @github-actions[bot] in https://github.com/CoplayDev/unity-mcp/pull/1594
+* chore: bump version to 10.4.1 by @github-actions[bot] in https://github.com/CoplayDev/unity-mcp/pull/1595
+
+## New Contributors
+* @agudmund made their first contribution in https://github.com/CoplayDev/unity-mcp/pull/1274
+* @Dallon made their first contribution in https://github.com/CoplayDev/unity-mcp/pull/1135
+* @Knobelboy made their first contribution in https://github.com/CoplayDev/unity-mcp/pull/1521
+* @eray-ozdemir made their first contribution in https://github.com/CoplayDev/unity-mcp/pull/1577
+
+**Full Changelog**: https://github.com/CoplayDev/unity-mcp/compare/v10.4.0...v10.4.1
+
+</details>
+
 ### [v10.4.0](https://github.com/CoplayDev/unity-mcp/releases/tag/v10.4.0) — 2026-12-27
 
 <details>
