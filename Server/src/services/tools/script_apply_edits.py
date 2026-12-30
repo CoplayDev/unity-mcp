@@ -811,7 +811,7 @@ async def script_apply_edits(
             e["anchor"] = e.pop("anchorText")
         if "pattern" in e and "anchor" not in e and e.get("op") and e["op"].startswith("anchor_"):
             e["anchor"] = e.pop("pattern")
-        if "newText" in e and "text" not in e:
+        if "newText" in e and not e.get("text"):
             e["text"] = e.pop("newText")
 
         # CI compatibility (T‑A/T‑E):
@@ -838,8 +838,6 @@ async def script_apply_edits(
             e["startCol"] = _coordinate(start["character"]) + 1
             e["endLine"] = _coordinate(end["line"]) + 1
             e["endCol"] = _coordinate(end["character"]) + 1
-            if "newText" in edit and "text" not in e:
-                e["text"] = edit.get("newText", "")
         return e
 
     normalized_edits: list[dict[str, Any]] = []

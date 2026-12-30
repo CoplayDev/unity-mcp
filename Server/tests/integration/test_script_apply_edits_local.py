@@ -356,3 +356,12 @@ async def test_append_after_eof_insertion_keeps_declaration(unity: tuple[AsyncMo
     await apply([{"op": "regex_replace", "pattern": r"\Z", "text": "", "replacement": "class D {}"}, APPEND])
     assert write.await_args.args[3]["edits"] == [
         {"startLine": 2, "startCol": 1, "endLine": 2, "endCol": 1, "newText": "class D {}\n// end"}]
+
+
+@pytest.mark.asyncio
+async def test_lsp_new_text_survives_empty_text_alias(unity: tuple[AsyncMock, AsyncMock]) -> None:
+    _, write = unity
+    await apply([{"range": {"start": {"line": 0, "character": 28}, "end": {"line": 0, "character": 31}},
+                  "text": "", "newText": "float"}])
+    assert write.await_args.args[3]["edits"] == [
+        {"startLine": 1, "startCol": 29, "endLine": 1, "endCol": 32, "newText": "float"}]
