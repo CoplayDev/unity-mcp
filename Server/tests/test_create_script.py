@@ -25,6 +25,7 @@ def send(monkeypatch):
     ("Assets\\Scripts\\My.cs", "Assets/Scripts"),
     ("Assets\\Scripts/UI\\My.cs", "Assets/Scripts/UI"),
     ("./Assets/My.cs", "Assets"),
+    ("Assets/Generated.cs/Sub Folder/My.cs", "Assets/Generated.cs/Sub Folder"),
 ])
 async def test_create_script_normalizes_the_path(send, path, directory):
     response = await module.create_script(AsyncMock(), path, "class My {}")
@@ -46,12 +47,17 @@ async def test_create_script_rejects_paths_outside_assets(send, path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["Assets/My.cs/", "Assets/My.cs/."])
-async def test_create_script_rejects_directory_suffix(send: AsyncMock, path: str) -> None:
+@pytest.mark.parametrize("path, code", [
+    ("Assets/My.cs/", "bad_extension"),
+    ("Assets/My.cs/.", "bad_extension"),
+    (r"Assets\Generated.CS\My.cs", "bad_path"),
+    ("./Assets/Dir /My.cs", "bad_path"),
+])
+async def test_create_script_rejects_ambiguous_paths(send: AsyncMock, path: str, code: str) -> None:
     response = await module.create_script(AsyncMock(), path, "class My {}")
 
     send.assert_not_called()
-    assert response["code"] == "bad_extension"
+    assert response["code"] == code
 
 
 @pytest.mark.asyncio

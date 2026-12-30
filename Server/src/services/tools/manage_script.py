@@ -412,6 +412,9 @@ async def create_script(
         return {"success": False, "code": "bad_path", "message": "path must include a script file name."}
     if not path.lower().endswith(".cs"):
         return {"success": False, "code": "bad_extension", "message": "script file must end with .cs."}
+    # ManageScript trims the directory and treats a trailing .cs as a filename.
+    if directory.lower().endswith(".cs") or directory != directory.rstrip():
+        return {"success": False, "code": "bad_path", "message": "Parent directory must not end in .cs or whitespace."}
     params: dict[str, Any] = {
         "action": "create",
         "name": name,
