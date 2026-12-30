@@ -9,6 +9,7 @@ import json
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from click.testing import CliRunner
 
@@ -197,3 +198,62 @@ def test_save_prefab_skips_component_writes_to_legacy_asset_ids(unity) -> None:
     assert len(sent) == 1
     assert json.loads(result.stdout) == reply
     assert "Skipped components" in result.stderr
+
+
+@pytest.mark.parametrize("command", ["script", "code"])
+def test_read_line_range_is_text_only(unity, command: str) -> None:
+    source = _ok({"contents": "a\r\nb\r\n\rd\n"})
+    args = [command, "read", "Assets/P.cs", "-s", "2", "-n", "2"]
+    result, sent = unity(args, lambda *_: source)
+    assert result.stdout == "b\n\n"
+    assert sent[0]["params"] == {"action": "read", "name": "P", "path": "Assets"}
+    result, _ = unity(["-f", "json", *args], lambda *_: source)
+    assert json.loads(result.stdout) == source
+    result, _ = unity([*args[:3], "-s", "5"], lambda *_: source)
+    assert result.exit_code == 0 and result.stdout == ""
+    result, sent = unity([*args[:3], "-n", "0"], lambda *_: source)
+    assert result.exit_code == 2 and not sent
+
+
+def test_wait_starts_one_job_and_polls_until_done(unity) -> None:
+    running = _ok({"job_id": "j", "status": "running"})
+    done = _ok({"job_id": "j", "status": "succeeded"})
+    with patch("cli.commands.editor.time") as clock:
+        clock.monotonic.return_value = 0
+
+        def advance(seconds):
+            clock.monotonic.return_value += seconds
+
+        clock.sleep.side_effect = advance
+        result, sent = unity(["-f", "json", "editor", "tests", "--wait", "2", "--failed-only"],
+                             lambda *_: running if clock.monotonic() < 1.25 else done)
+    assert [r["type"] for r in sent] == ["run_tests", "get_test_job", "get_test_job"]
+    assert all(r["params"] == {"job_id": "j", "include_failed_tests": True} for r in sent[1:])
+    assert json.loads(result.stdout) == done
+    assert "Test job started: j" in result.stderr
+
+
+def test_polling_is_opt_in_and_stops_on_expiry(unity) -> None:
+    running = _ok({"job_id": "j", "status": "running"})
+    for args in (["poll-test", "j"], ["tests", "--async", "--wait", "5"]):
+        result, sent = unity(["-f", "json", "editor", *args], lambda *_: running)
+        assert len(sent) == 1 and json.loads(result.stdout) == running
+    with patch("cli.commands.editor.time") as clock:
+        clock.monotonic.side_effect = [0, 0.1, 5]
+        result, sent = unity(["editor", "poll-test", "j", "--wait", "5"], lambda *_: running)
+    assert result.exit_code == 0 and len(sent) == 1
+    clock.sleep.assert_called_once()
+
+
+def test_wait_rechecks_running_job_after_reload_and_read_timeout(unity) -> None:
+    running = _ok({"job_id": "j", "status": "running"})
+    done = _ok({"job_id": "j", "status": "succeeded"})
+    request = httpx.Request("POST", "http://localhost/api/command")
+    unavailable = httpx.HTTPStatusError("reloading", request=request, response=httpx.Response(503))
+    replies = MagicMock(side_effect=[
+        running, unavailable, {"success": False, "hint": "retry"}, httpx.ReadTimeout("stall"), done,
+    ])
+    with patch("cli.commands.editor.time.sleep"):
+        result, sent = unity(["-f", "json", "editor", "poll-test", "j", "--wait", "60"], replies)
+    assert result.exit_code == 0 and json.loads(result.stdout) == done
+    assert [r["type"] for r in sent] == ["get_test_job"] * 5

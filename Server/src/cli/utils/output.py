@@ -2,6 +2,8 @@
 
 import json
 import sys
+from io import StringIO
+from itertools import islice
 from typing import Any
 
 import click
@@ -28,13 +30,21 @@ def format_output(data: Any, format_type: str = "text") -> str:
         return format_as_text(data)
 
 
-def format_read_output(reply: dict[str, Any], format_type: str) -> str:
-    """Only text mode prints raw source for script and shader reads."""
+def print_read_output(reply: dict[str, Any], format_type: str,
+                      start_line: int | None = None, line_count: int | None = None) -> None:
+    """Apply line ranges only to text output. Leave other formats unchanged."""
     outcome = tool_result(reply)
     data = outcome.get("data")
-    if format_type == "text" and outcome.get("success") and isinstance(data, dict) and "contents" in data:
-        return data["contents"]
-    return format_output(reply, format_type)
+    contents = data.get("contents") if isinstance(data, dict) else None
+    if format_type != "text" or not outcome.get("success") or not isinstance(contents, str):
+        click.echo(format_output(reply, format_type))
+    elif start_line or line_count:
+        start = (start_line or 1) - 1
+        stop = start + line_count if line_count else None
+        lines = islice(StringIO(contents, newline=None), start, stop)
+        click.echo("".join(lines), nl=False)
+    else:
+        click.echo(contents)
 
 
 def format_as_json(data: Any) -> str:

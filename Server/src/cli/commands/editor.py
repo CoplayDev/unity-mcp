@@ -1,6 +1,7 @@
 """Editor CLI commands."""
 
 import sys
+import time
 import click
 from typing import Optional, Any
 
@@ -311,9 +312,9 @@ def execute_menu(menu_path: str):
 )
 @click.option(
     "--wait", "-w",
-    type=int,
-    default=None,
-    help="Wait up to N seconds for completion (default: no wait)."
+    type=click.IntRange(min=0),
+    default=0,
+    help="Poll for up to N seconds (default: no wait)."
 )
 @click.option(
     "--details",
@@ -331,7 +332,7 @@ def execute_menu(menu_path: str):
     help="Clear an orphaned running job that is blocking new runs, instead of starting a run."
 )
 @handle_unity_errors
-def run_tests(mode: str, async_mode: bool, wait: Optional[int], details: bool, failed_only: bool, clear_stuck: bool):
+def run_tests(mode: str, async_mode: bool, wait: int, details: bool, failed_only: bool, clear_stuck: bool):
     """Run Unity tests.
 
     \b
@@ -350,8 +351,6 @@ def run_tests(mode: str, async_mode: bool, wait: Optional[int], details: bool, f
         return
 
     params: dict[str, Any] = {"mode": mode}
-    if wait is not None:
-        params["wait_timeout"] = wait
     if details:
         params["include_details"] = True
     if failed_only:
@@ -359,14 +358,17 @@ def run_tests(mode: str, async_mode: bool, wait: Optional[int], details: bool, f
 
     result = run_command("run_tests", params, config)
 
-    # For async mode, just show job ID
     outcome = tool_result(result)
-    if async_mode and config.format == "text" and outcome.get("success"):
-        job_id = (outcome.get("data") or {}).get("job_id")
-        if job_id:
-            click.echo(f"Test job started: {job_id}")
-            print_info("Poll with: unity-mcp editor poll-test " + job_id)
-            return
+    data = outcome.get("data") or {}
+    job_id = data.get("job_id") if outcome.get("success") else None
+    if job_id and async_mode and config.format == "text":
+        click.echo(f"Test job started: {job_id}")
+        print_info("Poll with: unity-mcp editor poll-test " + job_id)
+        return
+    if job_id and wait and not async_mode and data.get("status") == "running":
+        click.echo(f"Test job started: {job_id}", err=True)
+        return click.get_current_context().invoke(
+            poll_test, job_id=job_id, wait=wait, details=details, failed_only=failed_only)
 
     click.echo(format_output(result, config.format))
 
@@ -375,9 +377,9 @@ def run_tests(mode: str, async_mode: bool, wait: Optional[int], details: bool, f
 @click.argument("job_id")
 @click.option(
     "--wait", "-w",
-    type=int,
-    default=30,
-    help="Wait up to N seconds for completion (default: 30)."
+    type=click.IntRange(min=0),
+    default=0,
+    help="Poll for up to N seconds (default: no wait)."
 )
 @click.option(
     "--details",
@@ -402,17 +404,39 @@ def poll_test(job_id: str, wait: int, details: bool, failed_only: bool):
     config = get_config()
 
     params: dict[str, Any] = {"job_id": job_id}
-    if wait:
-        params["wait_timeout"] = wait
     if details:
         params["include_details"] = True
     if failed_only:
         params["include_failed_tests"] = True
 
-    result = run_command("get_test_job", params, config)
-    click.echo(format_output(result, config.format))
+    def get_status(remaining: float):
+        return run_command("get_test_job", params, config, timeout=min(config.timeout, remaining))
 
+    deadline = time.monotonic() + wait
+    result = get_status(wait or config.timeout)
     outcome = tool_result(result)
+    while wait and outcome.get("success") and (outcome.get("data") or {}).get("status") == "running":
+        # Leave half a second for a final query instead of sleeping until expiry.
+        delay = min(2.0, deadline - time.monotonic() - 0.5)
+        if delay <= 0:
+            break
+        time.sleep(delay)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        # During a reload keep the last snapshot. Only repeat the read, never run_tests.
+        try:
+            reply = get_status(remaining)
+        except UnityConnectionError as exc:
+            if exc.is_read_timeout or exc.is_unavailable:
+                continue
+            raise
+        status = tool_result(reply)
+        if not status.get("success") and status.get("hint") == "retry":
+            continue
+        result, outcome = reply, status
+
+    click.echo(format_output(result, config.format))
     if outcome.get("success") and config.format == "text":
         data = outcome.get("data") or {}
         status = data.get("status")

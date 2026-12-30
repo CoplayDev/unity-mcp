@@ -6,7 +6,7 @@ import click
 from typing import Optional, Any
 
 from cli.utils.config import get_config
-from cli.utils.output import format_output, format_read_output, print_error, print_success
+from cli.utils.output import format_output, print_read_output, print_error, print_success
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.parsers import parse_json_list_or_exit
 from cli.utils.confirmation import confirm_destructive_action
@@ -87,14 +87,14 @@ def create(name: str, path: str, script_type: str, namespace: Optional[str], con
 @click.option(
     "--start-line", "-s",
     default=None,
-    type=int,
-    help="Starting line number (1-based)."
+    type=click.IntRange(min=1),
+    help="First line of text output (1-based)."
 )
 @click.option(
     "--line-count", "-n",
     default=None,
-    type=int,
-    help="Number of lines to read."
+    type=click.IntRange(min=1),
+    help="Maximum lines of text output."
 )
 @handle_unity_errors
 def read(path: str, start_line: Optional[int], line_count: Optional[int]):
@@ -115,13 +115,8 @@ def read(path: str, start_line: Optional[int], line_count: Optional[int]):
         "path": directory,
     }
 
-    if start_line:
-        params["startLine"] = start_line
-    if line_count:
-        params["lineCount"] = line_count
-
     result = run_command("manage_script", params, config)
-    click.echo(format_read_output(result, config.format))
+    print_read_output(result, config.format, start_line, line_count)
 
 
 @script.command("delete")

@@ -14,7 +14,14 @@ from cli.utils.config import get_config, CLIConfig
 
 class UnityConnectionError(Exception):
     """Raised when connection to Unity fails."""
-    pass
+
+    @property
+    def is_read_timeout(self) -> bool:
+        return isinstance(self.__cause__, httpx.ReadTimeout)
+
+    @property
+    def is_unavailable(self) -> bool:
+        return isinstance(self.__cause__, httpx.HTTPStatusError) and self.__cause__.response.status_code == 503
 
 
 def tool_result(reply: dict[str, Any]) -> dict[str, Any]:
@@ -93,7 +100,7 @@ async def send_command(
     command_type: str,
     params: Dict[str, Any],
     config: Optional[CLIConfig] = None,
-    timeout: Optional[int] = None,
+    timeout: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Send a command to Unity via the MCP HTTP server.
 
@@ -140,15 +147,15 @@ async def send_command(
             f"Make sure the server is running and Unity is connected.\n"
             f"Error: {e}"
         )
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as e:
         raise UnityConnectionError(
             f"Connection to Unity timed out after {timeout or cfg.timeout}s. "
             f"Unity may be busy or unresponsive."
-        )
+        ) from e
     except httpx.HTTPStatusError as e:
         raise UnityConnectionError(
             f"HTTP error from server: {e.response.status_code} - {e.response.text}"
-        )
+        ) from e
     except Exception as e:
         raise UnityConnectionError(f"Unexpected error: {e}")
 
@@ -157,7 +164,7 @@ def run_command(
     command_type: str,
     params: Dict[str, Any],
     config: Optional[CLIConfig] = None,
-    timeout: Optional[int] = None,
+    timeout: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Synchronous wrapper for send_command.
 
