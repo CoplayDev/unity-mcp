@@ -40,7 +40,7 @@ _READ_ACTIONS = {
     "manage_physics": ("ping", "get_settings", "get_collision_matrix", "get_rigidbody"),
     "manage_prefabs": ("get_info", "get_hierarchy"),
     "manage_scene": ("get_hierarchy", "get_active", "get_build_settings", "get_loaded_scenes"),
-    "manage_script": ("read", "get_sha", "validate"),
+    "manage_script": ("read", "get_sha", "validate", "preview_text_edits"),
     "manage_shader": ("read",),
     "manage_sprite": ("get_info",),
     "manage_ui": ("read", "get_visual_tree", "list"),

@@ -1,6 +1,10 @@
 import base64
+import difflib
 import hashlib
 import re
+from bisect import bisect_right
+from io import StringIO
+from itertools import islice
 from typing import Annotated, Any, Union
 
 from fastmcp import Context
@@ -9,7 +13,7 @@ from mcp.types import ToolAnnotations
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 from services.tools.refresh_unity import send_mutation, verify_edit_by_sha
-from services.tools.utils import parse_json_payload
+from services.tools.utils import coerce_bool, parse_json_payload
 from transport.unity_transport import send_with_unity_instance
 from transport.legacy.unity_connection import async_send_command_with_retry
 
@@ -375,88 +379,6 @@ def _is_in_string_context(text: str, position: int) -> bool:
     return False
 
 
-async def _apply_edits_locally(original_text: str, edits: list[dict[str, Any]]) -> str:
-    text = original_text
-    for edit in edits or []:
-        op = (
-            (edit.get("op")
-             or edit.get("operation")
-             or edit.get("type")
-             or edit.get("mode")
-             or "")
-            .strip()
-            .lower()
-        )
-
-        if not op:
-            allowed = "anchor_insert, prepend, append, replace_range, regex_replace"
-            raise RuntimeError(
-                f"op is required; allowed: {allowed}. Use 'op' (aliases accepted: type/mode/operation)."
-            )
-
-        if op == "prepend":
-            prepend_text = edit.get("text", "")
-            text = (prepend_text if prepend_text.endswith(
-                "\n") else prepend_text + "\n") + text
-        elif op == "append":
-            append_text = edit.get("text", "")
-            if not text.endswith("\n"):
-                text += "\n"
-            text += append_text
-            if not text.endswith("\n"):
-                text += "\n"
-        elif op == "anchor_insert":
-            anchor = edit.get("anchor", "")
-            position = (edit.get("position") or "before").lower()
-            insert_text = edit.get("text", "")
-            flags = re.MULTILINE | (
-                re.IGNORECASE if edit.get("ignore_case") else 0)
-
-            # Find the best match using improved heuristics
-            match = _find_best_anchor_match(
-                anchor, text, flags, bool(edit.get("prefer_last", True)))
-            if not match:
-                if edit.get("allow_noop", True):
-                    continue
-                raise RuntimeError(f"anchor not found: {anchor}")
-            idx = match.start() if position == "before" else match.end()
-            text = text[:idx] + insert_text + text[idx:]
-        elif op == "replace_range":
-            start_line = int(edit.get("startLine", 1))
-            start_col = int(edit.get("startCol", 1))
-            end_line = int(edit.get("endLine", start_line))
-            end_col = int(edit.get("endCol", 1))
-            replacement = edit.get("text", "")
-            lines = text.splitlines(keepends=True)
-            max_line = len(lines) + 1  # 1-based, exclusive end
-            if (start_line < 1 or end_line < start_line or end_line > max_line
-                    or start_col < 1 or end_col < 1):
-                raise RuntimeError("replace_range out of bounds")
-
-            def index_of(line: int, col: int) -> int:
-                if line <= len(lines):
-                    return sum(len(l) for l in lines[: line - 1]) + (col - 1)
-                return sum(len(l) for l in lines)
-            a = index_of(start_line, start_col)
-            b = index_of(end_line, end_col)
-            text = text[:a] + replacement + text[b:]
-        elif op == "regex_replace":
-            pattern = edit.get("pattern", "")
-            repl = edit.get("replacement", "")
-            # Translate $n backrefs (our input) to Python \g<n>
-            repl_py = re.sub(r"\$(\d+)", r"\\g<\1>", repl)
-            count = int(edit.get("count", 0))  # 0 = replace all
-            flags = re.MULTILINE
-            if edit.get("ignore_case"):
-                flags |= re.IGNORECASE
-            text = re.sub(pattern, repl_py, text, count=count, flags=flags)
-        else:
-            allowed = "anchor_insert, prepend, append, replace_range, regex_replace"
-            raise RuntimeError(
-                f"unknown edit op: {op}; allowed: {allowed}. Use 'op' (aliases accepted: type/mode/operation).")
-    return text
-
-
 def _find_best_anchor_match(pattern: str, text: str, flags: int, prefer_last: bool = True):
     """
     Find the best anchor match using improved heuristics.
@@ -568,18 +490,91 @@ def _find_best_closing_brace_match(matches, text: str):
     return best_match
 
 
-def _infer_class_name(script_name: str) -> str:
-    # Default to script name as class name (common Unity pattern)
-    return (script_name or "").strip()
+def _coordinate(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError("Expected an integer line or column.")
+    return int(value)
 
 
-def _extract_code_after(keyword: str, request: str) -> str:
-    # Deprecated with NL removal; retained as no-op for compatibility
-    idx = request.lower().find(keyword)
-    if idx >= 0:
-        return request[idx + len(keyword):].strip()
-    return ""
-# Removed _is_structurally_balanced - validation now handled by C# side using Unity's compiler services
+def _text_spans(contents: str, edits: list[dict[str, Any]], *, mixed: bool) -> list[dict[str, Any]]:
+    """Build all spans against one snapshot, before dispatching any writes."""
+    starts = [0, *(m.end() for m in re.finditer(r"\r\n|\r|\n", contents))]
+    spans = []
+    tail: list[str] = []
+
+    def position(index: int) -> tuple[int, int]:
+        line = bisect_right(starts, index)
+        # C# counts UTF-16 code units.
+        column = len(contents[starts[line - 1]:index].encode("utf-16-le")) // 2 + 1
+        return line, column
+
+    eof = position(len(contents))
+    # When start and EOF coincide, each prepend goes before all earlier inserts.
+    indices = range(len(edits))
+    order = indices if contents else sorted(indices, key=lambda i: -i if edits[i]["op"] == "prepend" else i)
+    for i in order:
+        edit = edits[i]
+        op = edit["op"]
+        values = [edit[k] for k in ("text", "insert", "content", "replacement") if k in edit]
+        if not values or any(not isinstance(v, str) for v in values):
+            raise ValueError(f"{op} requires text or replacement. Use an empty string for deletion.")
+        value = next((v for v in values if v), "")
+        if op == "append":
+            sl, sc = el, ec = eof
+        elif op == "prepend":
+            sl = sc = el = ec = 1
+        elif op == "replace_range":
+            sl, sc, el, ec = (_coordinate(edit[key]) for key in ("startLine", "startCol", "endLine", "endCol"))
+            if min(sl, sc, el, ec) < 1:
+                raise ValueError("replace_range requires positive, one-based lines and columns.")
+        elif op == "regex_replace":
+            pattern = edit.get("pattern")
+            if not pattern:
+                raise ValueError("regex_replace requires a pattern.")
+            flags = re.MULTILINE | (re.IGNORECASE if edit.get("ignore_case") else 0)
+            # Preserve the existing first-match rule for mixed batches.
+            match = re.search(pattern, contents, flags) if mixed else _find_best_anchor_match(pattern, contents, flags)
+            if not match:
+                raise LookupError(f"regex_replace did not match at text edit {i}.")
+            value = re.sub(r"\$(\d+)", lambda group: match.group(int(group[1])) or "", value)
+            start, end = match.span()
+            # A Unity position cannot split CRLF. Include the entire pair and
+            # restore the part outside the match, including zero-width matches.
+            if contents[start - 1:start + 1] == "\r\n":
+                start -= 1
+                value = "\r" + value
+            if contents[end - 1:end + 1] == "\r\n":
+                end += 1
+                value += "\n"
+            sl, sc = position(start)
+            el, ec = position(end)
+        else:
+            raise ValueError(f"Unsupported text edit: {op}")
+        # Equal-position inserts are applied in reverse by Unity. Coalesce all
+        # insertions at EOF, including a range or regex followed by an append.
+        if (sl, sc) == (el, ec) == eof:
+            if op == "append" and not (tail[-1] if tail else contents).endswith("\n"):
+                tail.append("\n")
+            if value:
+                tail.append(value)
+        else:
+            spans.append({"startLine": sl, "startCol": sc, "endLine": el, "endCol": ec, "newText": value})
+
+    if tail:
+        line, col = eof
+        spans.append({"startLine": line, "startCol": col, "endLine": line, "endCol": col, "newText": "".join(tail)})
+    return spans
+
+
+def _preview_diff(before: str, after: str) -> str:
+    # Match Unity's CR, LF and CRLF boundaries without translating the line endings.
+    diff = difflib.unified_diff(StringIO(before, newline="").readlines(), StringIO(after, newline="").readlines(),
+                                fromfile="before", tofile="after")
+    lines = list(islice(diff, 2001))
+    if len(lines) > 2000:
+        lines[-1] = "... (diff truncated) ...\n"
+    return "".join(line if line.endswith(("\r", "\n")) else line + "\n\\ No newline at end of file\n"
+                   for line in lines)
 
 
 def _normalize_script_locator(name: str, path: str) -> tuple[str, str]:
@@ -642,7 +637,11 @@ def _normalize_script_locator(name: str, path: str) -> tuple[str, str]:
 def _with_norm(resp: dict[str, Any] | Any, edits: list[dict[str, Any]], routing: str | None = None) -> dict[str, Any] | Any:
     if not isinstance(resp, dict):
         return resp
-    data = resp.setdefault("data", {})
+    if resp.get("data") is None:
+        resp["data"] = {}
+    data = resp["data"]
+    if not isinstance(data, dict):
+        return resp
     data.setdefault("normalizedEdits", edits)
     if routing:
         data["routing"] = routing
@@ -673,6 +672,8 @@ def _err(code: str, message: str, *, expected: dict[str, Any] | None = None, rew
     unity_target="manage_script",
     description=(
         """Structured C# edits (methods/classes) with safer boundaries - prefer this over raw text.
+    For regex_replace, replace_range, prepend and append, supply text or replacement.
+    Set options.preview=true for a read-only text diff. Older Editors and structured edits reject previews without writing.
     Best practices:
     - Prefer anchor_* ops for pattern-based insert/replace near stable markers
     - Use replace_method/delete_method for whole-method changes (keeps signatures balanced)
@@ -745,6 +746,14 @@ async def script_apply_edits(
     if not isinstance(edits, list):
         return {"success": False, "message": f"Edits must be a list or JSON string of a list, got {type(edits)}"}
 
+    if not edits or not all(isinstance(edit, dict) for edit in edits):
+        return _err("invalid_edits", "Provide a non-empty list of edit objects.")
+    options = dict(options or {})
+    raw_preview = options.get("preview", False)
+    preview = coerce_bool(raw_preview)
+    if preview is None or (not isinstance(raw_preview, str) and raw_preview not in (True, False)):
+        return _err("invalid_preview", "options.preview must be a boolean.")
+
     # Normalize locator first so downstream calls target the correct script file.
     name, path = _normalize_script_locator(name, path)
     # Normalize unsupported or aliased ops to known structured/text paths
@@ -808,8 +817,11 @@ async def script_apply_edits(
             e["anchor"] = e.pop("anchorText")
         if "pattern" in e and "anchor" not in e and e.get("op") and e["op"].startswith("anchor_"):
             e["anchor"] = e.pop("pattern")
-        if "newText" in e and "text" not in e:
+        if "newText" in e and not e.get("text"):
             e["text"] = e.pop("newText")
+        # Unity prefers even an empty text field over the supplied replacement.
+        if op in ("anchor_insert", "anchor_replace") and e.get("text") == "" and e.get("replacement"):
+            del e["text"]
 
         # CI compatibility (T‑A/T‑E):
         # Accept method-anchored anchor_insert and upgrade to insert_method
@@ -827,21 +839,22 @@ async def script_apply_edits(
         # LSP-like range edit -> replace_range
         if "range" in e and isinstance(e["range"], dict):
             rng = e.pop("range")
-            start = rng.get("start", {})
-            end = rng.get("end", {})
+            start = rng["start"]
+            end = rng["end"]
             # Convert 0-based to 1-based line/col
             e["op"] = "replace_range"
-            e["startLine"] = int(start.get("line", 0)) + 1
-            e["startCol"] = int(start.get("character", 0)) + 1
-            e["endLine"] = int(end.get("line", 0)) + 1
-            e["endCol"] = int(end.get("character", 0)) + 1
-            if "newText" in edit and "text" not in e:
-                e["text"] = edit.get("newText", "")
+            e["startLine"] = _coordinate(start["line"]) + 1
+            e["startCol"] = _coordinate(start["character"]) + 1
+            e["endLine"] = _coordinate(end["line"]) + 1
+            e["endCol"] = _coordinate(end["character"]) + 1
         return e
 
     normalized_edits: list[dict[str, Any]] = []
     for raw in edits or []:
-        e = _unwrap_and_alias(raw)
+        try:
+            e = _unwrap_and_alias(raw)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return _err("invalid_edit", "Invalid operation or incomplete LSP range.")
         op = (e.get("op") or e.get("operation") or e.get(
             "type") or e.get("mode") or "").strip().lower()
 
@@ -856,27 +869,17 @@ async def script_apply_edits(
             continue
         if op in ("regex_delete",):
             e["op"] = "regex_replace"
-            e.setdefault("text", "")
-            normalized_edits.append(e)
-            continue
-        if op == "regex_replace" and ("replacement" not in e):
-            if "text" in e:
-                e["replacement"] = e.get("text", "")
-            elif "insert" in e or "content" in e:
-                e["replacement"] = e.get(
-                    "insert") or e.get("content") or ""
-        if op == "anchor_insert" and not (e.get("text") or e.get("insert") or e.get("content") or e.get("replacement")):
-            e["op"] = "anchor_delete"
+            e["text"] = ""
+            for key in ("replacement", "insert", "content"):
+                e.pop(key, None)
             normalized_edits.append(e)
             continue
         normalized_edits.append(e)
 
     edits = normalized_edits
-    normalized_for_echo = edits
-
     # Validate required fields and produce machine-parsable hints
     def error_with_hint(message: str, expected: dict[str, Any], suggestion: dict[str, Any]) -> dict[str, Any]:
-        return _err("missing_field", message, expected=expected, rewrite=suggestion, normalized=normalized_for_echo)
+        return _err("missing_field", message, expected=expected, rewrite=suggestion, normalized=edits)
 
     for e in edits or []:
         op = e.get("op", "")
@@ -940,429 +943,99 @@ async def script_apply_edits(
                     {"edits[0].text": "/* comment */\n"}
                 )
 
-    # Decide routing: structured vs text vs mixed
-    STRUCT = {"replace_class", "delete_class", "replace_method", "delete_method",
-              "insert_method", "anchor_delete", "anchor_replace", "anchor_insert"}
-    TEXT = {"prepend", "append", "replace_range", "regex_replace"}
-    ops_set = {(e.get("op") or "").lower() for e in edits or []}
-    all_struct = ops_set.issubset(STRUCT)
-    all_text = ops_set.issubset(TEXT)
-    mixed = not (all_struct or all_text)
+    structured = {"replace_class", "delete_class", "replace_method", "delete_method",
+                  "insert_method", "anchor_delete", "anchor_replace", "anchor_insert"}
+    text_ops = {"prepend", "append", "replace_range", "regex_replace"}
+    supported = structured | text_ops
+    for edit in edits:
+        if edit.get("op") not in supported:
+            return _err("unsupported_op", f"Unsupported edit operation: {edit.get('op')}")
+    struct_edits = [edit for edit in edits if edit["op"] in structured]
+    text_edits = [edit for edit in edits if edit["op"] in text_ops]
+    if preview and struct_edits:
+        return _err("preview_unsupported", "Only text operations can be previewed. Nothing was written.")
 
-    # If everything is structured (method/class/anchor ops), forward directly to Unity's structured editor.
-    if all_struct:
-        # Get pre-edit SHA for disconnect verification
-        pre_sha = None
+    target = {"name": name, "path": path, "namespace": namespace, "scriptType": script_type}
+    routing = "structured" if struct_edits else "text"
+    if struct_edits and text_edits:
+        routing = "mixed/text-first"
+
+    async def read(params: dict[str, Any]) -> dict[str, Any]:
+        response = await send_with_unity_instance(
+            async_send_command_with_retry, unity_instance, "manage_script", {**target, **params})
+        return dict(response)
+
+    if text_edits:
+        source = await read({"action": "read"})
+        if not source.get("success"):
+            return source
+        data = source.get("data") or (source.get("result") or {}).get("data") or {}
+        contents = data.get("contents")
+        if contents is None and data.get("contentsEncoded") and data.get("encodedContents"):
+            contents = base64.b64decode(data["encodedContents"]).decode("utf-8")
+        if not isinstance(contents, str):
+            return _err("read_failed", "No contents returned from Unity read.")
+
         try:
-            sha_resp = await async_send_command_with_retry(
-                "manage_script", {"action": "get_sha", "name": name, "path": path},
-                instance_id=unity_instance,
-            )
-            if isinstance(sha_resp, dict) and sha_resp.get("success"):
-                pre_sha = (sha_resp.get("data") or {}).get("sha256")
+            spans = _text_spans(contents, text_edits, mixed=bool(struct_edits))
+        except re.error as exc:
+            return _err("bad_regex", f"Invalid regex pattern: {exc}", normalized=edits, routing=routing)
+        except KeyError as exc:
+            return _err("missing_field", f"Missing range coordinate {exc}.", normalized=edits, routing=routing)
+        except (TypeError, ValueError, IndexError) as exc:
+            return _err("conversion_failed", str(exc), normalized=edits, routing=routing)
+        except LookupError as exc:
+            return _err("no_spans", str(exc), normalized=edits, routing=routing)
+
+        params = {
+            "edits": spans,
+            "precondition_sha256": hashlib.sha256(contents.encode("utf-8")).hexdigest(),
+        }
+        if preview:
+            # Never send a mutation with a preview flag. Older Editors ignore that flag.
+            if not spans:
+                return _with_norm({"success": True, "data": {"diff": ""}}, edits, routing)
+            response = await read({"action": "preview_text_edits", **params})
+            if not response.get("success"):
+                error = str(response.get("error") or response.get("message") or "")
+                if "Unknown action" in error:
+                    return _err("preview_unsupported", "Update the Unity package to preview text edits. Nothing was written.")
+                return response
+            proposed = (response.get("data") or {}).get("contents")
+            if not isinstance(proposed, str):
+                return _err("preview_failed", "Unity returned no preview contents.")
+            return _with_norm({"success": True, "message": "Preview only. Syntax is checked on apply.",
+                               "data": {"diff": _preview_diff(contents, proposed)}}, edits, routing)
+
+        if spans:
+            # A changed SHA alone cannot prove our edit succeeded after a lost reply.
+            response = await send_mutation(ctx, unity_instance, "manage_script", {
+                **target, **params, "action": "apply_text_edits",
+                "options": {"refresh": options.get("refresh", "debounced"),
+                            "validate": options.get("validate", "standard"),
+                            "applyMode": "atomic" if len(spans) > 1 else options.get("applyMode", "sequential")},
+            })
+            response = dict(response)
+            if not struct_edits or not response.get("success"):
+                return _with_norm(response, edits, routing)
+        elif not struct_edits:
+            return _with_norm({"success": True, "data": {"no_op": True}}, edits, routing)
+
+    options.setdefault("refresh", "debounced" if text_edits else "immediate")
+    pre_sha = None
+    if not text_edits:
+        try:
+            sha_resp = await read({"action": "get_sha"})
+            pre_sha = (sha_resp.get("data") or {}).get("sha256")
         except Exception:
             pass
-        opts2 = dict(options or {})
-        # For structured edits, prefer immediate refresh to avoid missed reloads when Editor is unfocused
-        opts2.setdefault("refresh", "immediate")
-        params_struct: dict[str, Any] = {
-            "action": "edit",
-            "name": name,
-            "path": path,
-            "namespace": namespace,
-            "scriptType": script_type,
-            "edits": edits,
-            "options": opts2,
-        }
 
-        async def _verify():
-            if await verify_edit_by_sha(unity_instance, name, path, pre_sha):
-                return {"success": True, "message": "Edit applied (verified after domain reload)."}
-            return None
-
-        resp_struct = await send_mutation(ctx, unity_instance, "manage_script", params_struct, verify_after_disconnect=_verify)
-        return _with_norm(resp_struct if isinstance(resp_struct, dict) else {"success": False, "message": str(resp_struct)}, normalized_for_echo, routing="structured")
-
-    # 1) read from Unity
-    read_resp = await async_send_command_with_retry("manage_script", {
-        "action": "read",
-        "name": name,
-        "path": path,
-        "namespace": namespace,
-        "scriptType": script_type,
-    }, instance_id=unity_instance)
-    if not isinstance(read_resp, dict) or not read_resp.get("success"):
-        return read_resp if isinstance(read_resp, dict) else {"success": False, "message": str(read_resp)}
-
-    data = read_resp.get("data") or read_resp.get(
-        "result", {}).get("data") or {}
-    contents = data.get("contents")
-    if contents is None and data.get("contentsEncoded") and data.get("encodedContents"):
-        contents = base64.b64decode(
-            data["encodedContents"]).decode("utf-8")
-    if contents is None:
-        return {"success": False, "message": "No contents returned from Unity read."}
-
-    # Optional preview/dry-run: apply locally and return diff without writing
-    preview = bool((options or {}).get("preview"))
-
-    # If we have a mixed batch (TEXT + STRUCT), apply text first with precondition, then structured
-    if mixed:
-        text_edits = [e for e in edits or [] if (
-            e.get("op") or "").lower() in TEXT]
-        struct_edits = [e for e in edits or [] if (
-            e.get("op") or "").lower() in STRUCT]
-        try:
-            base_text = contents
-
-            def line_col_from_index(idx: int) -> tuple[int, int]:
-                line = base_text.count("\n", 0, idx) + 1
-                last_nl = base_text.rfind("\n", 0, idx)
-                col = (idx - (last_nl + 1)) + \
-                    1 if last_nl >= 0 else idx + 1
-                return line, col
-
-            at_edits: list[dict[str, Any]] = []
-            for e in text_edits:
-                opx = (e.get("op") or e.get("operation") or e.get(
-                    "type") or e.get("mode") or "").strip().lower()
-                text_field = e.get("text") or e.get("insert") or e.get(
-                    "content") or e.get("replacement") or ""
-                if opx == "anchor_insert":
-                    anchor = e.get("anchor") or ""
-                    position = (e.get("position") or "after").lower()
-                    flags = re.MULTILINE | (
-                        re.IGNORECASE if e.get("ignore_case") else 0)
-                    try:
-                        # Use improved anchor matching logic
-                        m = _find_best_anchor_match(
-                            anchor, base_text, flags, prefer_last=True)
-                    except Exception as ex:
-                        return _with_norm(_err("bad_regex", f"Invalid anchor regex: {ex}", normalized=normalized_for_echo, routing="mixed/text-first", extra={"hint": "Escape parentheses/braces or use a simpler anchor."}), normalized_for_echo, routing="mixed/text-first")
-                    if not m:
-                        return _with_norm({"success": False, "code": "anchor_not_found", "message": f"anchor not found: {anchor}"}, normalized_for_echo, routing="mixed/text-first")
-                    idx = m.start() if position == "before" else m.end()
-                    # Normalize insertion to avoid jammed methods
-                    text_field_norm = text_field
-                    if not text_field_norm.startswith("\n"):
-                        text_field_norm = "\n" + text_field_norm
-                    if not text_field_norm.endswith("\n"):
-                        text_field_norm = text_field_norm + "\n"
-                    sl, sc = line_col_from_index(idx)
-                    at_edits.append(
-                        {"startLine": sl, "startCol": sc, "endLine": sl, "endCol": sc, "newText": text_field_norm})
-                    # do not mutate base_text when building atomic spans
-                elif opx == "replace_range":
-                    if all(k in e for k in ("startLine", "startCol", "endLine", "endCol")):
-                        at_edits.append({
-                            "startLine": int(e.get("startLine", 1)),
-                            "startCol": int(e.get("startCol", 1)),
-                            "endLine": int(e.get("endLine", 1)),
-                            "endCol": int(e.get("endCol", 1)),
-                            "newText": text_field
-                        })
-                    else:
-                        return _with_norm(_err("missing_field", "replace_range requires startLine/startCol/endLine/endCol", normalized=normalized_for_echo, routing="mixed/text-first"), normalized_for_echo, routing="mixed/text-first")
-                elif opx == "regex_replace":
-                    pattern = e.get("pattern") or ""
-                    try:
-                        regex_obj = re.compile(pattern, re.MULTILINE | (
-                            re.IGNORECASE if e.get("ignore_case") else 0))
-                    except Exception as ex:
-                        return _with_norm(_err("bad_regex", f"Invalid regex pattern: {ex}", normalized=normalized_for_echo, routing="mixed/text-first", extra={"hint": "Escape special chars or prefer structured delete for methods."}), normalized_for_echo, routing="mixed/text-first")
-                    m = regex_obj.search(base_text)
-                    if not m:
-                        continue
-                    # Expand $1, $2... in replacement using this match
-
-                    def _expand_dollars(rep: str, _m=m) -> str:
-                        return re.sub(r"\$(\d+)", lambda g: _m.group(int(g.group(1))) or "", rep)
-                    repl = _expand_dollars(text_field)
-                    sl, sc = line_col_from_index(m.start())
-                    el, ec = line_col_from_index(m.end())
-                    at_edits.append(
-                        {"startLine": sl, "startCol": sc, "endLine": el, "endCol": ec, "newText": repl})
-                    # do not mutate base_text when building atomic spans
-                elif opx in ("prepend", "append"):
-                    if opx == "prepend":
-                        sl, sc = 1, 1
-                        at_edits.append(
-                            {"startLine": sl, "startCol": sc, "endLine": sl, "endCol": sc, "newText": text_field})
-                        # prepend can be applied atomically without local mutation
-                    else:
-                        # Insert at true EOF position (handles both \n and \r\n correctly)
-                        eof_idx = len(base_text)
-                        sl, sc = line_col_from_index(eof_idx)
-                        new_text = ("\n" if not base_text.endswith(
-                            "\n") else "") + text_field
-                        at_edits.append(
-                            {"startLine": sl, "startCol": sc, "endLine": sl, "endCol": sc, "newText": new_text})
-                        # do not mutate base_text when building atomic spans
-                else:
-                    return _with_norm(_err("unknown_op", f"Unsupported text edit op: {opx}", normalized=normalized_for_echo, routing="mixed/text-first"), normalized_for_echo, routing="mixed/text-first")
-
-            sha = hashlib.sha256(base_text.encode("utf-8")).hexdigest()
-            if at_edits:
-                params_text: dict[str, Any] = {
-                    "action": "apply_text_edits",
-                    "name": name,
-                    "path": path,
-                    "namespace": namespace,
-                    "scriptType": script_type,
-                    "edits": at_edits,
-                    "precondition_sha256": sha,
-                    "options": {"refresh": (options or {}).get("refresh", "debounced"), "validate": (options or {}).get("validate", "standard"), "applyMode": ("atomic" if len(at_edits) > 1 else (options or {}).get("applyMode", "sequential"))}
-                }
-                async def _verify_text():
-                    if await verify_edit_by_sha(unity_instance, name, path, sha):
-                        return {"success": True, "message": "Text edits applied (verified after domain reload)."}
-                    return None
-
-                resp_text = await send_mutation(ctx, unity_instance, "manage_script", params_text, verify_after_disconnect=_verify_text)
-                if not (isinstance(resp_text, dict) and resp_text.get("success")):
-                    return _with_norm(resp_text if isinstance(resp_text, dict) else {"success": False, "message": str(resp_text)}, normalized_for_echo, routing="mixed/text-first")
-        except Exception as e:
-            return _with_norm({"success": False, "message": f"Text edit conversion failed: {e}"}, normalized_for_echo, routing="mixed/text-first")
-
-        if struct_edits:
-            opts2 = dict(options or {})
-            # Prefer debounced background refresh unless explicitly overridden
-            opts2.setdefault("refresh", "debounced")
-            params_struct: dict[str, Any] = {
-                "action": "edit",
-                "name": name,
-                "path": path,
-                "namespace": namespace,
-                "scriptType": script_type,
-                "edits": struct_edits,
-                "options": opts2
-            }
-            async def _verify_struct():
-                if await verify_edit_by_sha(unity_instance, name, path, sha):
-                    return {"success": True, "message": "Edit applied (verified after domain reload)."}
-                return None
-
-            resp_struct = await send_mutation(ctx, unity_instance, "manage_script", params_struct, verify_after_disconnect=_verify_struct)
-            return _with_norm(resp_struct if isinstance(resp_struct, dict) else {"success": False, "message": str(resp_struct)}, normalized_for_echo, routing="mixed/text-first")
-
-        return _with_norm({"success": True, "message": "Applied text edits (no structured ops)"}, normalized_for_echo, routing="mixed/text-first")
-
-    # If the edits are text-ops, prefer sending them to Unity's apply_text_edits with precondition
-    # so header guards and validation run on the C# side.
-    # Supported conversions: anchor_insert, replace_range, regex_replace (first match only).
-    text_ops = {(e.get("op") or e.get("operation") or e.get("type") or e.get(
-        "mode") or "").strip().lower() for e in (edits or [])}
-    structured_kinds = {"replace_class", "delete_class",
-                        "replace_method", "delete_method", "insert_method", "anchor_insert"}
-    if not text_ops.issubset(structured_kinds):
-        # Convert to apply_text_edits payload
-        try:
-            base_text = contents
-
-            def line_col_from_index(idx: int) -> tuple[int, int]:
-                # 1-based line/col against base buffer
-                line = base_text.count("\n", 0, idx) + 1
-                last_nl = base_text.rfind("\n", 0, idx)
-                col = (idx - (last_nl + 1)) + \
-                    1 if last_nl >= 0 else idx + 1
-                return line, col
-
-            at_edits: list[dict[str, Any]] = []
-            for e in edits or []:
-                op = (e.get("op") or e.get("operation") or e.get(
-                    "type") or e.get("mode") or "").strip().lower()
-                # aliasing for text field
-                text_field = e.get("text") or e.get(
-                    "insert") or e.get("content") or ""
-                if op == "anchor_insert":
-                    anchor = e.get("anchor") or ""
-                    position = (e.get("position") or "after").lower()
-                    # Use improved anchor matching logic with helpful errors, honoring ignore_case
-                    try:
-                        flags = re.MULTILINE | (
-                            re.IGNORECASE if e.get("ignore_case") else 0)
-                        m = _find_best_anchor_match(
-                            anchor, base_text, flags, prefer_last=True)
-                    except Exception as ex:
-                        return _with_norm(_err("bad_regex", f"Invalid anchor regex: {ex}", normalized=normalized_for_echo, routing="text", extra={"hint": "Escape parentheses/braces or use a simpler anchor."}), normalized_for_echo, routing="text")
-                    if not m:
-                        return _with_norm({"success": False, "code": "anchor_not_found", "message": f"anchor not found: {anchor}"}, normalized_for_echo, routing="text")
-                    idx = m.start() if position == "before" else m.end()
-                    # Normalize insertion newlines
-                    if text_field and not text_field.startswith("\n"):
-                        text_field = "\n" + text_field
-                    if text_field and not text_field.endswith("\n"):
-                        text_field = text_field + "\n"
-                    sl, sc = line_col_from_index(idx)
-                    at_edits.append({
-                        "startLine": sl,
-                        "startCol": sc,
-                        "endLine": sl,
-                        "endCol": sc,
-                        "newText": text_field or ""
-                    })
-                    # Do not mutate base buffer when building an atomic batch
-                elif op == "replace_range":
-                    # Directly forward if already in line/col form
-                    if "startLine" in e:
-                        at_edits.append({
-                            "startLine": int(e.get("startLine", 1)),
-                            "startCol": int(e.get("startCol", 1)),
-                            "endLine": int(e.get("endLine", 1)),
-                            "endCol": int(e.get("endCol", 1)),
-                            "newText": text_field
-                        })
-                    else:
-                        # If only indices provided, skip (we don't support index-based here)
-                        return _with_norm({"success": False, "code": "missing_field", "message": "replace_range requires startLine/startCol/endLine/endCol"}, normalized_for_echo, routing="text")
-                elif op == "regex_replace":
-                    pattern = e.get("pattern") or ""
-                    repl = text_field
-                    flags = re.MULTILINE | (
-                        re.IGNORECASE if e.get("ignore_case") else 0)
-                    # Early compile for clearer error messages
-                    try:
-                        regex_obj = re.compile(pattern, flags)
-                    except Exception as ex:
-                        return _with_norm(_err("bad_regex", f"Invalid regex pattern: {ex}", normalized=normalized_for_echo, routing="text", extra={"hint": "Escape special chars or prefer structured delete for methods."}), normalized_for_echo, routing="text")
-                    # Use smart anchor matching for consistent behavior with anchor_insert
-                    m = _find_best_anchor_match(
-                        pattern, base_text, flags, prefer_last=True)
-                    if not m:
-                        continue
-                    # Expand $1, $2... backrefs in replacement using the first match (consistent with mixed-path behavior)
-
-                    def _expand_dollars(rep: str, _m=m) -> str:
-                        return re.sub(r"\$(\d+)", lambda g: _m.group(int(g.group(1))) or "", rep)
-                    repl_expanded = _expand_dollars(repl)
-                    # Let C# side handle validation using Unity's built-in compiler services
-                    sl, sc = line_col_from_index(m.start())
-                    el, ec = line_col_from_index(m.end())
-                    at_edits.append({
-                        "startLine": sl,
-                        "startCol": sc,
-                        "endLine": el,
-                        "endCol": ec,
-                        "newText": repl_expanded
-                    })
-                    # Do not mutate base buffer when building an atomic batch
-                else:
-                    return _with_norm({"success": False, "code": "unsupported_op", "message": f"Unsupported text edit op for server-side apply_text_edits: {op}"}, normalized_for_echo, routing="text")
-
-            if not at_edits:
-                return _with_norm({"success": False, "code": "no_spans", "message": "No applicable text edit spans computed (anchor not found or zero-length)."}, normalized_for_echo, routing="text")
-
-            sha = hashlib.sha256(base_text.encode("utf-8")).hexdigest()
-            params: dict[str, Any] = {
-                "action": "apply_text_edits",
-                "name": name,
-                "path": path,
-                "namespace": namespace,
-                "scriptType": script_type,
-                "edits": at_edits,
-                "precondition_sha256": sha,
-                "options": {
-                    "refresh": (options or {}).get("refresh", "debounced"),
-                    "validate": (options or {}).get("validate", "standard"),
-                    "applyMode": ("atomic" if len(at_edits) > 1 else (options or {}).get("applyMode", "sequential"))
-                }
-            }
-            async def _verify_text_only():
-                if await verify_edit_by_sha(unity_instance, name, path, sha):
-                    return {"success": True, "message": "Edit applied (verified after domain reload)."}
-                return None
-
-            resp = await send_mutation(ctx, unity_instance, "manage_script", params, verify_after_disconnect=_verify_text_only)
-            return _with_norm(
-                resp if isinstance(resp, dict)
-                else {"success": False, "message": str(resp)},
-                normalized_for_echo,
-                routing="text",
-            )
-        except Exception as e:
-            return _with_norm({"success": False, "code": "conversion_failed", "message": f"Edit conversion failed: {e}"}, normalized_for_echo, routing="text")
-
-    # For regex_replace, honor preview consistently: if preview=true, always return diff without writing.
-    # If confirm=false (default) and preview not requested, return diff and instruct confirm=true to apply.
-    if "regex_replace" in text_ops and (preview or not (options or {}).get("confirm")):
-        try:
-            preview_text = _apply_edits_locally(contents, edits)
-            import difflib
-            diff = list(difflib.unified_diff(contents.splitlines(
-            ), preview_text.splitlines(), fromfile="before", tofile="after", n=2))
-            if len(diff) > 800:
-                diff = diff[:800] + ["... (diff truncated) ..."]
-            if preview:
-                return {"success": True, "message": "Preview only (no write)", "data": {"diff": "\n".join(diff), "normalizedEdits": normalized_for_echo}}
-            return _with_norm({"success": False, "message": "Preview diff; set options.confirm=true to apply.", "data": {"diff": "\n".join(diff)}}, normalized_for_echo, routing="text")
-        except Exception as e:
-            return _with_norm({"success": False, "code": "preview_failed", "message": f"Preview failed: {e}"}, normalized_for_echo, routing="text")
-    # 2) apply edits locally (only if not text-ops)
-    try:
-        new_contents = _apply_edits_locally(contents, edits)
-    except Exception as e:
-        return {"success": False, "message": f"Edit application failed: {e}"}
-
-    # Short-circuit no-op edits to avoid false "applied" reports downstream
-    if new_contents == contents:
-        return _with_norm({
-            "success": True,
-            "message": "No-op: contents unchanged",
-            "data": {"no_op": True, "evidence": {"reason": "identical_content"}}
-        }, normalized_for_echo, routing="text")
-
-    if preview:
-        # Produce a compact unified diff limited to small context
-        import difflib
-        a = contents.splitlines()
-        b = new_contents.splitlines()
-        diff = list(difflib.unified_diff(
-            a, b, fromfile="before", tofile="after", n=3))
-        # Limit diff size to keep responses small
-        if len(diff) > 2000:
-            diff = diff[:2000] + ["... (diff truncated) ..."]
-        return {"success": True, "message": "Preview only (no write)", "data": {"diff": "\n".join(diff), "normalizedEdits": normalized_for_echo}}
-
-    # 3) update to Unity
-    # Default refresh/validate for natural usage on text path as well
-    options = dict(options or {})
-    options.setdefault("validate", "standard")
-    options.setdefault("refresh", "debounced")
-
-    # Compute the SHA of the current file contents for the precondition
-    old_lines = contents.splitlines(keepends=True)
-    end_line = len(old_lines) + 1  # 1-based exclusive end
-    sha = hashlib.sha256(contents.encode("utf-8")).hexdigest()
-
-    # Apply a whole-file text edit rather than the deprecated 'update' action
-    params = {
-        "action": "apply_text_edits",
-        "name": name,
-        "path": path,
-        "namespace": namespace,
-        "scriptType": script_type,
-        "edits": [
-            {
-                "startLine": 1,
-                "startCol": 1,
-                "endLine": end_line,
-                "endCol": 1,
-                "newText": new_contents,
-            }
-        ],
-        "precondition_sha256": sha,
-        "options": options or {"validate": "standard", "refresh": "debounced"},
-    }
-
-    async def _verify_write():
-        if await verify_edit_by_sha(unity_instance, name, path, sha):
+    async def verify() -> dict[str, Any] | None:
+        if await verify_edit_by_sha(unity_instance, name, path, pre_sha):
             return {"success": True, "message": "Edit applied (verified after domain reload)."}
         return None
 
-    write_resp = await send_mutation(ctx, unity_instance, "manage_script", params, verify_after_disconnect=_verify_write)
-    return _with_norm(
-        write_resp if isinstance(write_resp, dict)
-        else {"success": False, "message": str(write_resp)},
-        normalized_for_echo,
-        routing="text",
-    )
+    response = await send_mutation(ctx, unity_instance, "manage_script", {
+        **target, "action": "edit", "edits": struct_edits, "options": options,
+    }, verify_after_disconnect=verify if pre_sha else None)
+    return _with_norm(dict(response), edits, routing)
