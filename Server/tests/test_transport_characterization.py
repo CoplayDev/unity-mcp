@@ -1041,20 +1041,15 @@ class TestPluginHubCommandRouting:
         assert PluginHub.FAST_FAIL_TIMEOUT == 2.0
 
     @pytest.mark.asyncio
-    async def test_send_command_respects_requested_timeout(self, configured_plugin_hub):
-        """
-        Current behavior: If params contain timeout_seconds or timeoutSeconds,
-        use max(COMMAND_TIMEOUT, requested) clamped to [1, 3600] seconds.
-        """
-        # This is validated in the send_command method
-        # The actual timeout handling uses asyncio.wait_for with server_wait_s
-        # Verify timeout calculation logic
-        params = {"timeout_seconds": 100}
+    async def test_send_command_respects_requested_timeout(self, configured_plugin_hub, mock_websocket):
+        with (
+            patch.object(PluginHub, "_get_connection", return_value=mock_websocket),
+            patch("transport.plugin_hub.asyncio.wait_for", return_value={"success": True}) as wait_for,
+        ):
+            await PluginHub.send_command("session", "run_tests", {"timeout_seconds": 100})
 
-        # In send_command, this would be used as:
-        # unity_timeout_s = max(30, 100) = 100
-        # server_wait_s = max(30, 100 + 5) = 105
-        assert True  # This is implicit in send_command implementation
+        assert mock_websocket.send_json.await_args.args[0]["timeout"] == 100
+        assert wait_for.await_args.kwargs["timeout"] == 105
 
 
 # ============================================================================

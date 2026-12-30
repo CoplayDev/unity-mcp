@@ -219,7 +219,20 @@ namespace MCPForUnity.Editor.Services
                 throw new InvalidOperationException("A recovered Unity test run is still in progress.");
             }
 
+            // A timeout or clear_stuck can replace this job while it waits for the runner.
+            string jobId = TestJobManager.CurrentJobId;
             await _operationLock.WaitAsync().ConfigureAwait(true);
+            if (jobId != TestJobManager.CurrentJobId)
+            {
+                // The previous callback may have left the busy flag for this queued job.
+                if (!TestJobManager.HasRunningJob && TestRunStatus.IsRunning)
+                {
+                    TestRunStatus.MarkFinished();
+                }
+                _operationLock.Release();
+                throw new OperationCanceledException("The queued test job is no longer current.");
+            }
+
             Task<TestRunResult> runTask;
             bool adjustedPlayModeOptions = false;
             bool originalEnterPlayModeOptionsEnabled = false;
@@ -251,7 +264,7 @@ namespace MCPForUnity.Editor.Services
                 }
 
                 _leafResults.Clear();
-                _trackedJobId = TestJobManager.CurrentJobId;
+                _trackedJobId = jobId;
                 _runCompletionSource = new TaskCompletionSource<TestRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
                 // Mark running immediately so readiness snapshots reflect the busy state even before callbacks fire.
                 TestRunStatus.MarkStarted(mode);

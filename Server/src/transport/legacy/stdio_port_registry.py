@@ -38,9 +38,12 @@ class StdioPortRegistry:
             return list(self._instances.values())
 
     def get_instance(self, instance_id: str | None) -> UnityInstanceInfo | None:
-        instances = self.get_instances()
         if instance_id:
+            # A port can change owners during backoff. Resolve the latest owner
+            # without opening a probe socket just before the real connection.
+            instances = PortDiscovery.discover_all_unity_instances(probe=False)
             return next((inst for inst in instances if inst.id == instance_id), None)
+        instances = self.get_instances()
         if not instances:
             return None
 
@@ -54,6 +57,8 @@ class StdioPortRegistry:
         instance = self.get_instance(instance_id)
         if instance and isinstance(instance.port, int):
             return instance.port
+        if instance_id:
+            raise ConnectionError(f"Unity instance {instance_id!r} is unavailable")
         return PortDiscovery.discover_unity_port()
 
     def clear(self) -> None:

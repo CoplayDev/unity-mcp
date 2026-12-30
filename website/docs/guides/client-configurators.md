@@ -269,6 +269,14 @@ The base `JsonFileMcpConfigurator`:
 
 Only override these methods if your client has constraints that cannot be expressed via `McpClient` flags.
 
+When the window refreshes, it runs `CheckStatus(false)`, `GetConfigPath`, `GetManualSnippet` and
+`GetInstallationSteps` on a worker thread, using a copy of your configurator. Unity APIs such as
+`EditorPrefs` fail there. In an override, use the base class members `UseHttpTransport`, `RpcUrl`,
+`CurrentTransport`, `UvxCommandParts` and `GetUvxPathOrError()` instead of `HttpEndpointUtility`,
+`AssetPathUtility` or `MCPServiceLocator`. If the check reports an outdated entry, the window then
+calls `CheckStatus(true)` on the main thread so the entry can be updated. CLI-managed clients are
+only checked. Methods that another package overrides are called on the main thread.
+
 ### 5. Verify in Unity
 
 After adding your configurator class:

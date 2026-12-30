@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using MCPForUnity.Editor.Clients;
+using MCPForUnity.Editor.Clients.Configurators;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
@@ -58,6 +59,13 @@ namespace MCPForUnity.Editor.Services
                 }
                 try
                 {
+                    // These clients have no v7 entry to migrate.
+                    if (legacyMigration && configurator is OpenCodeConfigurator or OpenClawConfigurator)
+                    {
+                        summary.SkippedCount++;
+                        continue;
+                    }
+
                     if (legacyMigration && configurator is CodexMcpConfigurator codex)
                     {
                         // v7 wrote only the user file. StartupConfigRewrite cannot
@@ -90,6 +98,14 @@ namespace MCPForUnity.Editor.Services
                             }
                             else
                                 summary.SkippedCount++;
+                            continue;
+                        }
+                    }
+                    else if (configurator is ClaudeCliMcpConfigurator claude)
+                    {
+                        if (!claude.RegisterIfNeeded(legacyMigration))
+                        {
+                            summary.SkippedCount++;
                             continue;
                         }
                     }

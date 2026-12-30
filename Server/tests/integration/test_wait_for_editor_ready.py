@@ -62,8 +62,8 @@ async def test_timeout_returns_false(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stale_only_treated_as_ready(monkeypatch):
-    """If the only blocking reason is stale_status, consider ready."""
+async def test_stale_only_returns_without_confirmation(monkeypatch):
+    """A stale idle snapshot should neither time out nor confirm readiness."""
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
 
     from services.tools import refresh_unity as mod
@@ -75,7 +75,7 @@ async def test_stale_only_treated_as_ready(monkeypatch):
 
     ctx = DummyContext()
     ready, elapsed = await mod.wait_for_editor_ready(ctx, timeout_s=5.0)
-    assert ready is True
+    assert ready is None
 
 
 @pytest.mark.asyncio
@@ -199,41 +199,52 @@ async def test_send_mutation_retries_on_reloading_rejection(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_send_mutation_calls_verify_on_connection_lost(monkeypatch):
-    """Connection lost triggers verify callback."""
-    from services.tools import refresh_unity as mod
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("read_error,deleted", [
+    ("Script not found at 'Assets/Reload.cs'.", True),
+    ("Failed to read script 'Assets/Reload.cs': file is in use", False),
+])
+async def test_delete_after_disconnect_requires_missing_script(
+    monkeypatch: pytest.MonkeyPatch, legacy: bool, read_error: str, deleted: bool,
+) -> None:
+    from unittest.mock import AsyncMock
+    from services.tools.manage_script import delete_script, manage_script
+    from transport import unity_transport
+    from transport.legacy import unity_connection
 
-    async def fake_send(*args, **kwargs):
-        return {"success": False, "error": "Connection closed before reading expected bytes"}
+    lost = {"success": False, "error": "Connection closed before reading expected bytes"}
+    send = AsyncMock(side_effect=[lost, {"success": False, "error": read_error}])
+    monkeypatch.setattr(unity_transport.config, "transport_mode", "stdio")
+    monkeypatch.setattr(unity_connection, "async_send_command_with_retry", send)
 
-    monkeypatch.setattr(mod.unity_transport, "send_with_unity_instance", fake_send)
-
-    verify_called = False
-
-    async def fake_verify():
-        nonlocal verify_called
-        verify_called = True
-        return {"success": True, "message": "Verified!"}
-
-    ctx = DummyContext()
-    resp = await send_mutation(ctx, None, "manage_script", {}, verify_after_disconnect=fake_verify)
-    assert verify_called
-    assert resp == {"success": True, "message": "Verified!"}
+    if legacy:
+        result = await manage_script(DummyContext(), action="delete", name="Reload", path="Assets")
+    else:
+        result = await delete_script(DummyContext(), uri="Assets/Reload.cs")
+    assert [call.args[1]["action"] for call in send.await_args_list] == ["delete", "read"]
+    assert result["success"] is deleted
+    if not deleted:
+        assert result == lost
 
 
 @pytest.mark.asyncio
-async def test_send_mutation_keeps_error_when_verify_returns_none(monkeypatch):
-    """When verify callback returns None, original error is preserved."""
+@pytest.mark.parametrize("assets", [
+    {"is_updating": True, "refresh": {"is_refresh_in_progress": False}},
+    {"refresh": {"is_refresh_in_progress": True}},
+])
+async def test_asset_refresh_blocks_until_ready(monkeypatch, assets):
+    """Use the real resource mapping, including the fields Unity currently sends."""
+    from unittest.mock import AsyncMock
     from services.tools import refresh_unity as mod
 
-    async def fake_send(*args, **kwargs):
-        return {"success": False, "error": "Connection closed before reading expected bytes"}
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    enrich = mod.editor_state._enrich_advice_and_staleness
+    get_state = AsyncMock(side_effect=[
+        {"data": enrich({"assets": assets})},
+        {"data": enrich({})},
+    ])
+    monkeypatch.setattr(mod.editor_state, "get_editor_state", get_state)
 
-    monkeypatch.setattr(mod.unity_transport, "send_with_unity_instance", fake_send)
-
-    async def fake_verify():
-        return None
-
-    ctx = DummyContext()
-    resp = await send_mutation(ctx, None, "manage_script", {}, verify_after_disconnect=fake_verify)
-    assert resp.get("success") is False
+    ready, _ = await mod.wait_for_editor_ready(DummyContext(), timeout_s=2.0)
+    assert ready is True
+    assert get_state.await_count == 2

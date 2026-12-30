@@ -19,8 +19,15 @@ from datetime import datetime
 from pathlib import Path
 import socket
 import struct
+import threading
+import time
+from typing import TYPE_CHECKING
+from weakref import WeakValueDictionary
 
 from models.models import UnityInstanceInfo
+
+if TYPE_CHECKING:
+    from transport.legacy.unity_connection import UnityConnection
 
 logger = logging.getLogger("mcp-for-unity-server")
 
@@ -60,8 +67,34 @@ class PortDiscovery:
             hashed.append(legacy)
         return hashed
 
+    # Only serialize opens on the same port. A probe on one editor must not
+    # delay connections to unrelated editors, or displace an existing client.
+    _port_locks = {}
+    _clients: WeakValueDictionary[int, "UnityConnection"] = WeakValueDictionary()
+
+    @classmethod
+    def _port_lock(cls, port: int):
+        return cls._port_locks.setdefault(port, threading.Lock())
+
+    @classmethod
+    def register_connection(cls, client: "UnityConnection") -> None:
+        # Wait for an earlier probe to finish. The caller holds _conn_lock, so
+        # subsequent probes will see a busy client until its handshake finishes.
+        with cls._port_lock(client.port):
+            cls._clients[client.port] = client
+
+    @classmethod
+    def _try_probe_unity_mcp(cls, port: int) -> bool:
+        if not 0 < port <= 65535:
+            return False
+        with cls._port_lock(port):
+            client = cls._clients.get(port)
+            if client is not None and client.port == port and client.is_connected():
+                return True
+            return cls._probe_unity_mcp(port)
+
     @staticmethod
-    def _try_probe_unity_mcp(port: int) -> bool:
+    def _probe_unity_mcp(port: int) -> bool:
         """Quickly check if a MCP for Unity listener is on this port.
         Uses Unity's framed protocol: receives handshake, sends framed ping, expects framed pong.
         """
@@ -223,14 +256,17 @@ class PortDiscovery:
             return "Unknown"
 
     @staticmethod
-    def discover_all_unity_instances() -> list[UnityInstanceInfo]:
+    def discover_all_unity_instances(*, probe: bool = True) -> list[UnityInstanceInfo]:
         """
         Discover all running Unity Editor instances by scanning status files.
+
+        Args:
+            probe: Set False to resolve port ownership from status files only.
 
         Returns:
             List of UnityInstanceInfo objects for all discovered instances
         """
-        instances_by_port: dict[int, tuple[UnityInstanceInfo, datetime]] = {}
+        instances_by_port: dict[int, tuple[UnityInstanceInfo, float]] = {}
         base = PortDiscovery.get_registry_dir()
 
         # Scan all status files
@@ -240,8 +276,7 @@ class PortDiscovery:
         for status_file_path in status_files:
             try:
                 status_path = Path(status_file_path)
-                file_mtime = datetime.fromtimestamp(
-                    status_path.stat().st_mtime)
+                file_mtime = status_path.stat().st_mtime
 
                 with status_path.open('r') as f:
                     data = json.load(f)
@@ -256,6 +291,8 @@ class PortDiscovery:
                 project_name = PortDiscovery._extract_project_name(
                     project_path)
                 port = data.get('unity_port')
+                if not isinstance(port, int) or not 0 < port <= 65535:
+                    continue
                 is_reloading = data.get('reloading', False)
 
                 # Parse last_heartbeat
@@ -268,28 +305,14 @@ class PortDiscovery:
                     except Exception:
                         pass
 
-                # Verify port is actually responding
-                is_alive = PortDiscovery._try_probe_unity_mcp(
-                    port) if isinstance(port, int) else False
-
-                if not is_alive:
-                    # If Unity says it's reloading and the status is fresh, don't drop the instance.
-                    freshness = last_heartbeat or file_mtime
-                    now = datetime.now()
-                    if freshness.tzinfo:
-                        from datetime import timezone
-                        now = datetime.now(timezone.utc)
-
-                    age_s = (now - freshness).total_seconds()
-
-                    if is_reloading and age_s < 60:
-                        pass  # keep it, status="reloading"
-                    else:
+                # Heartbeats may be UTC while file mtimes are local. Use the
+                # same timeline to decide which project most recently owned a port.
+                freshness = last_heartbeat.timestamp() if last_heartbeat else file_mtime
+                if probe and not PortDiscovery._try_probe_unity_mcp(port):
+                    if not is_reloading or time.time() - freshness >= 60:
                         logger.debug(
                             f"Instance {project_name}@{hash_value} has heartbeat but port {port} not responding")
                         continue
-
-                freshness = last_heartbeat or file_mtime
 
                 existing = instances_by_port.get(port)
                 if existing:
