@@ -1,12 +1,12 @@
 """UI CLI commands - placeholder for future implementation."""
 
-import sys
 import click
-from typing import Optional, Any
+from typing import Optional
 
+from cli.commands.component import add_component
 from cli.utils.config import get_config
-from cli.utils.output import format_output, print_error, print_success
-from cli.utils.connection import run_command, handle_unity_errors
+from cli.utils.output import format_output, print_success
+from cli.utils.connection import created_object_id, run_command, handle_unity_errors
 
 
 @click.group()
@@ -41,35 +41,16 @@ def create_canvas(name: str, render_mode: str):
         "name": name,
     }, config)
 
-    if not (result.get("success") or result.get("data") or result.get("result")):
+    target = created_object_id(result)
+    if target is None:
         click.echo(format_output(result, config.format))
         return
 
-    # Step 2: Add Canvas components
-    failed_components = []
-    for component in ["Canvas", "CanvasScaler", "GraphicRaycaster"]:
-        comp_result = run_command("manage_components", {
-            "action": "add",
-            "target": name,
-            "componentType": component,
-        }, config)
-        if not (comp_result.get("success") or comp_result.get("data")):
-            failed_components.append((component, comp_result.get("error", "Unknown error")))
-
-    if failed_components:
-        error_details = "; ".join([f"{c}: {e}" for c, e in failed_components])
-        print_error(f"Failed to add components: {error_details}")
-
-    # Step 3: Set render mode
-    render_mode_value = {"ScreenSpaceOverlay": 0,
-                         "ScreenSpaceCamera": 1, "WorldSpace": 2}.get(render_mode, 0)
-    run_command("manage_components", {
-        "action": "set_property",
-        "target": name,
-        "componentType": "Canvas",
-        "property": "renderMode",
-        "value": render_mode_value,
-    }, config)
+    render_mode_value = {"ScreenSpaceOverlay": 0, "ScreenSpaceCamera": 1, "WorldSpace": 2}[render_mode]
+    for component in ("Canvas", "CanvasScaler", "GraphicRaycaster"):
+        properties = {"renderMode": render_mode_value} if component == "Canvas" else {}
+        if not add_component(target, component, **properties):
+            return
 
     click.echo(format_output(result, config.format))
     print_success(f"Created Canvas: {name}")
@@ -112,25 +93,13 @@ def create_text(name: str, parent: str, text: str, position: tuple):
         "position": list(position),
     }, config)
 
-    if not (result.get("success") or result.get("data") or result.get("result")):
+    target = created_object_id(result)
+    if target is None:
         click.echo(format_output(result, config.format))
         return
 
-    # Step 2: Add RectTransform and TextMeshProUGUI
-    run_command("manage_components", {
-        "action": "add",
-        "target": name,
-        "componentType": "TextMeshProUGUI",
-    }, config)
-
-    # Step 3: Set text content
-    run_command("manage_components", {
-        "action": "set_property",
-        "target": name,
-        "componentType": "TextMeshProUGUI",
-        "property": "text",
-        "value": text,
-    }, config)
+    if not add_component(target, "TextMeshProUGUI", text=text):
+        return
 
     click.echo(format_output(result, config.format))
     print_success(f"Created Text: {name}")
@@ -165,39 +134,26 @@ def create_button(name: str, parent: str, text: str):  # text current placeholde
         "parent": parent,
     }, config)
 
-    if not (result.get("success") or result.get("data") or result.get("result")):
+    target = created_object_id(result)
+    if target is None:
         click.echo(format_output(result, config.format))
         return
 
-    # Step 2: Add Button and Image components
-    for component in ["Image", "Button"]:
-        run_command("manage_components", {
-            "action": "add",
-            "target": name,
-            "componentType": component,
-        }, config)
+    for component in ("Image", "Button"):
+        if not add_component(target, component):
+            return
 
-    # Step 3: Create child label GameObject
-    label_name = f"{name}_Label"
-    run_command("manage_gameobject", {
+    label = run_command("manage_gameobject", {
         "action": "create",
-        "name": label_name,
-        "parent": name,
+        "name": f"{name}_Label",
+        "parent": target,
     }, config)
-
-    # Step 4: Add TextMeshProUGUI to label and set text
-    run_command("manage_components", {
-        "action": "add",
-        "target": label_name,
-        "componentType": "TextMeshProUGUI",
-    }, config)
-    run_command("manage_components", {
-        "action": "set_property",
-        "target": label_name,
-        "componentType": "TextMeshProUGUI",
-        "property": "text",
-        "value": text,
-    }, config)
+    label_id = created_object_id(label)
+    if label_id is None:
+        click.echo(format_output(label, config.format))
+        return
+    if not add_component(label_id, "TextMeshProUGUI", text=text):
+        return
 
     click.echo(format_output(result, config.format))
     print_success(f"Created Button: {name} (with label '{text}')")
@@ -233,26 +189,14 @@ def create_image(name: str, parent: str, sprite: Optional[str]):
         "parent": parent,
     }, config)
 
-    if not (result.get("success") or result.get("data") or result.get("result")):
+    target = created_object_id(result)
+    if target is None:
         click.echo(format_output(result, config.format))
         return
 
-    # Step 2: Add Image component
-    run_command("manage_components", {
-        "action": "add",
-        "target": name,
-        "componentType": "Image",
-    }, config)
-
-    # Step 3: Set sprite if provided
-    if sprite:
-        run_command("manage_components", {
-            "action": "set_property",
-            "target": name,
-            "componentType": "Image",
-            "property": "sprite",
-            "value": sprite,
-        }, config)
+    properties = {"sprite": sprite} if sprite else {}
+    if not add_component(target, "Image", **properties):
+        return
 
     click.echo(format_output(result, config.format))
     print_success(f"Created Image: {name}")

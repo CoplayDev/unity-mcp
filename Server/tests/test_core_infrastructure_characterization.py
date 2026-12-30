@@ -18,6 +18,7 @@ To run:
 """
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -107,6 +108,7 @@ class TestLoggingDecoratorBasics:
         def sync_function(x, y):
             return x + y
 
+        assert not inspect.iscoroutinefunction(sync_function)
         result = sync_function(1, 2)
 
         assert result == 3
@@ -123,6 +125,7 @@ class TestLoggingDecoratorBasics:
         async def async_function(x, y):
             return x + y
 
+        assert inspect.iscoroutinefunction(async_function)
         result = asyncio.run(async_function(10, 20))
 
         assert result == 30
@@ -169,27 +172,6 @@ class TestLoggingDecoratorBasics:
 
         assert original_func.__name__ == "original_func"
         assert "Original docstring" in original_func.__doc__
-
-    def test_decorator_sync_wrapper_selection(self):
-        """Verify decorator returns sync wrapper for sync functions."""
-        @log_execution("sync_test", "SyncTest")
-        def is_sync():
-            return "sync"
-
-        # Should be the sync wrapper (not a coroutine)
-        result = is_sync()
-        assert result == "sync"
-
-    def test_decorator_async_wrapper_selection(self):
-        """Verify decorator returns async wrapper for async functions."""
-        @log_execution("async_test", "AsyncTest")
-        async def is_async():
-            return "async"
-
-        # Should be a coroutine function
-        assert asyncio.iscoroutinefunction(is_async)
-        result = asyncio.run(is_async())
-        assert result == "async"
 
 
 class TestLoggingDecoratorExceptionHandling:

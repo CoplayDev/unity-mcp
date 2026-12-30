@@ -1,6 +1,8 @@
 using System;
 using System.Collections;
 using System.IO;
+using System.Linq;
+using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
@@ -13,9 +15,8 @@ using MCPForUnity.Editor.Services.Transport.Transports;
 namespace MCPForUnityTests.Editor.Services
 {
     /// <summary>
-    /// When a long-running command outlives the broker's patience, the Python side reconnects and
-    /// resends it. The bridge used to queue that resend as a brand-new command behind the original,
-    /// so the work ran twice — visibly, for commands with side effects (issue #1130).
+    /// Legacy brokers reconnect and resend when a command times out. Running the
+    /// original and its retry separately would duplicate side effects (#1130).
     /// </summary>
     [TestFixture]
     public class StdioBrokerResendTests
@@ -24,46 +25,36 @@ namespace MCPForUnityTests.Editor.Services
         private const int ReadTimeoutMs = 10000;
 
         [Test]
-        public void IsBrokerResend_SamePayloadFromAnotherConnection_IsAResend()
+        public void IsBrokerResend_RequiresMatchingPayloadAndDisconnectedOwner()
         {
-            object first = new object();
-            object second = new object();
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                using var broker = new TcpClient();
+                broker.Connect((IPEndPoint)listener.LocalEndpoint);
+                using var owner = listener.AcceptTcpClient();
+                using var second = new TcpClient();
+                second.Connect((IPEndPoint)listener.LocalEndpoint);
+                using var incoming = listener.AcceptTcpClient();
 
-            Assert.IsTrue(StdioBridgeHost.IsBrokerResend("{\"type\":\"a\"}", first, "{\"type\":\"a\"}", second),
-                "same payload arriving on a different connection is the resend signature");
+                Assert.IsFalse(StdioBridgeHost.IsBrokerResend("a", owner, "a", incoming),
+                    "Two live clients can independently submit identical requests.");
+
+                broker.Close();
+                Assert.IsTrue(owner.Client.Poll(1_000_000, SelectMode.SelectRead), "Expected peer close");
+                Assert.IsTrue(StdioBridgeHost.IsBrokerResend("a", owner, "a", incoming));
+                Assert.IsFalse(StdioBridgeHost.IsBrokerResend("a", owner, "b", incoming));
+                Assert.IsFalse(StdioBridgeHost.IsBrokerResend("a", owner, "a", owner));
+                Assert.IsFalse(StdioBridgeHost.IsBrokerResend("a", null, "a", incoming));
+                Assert.IsFalse(StdioBridgeHost.IsBrokerResend("a", owner, "a", null));
+            }
+            finally
+            {
+                listener.Stop();
+            }
         }
 
-        [Test]
-        public void IsBrokerResend_SameConnection_IsNotAResend()
-        {
-            object connection = new object();
-
-            Assert.IsFalse(StdioBridgeHost.IsBrokerResend("{\"type\":\"a\"}", connection, "{\"type\":\"a\"}", connection),
-                "one connection handles commands sequentially, so identical payloads are distinct requests");
-        }
-
-        [Test]
-        public void IsBrokerResend_DifferentPayload_IsNotAResend()
-        {
-            Assert.IsFalse(StdioBridgeHost.IsBrokerResend("{\"type\":\"a\"}", new object(), "{\"type\":\"b\"}", new object()),
-                "different work must never be collapsed");
-        }
-
-        [Test]
-        public void IsBrokerResend_UnknownOwner_IsNotAResend()
-        {
-            Assert.IsFalse(StdioBridgeHost.IsBrokerResend("{\"type\":\"a\"}", null, "{\"type\":\"a\"}", new object()),
-                "a command with no recorded owner cannot be proven to be a resend");
-            Assert.IsFalse(StdioBridgeHost.IsBrokerResend("{\"type\":\"a\"}", new object(), "{\"type\":\"a\"}", null),
-                "an incoming command with no owner cannot be proven to be a resend");
-        }
-
-        /// <summary>
-        /// The bridge must not queue a second copy of a command that is already in flight from
-        /// another connection. Asserted on the queue itself while the main thread is blocked, so
-        /// no command has been dispatched yet and the result does not depend on what the command
-        /// would have done. Requires the bridge (batchmode needs UNITY_MCP_ALLOW_BATCH).
-        /// </summary>
         [UnityTest]
         public IEnumerator IdenticalCommandResentOnNewConnection_IsQueuedOnce()
         {
@@ -80,60 +71,38 @@ namespace MCPForUnityTests.Editor.Services
                 + Guid.NewGuid().ToString("N") + "\",\"params\":{\"action\":\"get\",\"count\":1}}";
             byte[] command = Encoding.UTF8.GetBytes(commandJson);
 
-            TcpClient first = null;
-            TcpClient second = null;
-            int queuedAfterFirst;
-            int queuedAfterResend;
-            try
+            // Keep the main thread from draining the queue until the socket handlers finish.
+            using (var first = Connect(port))
             {
-                first = Connect(port);
                 SendFrame(first.GetStream(), command);
+                Assert.IsTrue(SpinWait.SpinUntil(() => QueuedOwner(commandJson) != null, ConnectTimeoutMs));
+                var original = QueuedOwner(commandJson);
+                first.Close();
+                Assert.IsTrue(original.Client.Poll(1_000_000, SelectMode.SelectRead), "Expected peer close");
 
-                // Sleeping on the main thread lets the listener task read and queue the frame while
-                // ProcessCommands — an editor-update hook — cannot run and drain it. The wait also
-                // has to happen before the second connect: a new connection closes stale clients,
-                // and if it wins that race the first frame is never read at all.
-                Thread.Sleep(1500);
-                queuedAfterFirst = CountQueuedPayload(commandJson);
-
-                // A second connection is what the broker opens after giving up on the first.
-                second = Connect(port);
-                SendFrame(second.GetStream(), command);
-                Thread.Sleep(1500);
-                queuedAfterResend = CountQueuedPayload(commandJson);
-            }
-            finally
-            {
-                SafeClose(first);
-                SafeClose(second);
+                using var retry = Connect(port);
+                SendFrame(retry.GetStream(), command);
+                Assert.IsTrue(SpinWait.SpinUntil(() =>
+                {
+                    var owner = QueuedOwner(commandJson);
+                    return owner != null && owner != original;
+                }, ConnectTimeoutMs), "The retry should take ownership of the single queued command.");
             }
 
-            // Let the queue drain so we do not leak state into later tests.
-            for (int i = 0; i < 120; i++)
+            for (int i = 0; i < 120 && QueuedOwner(commandJson) != null; i++)
                 yield return null;
-
-            Assert.AreEqual(1, queuedAfterFirst,
-                "precondition: the first command must be sitting in the queue undrained — "
-                + $"found {queuedAfterFirst} matching entries, so this run proves nothing about the resend");
-            Assert.AreEqual(1, queuedAfterResend,
-                $"the resend should have attached to the in-flight command, but {queuedAfterResend} "
-                + "matching entries were queued — the command would run that many times");
+            Assert.IsNull(QueuedOwner(commandJson), "Command did not drain");
         }
 
-        private static int CountQueuedPayload(string commandJson)
+        private static TcpClient QueuedOwner(string commandJson)
         {
             const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
             var queueField = typeof(StdioBridgeHost).GetField("commandQueue", flags);
             var lockField = typeof(StdioBridgeHost).GetField("lockObj", flags);
-            Assert.NotNull(queueField);
-            Assert.NotNull(lockField);
             lock (lockField.GetValue(null))
             {
                 var queue = (IDictionary)queueField.GetValue(null);
-                int count = 0;
-                foreach (QueuedCommand queued in queue.Values)
-                    if (queued.CommandJson == commandJson) count++;
-                return count;
+                return queue.Values.Cast<QueuedCommand>().SingleOrDefault(q => q.CommandJson == commandJson)?.Owner;
             }
         }
 
@@ -145,17 +114,6 @@ namespace MCPForUnityTests.Editor.Services
             string handshake = ReadLine(client.GetStream(), ReadTimeoutMs);
             Assert.That(handshake, Does.Contain("FRAMING=1"), "expected the framing handshake");
             return client;
-        }
-
-        private static void SafeClose(TcpClient client)
-        {
-            if (client == null) return;
-            try
-            {
-                client.Client.LingerState = new LingerOption(true, 0);
-                client.Close();
-            }
-            catch { }
         }
 
         private static string ReadLine(NetworkStream stream, int timeoutMs)

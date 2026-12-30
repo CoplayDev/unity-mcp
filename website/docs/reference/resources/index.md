@@ -160,7 +160,7 @@ URI: mcpforunity://menu-items
 
 **URI:** `mcpforunity://prefab-api`
 
-Documentation for Prefab resources. Use manage_asset action=search filterType=Prefab to find prefabs, then access resources below.
+Documentation for Prefab resources. Use manage_asset(action='search', path='Assets', filter_type='Prefab') to find prefabs, then access resources below.
 
 URI: mcpforunity://prefab-api
 

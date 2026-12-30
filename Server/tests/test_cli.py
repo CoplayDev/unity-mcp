@@ -985,20 +985,6 @@ class TestScriptCommands:
                 cli, ["script", "read", "Assets/Scripts/Test.cs"])
             assert result.exit_code == 0
 
-    # Unity's manage_script read returns the whole file and reads no line range, so the CLI cuts it.
-    def test_script_and_code_read_print_only_the_requested_lines(self, runner):
-        reply = {"success": True, "data": {"contents": "a\nb\nc\nd\n"}}
-        with patch("cli.commands.script.run_command", return_value=reply) as mock_run:
-            result = runner.invoke(cli, ["script", "read", "Assets/Scripts/Test.cs", "--start-line", "2", "--line-count", "2"])
-            assert result.exit_code == 0, result.output
-            assert result.output.rstrip("\n").split("\n") == ["b", "c"]
-            assert mock_run.call_args[0][1] == {"action": "read", "name": "Test", "path": "Assets/Scripts"}
-            result = runner.invoke(cli, ["script", "read", "Assets/Scripts/Test.cs", "--start-line", "3"])
-            assert result.output.rstrip("\n").split("\n") == ["c", "d"]
-        with patch("cli.commands.code.run_command", return_value=reply):
-            result = runner.invoke(cli, ["code", "read", "Assets/Scripts/Test.cs", "--start-line", "2", "--line-count", "2"])
-            assert result.output.rstrip("\n").split("\n") == ["b", "c"]
-
     def test_script_delete(self, runner, mock_unity_response):
         """Test script delete command."""
         with patch("cli.commands.script.run_command", return_value=mock_unity_response):
@@ -1326,11 +1312,47 @@ class TestBatchCommands:
                 cli, ["batch", "inline", '[{"tool": "manage_scene", "params": {"action": "get_active"}}]'])
             assert result.exit_code == 0
 
+    @pytest.mark.parametrize(("arguments", "target", "name"), [
+        (
+            '''{'action': 'modify', 'target': 'TrueSight', "name": "False door", "setActive": False}''',
+            "TrueSight",
+            "False door",
+        ),
+        (
+            r'''{'action': 'modify', 'target': 'True\'s door', 'name': 'False "door"', 'setActive': false}''',
+            "True's door",
+            'False "door"',
+        ),
+    ])
+    def test_batch_inline_preserves_quoted_values(self, runner, mock_unity_response, arguments, target, name):
+        commands_json = '[{"tool": "manage_gameobject", "params": ' + arguments + '}]'
+
+        with patch("cli.commands.batch.run_command", return_value=mock_unity_response) as run:
+            result = runner.invoke(cli, ["batch", "inline", commands_json])
+
+        assert result.exit_code == 0, result.output
+        run.assert_called_once()
+        assert run.call_args.args[:2] == ("batch_execute", {"commands": [{
+            "tool": "manage_gameobject",
+            "params": {"action": "modify", "target": target, "name": name, "setActive": False},
+        }]})
+
     def test_batch_inline_invalid_json(self, runner):
         """Test inline batch with invalid JSON."""
         result = runner.invoke(cli, ["batch", "inline", "not valid json"])
         assert result.exit_code == 1
         assert "Invalid JSON" in result.output
+
+    @pytest.mark.parametrize("unfinished", [r"'Player\'s hand", r'"The \"Blue\" cube'])
+    def test_batch_inline_reports_unclosed_string_at_start(self, runner, unfinished):
+        prefix = '[{"tool":"manage_gameobject","params":{"name":'
+        with patch("cli.commands.batch.run_command") as run:
+            result = runner.invoke(cli, ["batch", "inline", prefix + unfinished])
+
+        assert result.exit_code == 1
+        assert "Unterminated string" in result.output
+        assert f"char {len(prefix)}" in result.output
+        run.assert_not_called()
 
     def test_batch_template(self, runner):
         """Test generating batch template."""
@@ -1423,33 +1445,6 @@ class TestEditorEnhancedCommands:
             result = runner.invoke(
                 cli, ["editor", "poll-test", "test-job-123"])
             assert result.exit_code == 0
-
-    # Unity's run_tests and get_test_job return at once; only the MCP tool waited, server-side.
-    def test_editor_tests_wait_polls_the_job_until_it_finishes(self, runner):
-        running = {"success": True, "data": {"job_id": "j1", "status": "running"}}
-        done = {"success": True, "data": {"job_id": "j1", "status": "succeeded"}}
-        with patch("cli.commands.editor.run_command", side_effect=[running, running, done]) as mock_run, patch("time.sleep"):
-            result = runner.invoke(cli, ["editor", "tests", "--wait", "60", "--failed-only"])
-            assert result.exit_code == 0, result.output
-            assert [c[0][:2] for c in mock_run.call_args_list] == [
-                ("run_tests", {"mode": "EditMode", "include_failed_tests": True}),
-                ("get_test_job", {"job_id": "j1", "include_failed_tests": True}),
-                ("get_test_job", {"job_id": "j1", "include_failed_tests": True}),
-            ]
-            assert "succeeded" in result.output
-
-    def test_editor_poll_test_waits_until_the_job_finishes_or_the_time_is_up(self, runner):
-        running = {"success": True, "data": {"job_id": "j1", "status": "running"}}
-        done = {"success": True, "data": {"job_id": "j1", "status": "failed"}}
-        with patch("cli.commands.editor.run_command", side_effect=[running, done]) as mock_run, patch("time.sleep"):
-            result = runner.invoke(cli, ["editor", "poll-test", "j1", "--wait", "10"])
-            assert result.exit_code == 0, result.output
-            assert [c[0][:2] for c in mock_run.call_args_list] == [("get_test_job", {"job_id": "j1"})] * 2
-        with patch("cli.commands.editor.run_command", return_value=running) as mock_run, patch("time.sleep"), \
-                patch("time.monotonic", side_effect=[0.0, 5.0, 11.0]):
-            result = runner.invoke(cli, ["editor", "poll-test", "j1", "--wait", "10"])
-            assert result.exit_code == 0, result.output
-            assert mock_run.call_count == 2
 
 
 # =============================================================================

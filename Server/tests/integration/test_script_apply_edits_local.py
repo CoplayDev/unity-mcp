@@ -1,14 +1,17 @@
 """Tests for script_apply_edits.py local helper functions.
 
-Focuses on _apply_edits_locally, _find_best_closing_brace_match,
+Focuses on script_apply_edits, _find_best_closing_brace_match,
 and _is_in_string_context — especially around C# string variants
 (verbatim, interpolated, raw) that can fool brace/anchor matching.
 """
 import re
+from unittest.mock import AsyncMock
+
 import pytest
 
+from models import MCPResponse
+from services.tools import script_apply_edits as module
 from services.tools.script_apply_edits import (
-    _apply_edits_locally,
     _find_best_closing_brace_match,
     _find_best_anchor_match,
     _is_in_string_context,
@@ -208,56 +211,6 @@ class TestFindBestClosingBraceMatch:
         assert best_line == 6  # 0-indexed
 
 
-# ── _apply_edits_locally regression guards ───────────────────────────
-
-class TestApplyEditsLocally:
-    @pytest.mark.asyncio
-    async def test_replace_range_basic(self):
-        original = "line1\nline2\nline3\n"
-        edits = [{
-            "op": "replace_range",
-            "startLine": 2,
-            "startCol": 1,
-            "endLine": 2,
-            "endCol": 6,
-            "text": "REPLACED",
-        }]
-        result = await _apply_edits_locally(original, edits)
-        assert "REPLACED" in result
-        assert "line1" in result
-        assert "line3" in result
-
-    @pytest.mark.asyncio
-    async def test_prepend_and_append(self):
-        original = "middle\n"
-        edits = [
-            {"op": "prepend", "text": "top\n"},
-            {"op": "append", "text": "bottom\n"},
-        ]
-        result = await _apply_edits_locally(original, edits)
-        assert result.startswith("top\n")
-        assert "bottom" in result
-
-    @pytest.mark.asyncio
-    async def test_regex_replace_near_interpolated_strings(self):
-        """regex_replace should work even when interpolated strings are in the code."""
-        original = (
-            'void M() {\n'
-            '    Debug.Log($"x={x}");\n'
-            '    int OLD = 1;\n'
-            '}\n'
-        )
-        edits = [{
-            "op": "regex_replace",
-            "pattern": r"OLD",
-            "replacement": "NEW",
-            "text": "NEW",
-        }]
-        result = await _apply_edits_locally(original, edits)
-        assert "NEW" in result
-        assert "OLD" not in result
-
-
 # ── _find_best_anchor_match with string-aware filtering ──────────────
 
 class TestAnchorMatchFiltering:
@@ -289,3 +242,151 @@ class TestAnchorMatchFiltering:
         flags = re.MULTILINE
         match = _find_best_anchor_match(pattern, code, flags, prefer_last=True)
         assert match is not None
+
+
+# Exercise the public handler. Assert the requests, not a second implementation
+# of Unity's span application algorithm.
+SOURCE = 'class A { string s = $"😀"; int x; }\r\n'
+REGEX = {"op": "regex_replace", "pattern": r"int (x)"}
+APPEND = {"op": "append", "text": "// end"}
+METHOD = {"op": "delete_method", "methodName": "Run"}
+
+
+@pytest.fixture
+def unity(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncMock]:
+    read = AsyncMock(return_value={"success": True, "data": {"contents": SOURCE}})
+    write = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(module, "get_unity_instance_from_context", AsyncMock(return_value="Game@abc"))
+    monkeypatch.setattr(module, "send_with_unity_instance", read)
+    monkeypatch.setattr(module, "send_mutation", write)
+    return read, write
+
+
+async def apply(edits: list[dict], **options: object) -> dict:
+    return await module.script_apply_edits(AsyncMock(), "A", "Assets", edits, options)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alias", ["replacement", "text", "insert", "content"])
+async def test_regex_alias_and_utf16_position(unity: tuple[AsyncMock, AsyncMock], alias: str) -> None:
+    _, write = unity
+    await apply([{**REGEX, alias: "float $1"}], preview="false")
+    assert write.await_args.args[3]["edits"] == [
+        {"startLine": 1, "startCol": 29, "endLine": 1, "endCol": 34, "newText": "float x"}]
+
+
+@pytest.mark.asyncio
+async def test_range_and_ordered_insertions(unity: tuple[AsyncMock, AsyncMock]) -> None:
+    _, write = unity
+    await apply([{"op": "prepend", "text": "// top\n"},
+                 {"op": "replace_range", "startLine": 1, "startCol": 29,
+                  "endLine": 1, "endCol": 32, "replacement": "float"},
+                 {"op": "append", "text": ""}, APPEND, APPEND])
+    params = write.await_args.args[3]
+    assert params["options"]["applyMode"] == "atomic"
+    assert params["edits"] == [
+        {"startLine": 1, "startCol": 1, "endLine": 1, "endCol": 1, "newText": "// top\n"},
+        {"startLine": 1, "startCol": 29, "endLine": 1, "endCol": 32, "newText": "float"},
+        {"startLine": 2, "startCol": 1, "endLine": 2, "endCol": 1, "newText": "// end\n// end"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("pattern", "replacement", "expected"), [
+    (r"\n", "", "\r"), (r"\r", "x\n", "x\n\n"), (r"(?<=\r)(?=\n)", "\r", "\r\r\n"),
+])
+async def test_regex_preserves_unmatched_crlf_parts(
+    unity: tuple[AsyncMock, AsyncMock], pattern: str, replacement: str, expected: str,
+) -> None:
+    _, write = unity
+    await apply([{"op": "regex_replace", "pattern": pattern, "replacement": replacement}, METHOD])
+    text, structured = [call.args[3] for call in write.await_args_list]
+    assert text["edits"] == [
+        {"startLine": 1, "startCol": 37, "endLine": 2, "endCol": 1, "newText": expected}]
+    assert structured["action"] == "edit"
+
+
+@pytest.mark.asyncio
+async def test_prepend_stays_first_in_empty_file(unity: tuple[AsyncMock, AsyncMock]) -> None:
+    read, write = unity
+    read.return_value = {"success": True, "data": {"contents": ""}}
+    header = {"op": "prepend", "text": "using System;\n"}
+    body = {"op": "append", "text": "class A {}\n"}
+    for edits in ([body, header], [header, body], [{**body, "op": "prepend"}, header]):
+        write.reset_mock()
+        await apply(edits)
+        assert write.await_args.args[3]["edits"] == [
+            {"startLine": 1, "startCol": 1, "endLine": 1, "endCol": 1, "newText": "using System;\nclass A {}\n"}]
+
+
+@pytest.mark.asyncio
+async def test_preview_uses_only_read_actions_and_shows_final_newline(unity: tuple[AsyncMock, AsyncMock]) -> None:
+    read, write = unity
+    source = "class A {\fint x;}"  # A form feed is not a physical line break in Unity.
+    read.side_effect = [{"success": True, "data": {"contents": source}},
+                        {"success": True, "data": {"contents": source + "\n"}}]
+    result = await apply([{"op": "append", "text": ""}], preview="true")
+    assert [call.args[3]["action"] for call in read.await_args_list] == ["read", "preview_text_edits"]
+    assert result["data"]["diff"].endswith(f"-{source}\n\\ No newline at end of file\n+{source}\n")
+    write.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_old_editor_never_falls_back_to_apply(unity: tuple[AsyncMock, AsyncMock]) -> None:
+    read, write = unity
+    read.side_effect = [read.return_value, {"success": False, "error": "Unknown action: 'preview_text_edits'"}]
+    result = await apply([APPEND], preview=True)
+    assert result["code"] == "preview_unsupported"
+    write.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("edits", "preview"), [
+    ([], True), ([METHOD], True), ([APPEND, METHOD], True), ([APPEND], "ture"),
+    ([REGEX], False), ([{"op": "replace_range", "startLine": 1, "text": "x"}], False),
+    ([{"op": "anchor_insert", "anchor": "int x;"}], False),
+    ([APPEND, {"op": "anchor_insert", "anchor": "int x;", "text": ""}], False),
+    ([APPEND, {**REGEX, "pattern": "missing", "text": ""}], False),
+    ([{**REGEX, "pattern": "missing", "text": ""}, METHOD], False),
+])
+async def test_invalid_batch_never_writes(
+    unity: tuple[AsyncMock, AsyncMock], edits: list[dict], preview: bool | str,
+) -> None:
+    _, write = unity
+    assert not (await apply(edits, preview=preview))["success"]
+    write.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_empty_text_does_not_mask_anchor_replacement(unity: tuple[AsyncMock, AsyncMock]) -> None:
+    _, write = unity
+    anchors = [{"op": "anchor_insert", "anchor": "int x", "replacement": "// field"},
+               {"op": "anchor_replace", "anchor": "int x", "replacement": "float x"}]
+    await apply([APPEND] + [dict(edit, text="") for edit in anchors])
+    assert write.await_args.args[3]["edits"] == anchors
+
+
+@pytest.mark.asyncio
+async def test_lost_reply_cannot_verify_by_unrelated_save(unity: tuple[AsyncMock, AsyncMock]) -> None:
+    _, write = unity
+    write.return_value = MCPResponse(success=False, error="disconnected")
+    result = await apply([APPEND, METHOD])
+    assert not result["success"] and result["error"] == "disconnected"
+    write.assert_awaited_once()
+    assert not write.await_args.kwargs.get("verify_after_disconnect")
+
+
+@pytest.mark.asyncio
+async def test_append_after_eof_insertion_keeps_declaration(unity: tuple[AsyncMock, AsyncMock]) -> None:
+    _, write = unity
+    await apply([{"op": "regex_replace", "pattern": r"\Z", "text": "", "replacement": "class D {}"}, APPEND])
+    assert write.await_args.args[3]["edits"] == [
+        {"startLine": 2, "startCol": 1, "endLine": 2, "endCol": 1, "newText": "class D {}\n// end"}]
+
+
+@pytest.mark.asyncio
+async def test_lsp_new_text_survives_empty_text_alias(unity: tuple[AsyncMock, AsyncMock]) -> None:
+    _, write = unity
+    await apply([{"range": {"start": {"line": 0, "character": 28}, "end": {"line": 0, "character": 31}},
+                  "text": "", "newText": "float"}])
+    assert write.await_args.args[3]["edits"] == [
+        {"startLine": 1, "startCol": 29, "endLine": 1, "endCol": 32, "newText": "float"}]

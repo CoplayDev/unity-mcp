@@ -14,6 +14,9 @@ namespace MCPForUnity.Editor.Helpers
     public static class ConfigJsonBuilder
     {
         public static string BuildManualConfigJson(string uvPath, McpClient client)
+            => BuildManualConfigJson(uvPath, client, null);
+
+        internal static string BuildManualConfigJson(string uvPath, McpClient client, WindowRefreshContext context)
         {
             var root = new JObject();
             bool isVSCode = client?.IsVsCodeLayout == true;
@@ -21,7 +24,7 @@ namespace MCPForUnity.Editor.Helpers
             JObject container = EnsureObject(root, GetContainerKey(client, isVSCode));
 
             var unity = new JObject();
-            PopulateUnityNode(unity, uvPath, client, isVSCode);
+            PopulateUnityNode(unity, uvPath, client, isVSCode, context);
 
             container["unityMCP"] = unity;
 
@@ -33,7 +36,10 @@ namespace MCPForUnity.Editor.Helpers
             if (root == null) root = new JObject();
             bool isVSCode = client?.IsVsCodeLayout == true;
             if (!string.IsNullOrEmpty(client?.SchemaUrl) && root["$schema"] == null) root["$schema"] = client.SchemaUrl;
-            JObject container = EnsureObject(root, GetContainerKey(client, isVSCode));
+            // Existing VS Code settings.json files may nest servers under mcp.
+            JObject container = isVSCode && root["servers"]?["unityMCP"] == null
+                && root["mcp"]?["servers"] is JObject nested && nested["unityMCP"] != null
+                ? nested : EnsureObject(root, GetContainerKey(client, isVSCode));
             JObject unity = container["unityMCP"] as JObject ?? new JObject();
             PopulateUnityNode(unity, uvPath, client, isVSCode);
 
@@ -48,35 +54,32 @@ namespace MCPForUnity.Editor.Helpers
         /// - Adds transport configuration (HTTP or stdio)
         /// - Adds disabled:false for Windsurf/Kiro only when missing
         /// </summary>
-        private static void PopulateUnityNode(JObject unity, string uvPath, McpClient client, bool isVSCode)
+        private static void PopulateUnityNode(JObject unity, string uvPath, McpClient client, bool isVSCode, WindowRefreshContext context = null)
         {
             // Get transport preference (default to HTTP)
-            bool prefValue = EditorConfigurationCache.Instance.UseHttpTransport;
+            bool prefValue = context?.UseHttp ?? EditorConfigurationCache.Instance.UseHttpTransport;
             bool clientSupportsHttp = client?.SupportsHttpTransport != false;
             bool useHttpTransport = clientSupportsHttp && prefValue;
             string httpProperty = string.IsNullOrEmpty(client?.HttpUrlProperty) ? "url" : client.HttpUrlProperty;
-            var urlPropsToRemove = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "url", "serverUrl" };
-            urlPropsToRemove.Remove(httpProperty);
+            foreach (var key in new[] { "url", "serverUrl", "httpUrl" })
+            {
+                if (!useHttpTransport || key != httpProperty)
+                    unity.Remove(key);
+            }
 
             if (useHttpTransport)
             {
                 // HTTP mode: Use URL, no command
-                string httpUrl = HttpEndpointUtility.GetMcpRpcUrl();
-                unity[httpProperty] = httpUrl;
-
-                foreach (var prop in urlPropsToRemove)
-                {
-                    if (unity[prop] != null) unity.Remove(prop);
-                }
+                unity[httpProperty] = context?.RpcUrl ?? HttpEndpointUtility.GetMcpRpcUrl();
 
                 // Remove command/args if they exist from previous config
                 if (unity["command"] != null) unity.Remove("command");
                 if (unity["args"] != null) unity.Remove("args");
 
                 // Only include API key header for remote-hosted mode
-                if (HttpEndpointUtility.IsRemoteScope())
+                if (context?.Remote ?? HttpEndpointUtility.IsRemoteScope())
                 {
-                    string apiKey = EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty);
+                    string apiKey = context?.ApiKey ?? EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty);
                     if (!string.IsNullOrEmpty(apiKey))
                     {
                         var headers = new JObject { [AuthConstants.ApiKeyHeader] = apiKey };
@@ -101,17 +104,7 @@ namespace MCPForUnity.Editor.Helpers
             }
             else
             {
-                // Stdio mode: Use uvx command
-                var (uvxPath, fromUrl, packageName) = AssetPathUtility.GetUvxCommandParts();
-
-                var toolArgs = BuildUvxArgs(fromUrl, packageName);
-
-                unity["command"] = uvxPath;
-                unity["args"] = JArray.FromObject(toolArgs.ToArray());
-
-                // Remove url/serverUrl if they exist from previous config
-                if (unity["url"] != null) unity.Remove("url");
-                if (unity["serverUrl"] != null) unity.Remove("serverUrl");
+                SetStdioLaunch(unity, uvPath, context);
 
                 // Include type for all clients — standard MCP protocol field. A few clients use a
                 // different token for local transport (e.g. Kilo uses "local").
@@ -151,7 +144,7 @@ namespace MCPForUnity.Editor.Helpers
             return string.IsNullOrEmpty(client?.ServerContainerKey) ? "mcpServers" : client.ServerContainerKey;
         }
 
-        private static JObject EnsureObject(JObject parent, string name)
+        internal static JObject EnsureObject(JObject parent, string name)
         {
             if (parent[name] is JObject o) return o;
             var created = new JObject();
@@ -159,28 +152,29 @@ namespace MCPForUnity.Editor.Helpers
             return created;
         }
 
-        private static IList<string> BuildUvxArgs(string fromUrl, string packageName)
+        internal static void SetStdioLaunch(JObject unity, string uvxPath, WindowRefreshContext context = null)
         {
+            unity["command"] = uvxPath ?? MCPServiceLocator.Paths.GetUvxPath();
             // Dev mode: force a fresh install/resolution (avoids stale cached builds while iterating).
             // `--no-cache` avoids reading from cache; `--refresh` ensures metadata is revalidated.
             // Note: --reinstall is not supported by uvx and will cause a warning.
             // Keep ordering consistent with other uvx builders: dev flags first, then --from <url>, then package name.
             var args = new List<string>();
 
-            foreach (var flag in AssetPathUtility.GetUvxDevFlagsList())
+            foreach (var flag in context?.DevFlagList ?? AssetPathUtility.GetUvxDevFlagsList())
                 args.Add(flag);
 
             // Use centralized helper for beta server / prerelease args
-            foreach (var arg in AssetPathUtility.GetBetaServerFromArgsList())
+            foreach (var arg in context?.FromArgs ?? AssetPathUtility.GetBetaServerFromArgsList())
             {
                 args.Add(arg);
             }
-            args.Add(packageName);
+            args.Add("mcp-for-unity");
 
             args.Add("--transport");
             args.Add("stdio");
 
-            return args;
+            unity["args"] = JArray.FromObject(args);
         }
 
     }

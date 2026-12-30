@@ -184,13 +184,13 @@ unity-mcp custom_tool list
 ### Testing
 
 ```bash
-# Run tests synchronously
-unity-mcp editor tests --mode EditMode
+# Start a test job and wait up to 60 seconds for its result
+unity-mcp editor tests --mode EditMode --wait 60
 
-# Run tests asynchronously
+# Return the job ID immediately
 unity-mcp editor tests --mode PlayMode --async
 
-# Poll test job
+# Check once, or wait up to 60 seconds for completion
 unity-mcp editor poll-test <job_id>
 unity-mcp editor poll-test <job_id> --wait 60 --details
 ```
