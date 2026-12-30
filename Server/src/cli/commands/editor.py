@@ -409,15 +409,13 @@ def poll_test(job_id: str, wait: int, details: bool, failed_only: bool):
     if failed_only:
         params["include_failed_tests"] = True
 
-    # The CLI talks directly to Unity, which returns a single snapshot per request.
-    remaining = float(wait)
-    deadline = time.monotonic() + remaining
-    while True:
-        timeout = min(config.timeout, remaining) if wait else config.timeout
-        result = run_command("get_test_job", params, config, timeout=timeout)
-        outcome = tool_result(result)
-        if not wait or not outcome.get("success") or (outcome.get("data") or {}).get("status") != "running":
-            break
+    def get_status(remaining: float):
+        return run_command("get_test_job", params, config, timeout=min(config.timeout, remaining))
+
+    deadline = time.monotonic() + wait
+    result = get_status(wait or config.timeout)
+    outcome = tool_result(result)
+    while wait and outcome.get("success") and (outcome.get("data") or {}).get("status") == "running":
         # Leave half a second for a final query instead of sleeping until expiry.
         delay = min(2.0, deadline - time.monotonic() - 0.5)
         if delay <= 0:
@@ -426,6 +424,19 @@ def poll_test(job_id: str, wait: int, details: bool, failed_only: bool):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
+        # During a reload keep the last snapshot. Only repeat the read, never run_tests.
+        try:
+            reply = get_status(remaining)
+        except UnityConnectionError as exc:
+            if exc.is_read_timeout and time.monotonic() >= deadline:
+                break
+            if exc.is_unavailable:
+                continue
+            raise
+        status = tool_result(reply)
+        if not status.get("success") and status.get("hint") == "retry":
+            continue
+        result, outcome = reply, status
 
     click.echo(format_output(result, config.format))
     if outcome.get("success") and config.format == "text":

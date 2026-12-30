@@ -9,6 +9,7 @@ import json
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from click.testing import CliRunner
 
@@ -242,3 +243,24 @@ def test_polling_is_opt_in_and_stops_on_expiry(unity) -> None:
         result, sent = unity(["editor", "poll-test", "j", "--wait", "5"], lambda *_: running)
     assert result.exit_code == 0 and len(sent) == 1
     clock.sleep.assert_called_once()
+
+
+def test_wait_preserves_last_status_across_reload_and_deadline(unity) -> None:
+    running = _ok({"job_id": "j", "status": "running"})
+    unavailable = httpx.Response(503, request=httpx.Request("POST", "http://localhost/api/command"))
+    replies = iter([running, unavailable, {"success": False, "hint": "retry"}, None])
+    with patch("cli.commands.editor.time") as clock:
+        clock.monotonic.return_value = 0
+
+        def answer(*_):
+            reply = next(replies)
+            if reply is unavailable:
+                unavailable.raise_for_status()
+            if reply is None:
+                clock.monotonic.return_value = 7
+                raise httpx.ReadTimeout("deadline")
+            return reply
+
+        result, sent = unity(["-f", "json", "editor", "poll-test", "j", "--wait", "7"], answer)
+    assert result.exit_code == 0 and json.loads(result.stdout) == running
+    assert [r["type"] for r in sent] == ["get_test_job"] * 4
