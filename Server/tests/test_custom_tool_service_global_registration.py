@@ -7,7 +7,7 @@ import pytest
 
 from core.config import config
 from models.models import ToolDefinitionModel, ToolParameterModel
-from services.custom_tool_service import CustomToolService
+from services.custom_tool_service import CustomToolService, resolve_project_id_for_unity_instance
 from transport.models import RegisterToolsMessage
 from transport.plugin_hub import PluginHub
 from transport.plugin_registry import PluginRegistry
@@ -103,7 +103,7 @@ async def test_hub_keeps_other_users_schema_until_disconnect_and_notifies_after_
     registry = PluginRegistry()
     sockets = {"one": object(), "two": object()}
     for sid, user in zip(sockets, ("User", "user")):
-        await registry.register(sid, "Project", "abc", "6000", user_id=user)
+        await registry.register(sid, "Game@home", "abc", "6000", user_id=user)
     monkeypatch.setattr(PluginHub, "_registry", registry)
     monkeypatch.setattr(PluginHub, "_connections", sockets)
     monkeypatch.setattr(PluginHub, "_lock", asyncio.Lock())
@@ -122,8 +122,13 @@ async def test_hub_keeps_other_users_schema_until_disconnect_and_notifies_after_
     assert await service.get_tool_definition("abc", "echo", user_id="user") is None
     await hub._handle_register_tools(sockets["two"], RegisterToolsMessage(tools=[changed]))
     assert await service.get_tool_definition("abc", "echo", user_id="user") == changed
-    assert await service.get_tool_definition("abc", "echo", user_id="User") == _tool()
+    project = resolve_project_id_for_unity_instance("Game@home@abc")
+    assert await service.get_tool_definition(project, "echo", user_id="User") == _tool()
+    invalid = _tool("ctx")
+    invalid.requires_polling = True
+    await hub._handle_register_tools(sockets["one"], RegisterToolsMessage(tools=[invalid]))
+    assert await service.get_tool_definition(project, "echo", user_id="User") == _tool()
     sockets.pop("one")
     await registry.unregister("one")
     await hub._handle_register_tools(sockets["two"], RegisterToolsMessage(tools=[changed]))
-    assert notified == [_tool(), _tool(), changed]
+    assert notified == [_tool(), _tool(), _tool(), changed]

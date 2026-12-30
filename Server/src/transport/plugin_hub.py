@@ -644,21 +644,12 @@ class PluginHub(WebSocketEndpoint):
             logger.warning("Received register_tools from unknown connection")
             return
 
-        await registry.register_tools_for_session(session_id, payload.tools)
-        if not cls.has_connection(session_id):
-            return
-        logger.info(
-            f"Registered {len(payload.tools)} tools for session {session_id}")
-
-        # Sync server-level FastMCP visibility so new MCP client sessions
-        # (e.g. new Claude Code conversations) see the correct tool set.
-        self._sync_server_tool_visibility(payload.tools)
-
+        tools = payload.tools
         try:
             from services.custom_tool_service import CustomToolService
 
             service = CustomToolService.get_instance()
-            service.register_global_tools(payload.tools, owner=("hub", session_id))
+            tools = service.register_hub_tools(session_id, tools)
         except RuntimeError as exc:
             logger.debug(
                 "Skipping global custom tool registration: CustomToolService not initialized yet (%s)",
@@ -670,6 +661,16 @@ class PluginHub(WebSocketEndpoint):
                 "custom tools may not be available globally",
                 exc_info=exc,
             )
+
+        await registry.register_tools_for_session(session_id, tools)
+        if not cls.has_connection(session_id):
+            return
+        logger.info(
+            f"Registered {len(tools)} tools for session {session_id}")
+
+        # Sync server-level FastMCP visibility so new MCP client sessions
+        # (e.g. new Claude Code conversations) see the correct tool set.
+        self._sync_server_tool_visibility(tools)
 
         # Notify any already-connected MCP clients (e.g. CC over stdio) that
         # the tool list has changed so they re-fetch.

@@ -350,6 +350,13 @@ class CustomToolService:
 
         return registered, replaced
 
+    def register_hub_tools(self, session_id: str, tools: list[ToolDefinitionModel]) -> list[ToolDefinitionModel]:
+        owner = ("hub", session_id)
+        self.register_global_tools(tools, owner=owner)
+        # A rejected replacement must not change how the working tool is polled.
+        valid = self._declarations.get(owner, {})
+        return [valid.get(tool.name, tool) for tool in tools]
+
     def register_global_tools(
         self, tools: list[ToolDefinitionModel], *, owner: tuple[str, str] = ("stdio", "")
     ) -> list[str]:
@@ -523,13 +530,17 @@ def resolve_project_id_for_unity_instance(unity_instance: str | None) -> str | N
     if unity_instance is None:
         return None
 
+    name_part, separator, hash_hint = unity_instance.rpartition("@")
+    if config.transport_mode == "http" and config.http_remote_hosted:
+        # Match the Hub's session key without probing unrelated local editors.
+        return hash_hint or None
+
     # stdio transport: resolve via discovered instances with name+path
     try:
         pool = get_unity_connection_pool()
         instances = pool.discover_all_instances()
         target = None
-        if "@" in unity_instance:
-            name_part, _, hash_hint = unity_instance.partition("@")
+        if separator:
             target = next(
                 (
                     inst for inst in instances
@@ -560,15 +571,8 @@ def resolve_project_id_for_unity_instance(unity_instance: str | None) -> str | N
 
     # HTTP/WebSocket transport: resolve via PluginHub using project_hash
     try:
-        hash_part: Optional[str] = None
-        if "@" in unity_instance:
-            _, _, suffix = unity_instance.partition("@")
-            hash_part = suffix or None
-        else:
-            hash_part = unity_instance
-
-        if hash_part:
-            lowered = hash_part.lower()
+        if hash_hint:
+            lowered = hash_hint.lower()
             mapped: Optional[str] = None
             try:
                 service = CustomToolService.get_instance()
