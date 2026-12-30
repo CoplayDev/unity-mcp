@@ -93,6 +93,7 @@ async def send_mutation(
     command: str,
     params: dict[str, Any],
     *,
+    wait_after_send: bool = True,
     verify_after_disconnect: Callable[[], Awaitable[dict | None]] | None = None,
 ) -> dict | Any:
     """Send a non-idempotent mutation with reload recovery.
@@ -104,6 +105,7 @@ async def send_mutation(
     4. Wait for editor readiness before returning
 
     Args:
+        wait_after_send: wait for readiness after commands that can trigger a reload.
         verify_after_disconnect: async callable returning a replacement response
             dict if the mutation was verified after connection loss, or None to
             keep the original error response.
@@ -129,7 +131,8 @@ async def send_mutation(
         verified = await verify_after_disconnect()
         if verified is not None:
             resp = verified
-    await wait_for_editor_ready(ctx)
+    if wait_after_send:
+        await wait_for_editor_ready(ctx)
     return resp
 
 

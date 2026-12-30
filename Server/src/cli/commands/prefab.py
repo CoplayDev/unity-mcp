@@ -12,8 +12,143 @@ from cli.utils.connection import run_command, handle_unity_errors
 
 @click.group()
 def prefab():
-    """Prefab operations - info, hierarchy, open, save, close, create prefabs."""
+    """Prefab assets, editing stages, and scene-instance overrides."""
     pass
+
+
+OVERRIDE_TYPES = ["property", "added_component", "removed_component", "added_gameobject", "removed_gameobject"]
+
+
+def _override_params(action: str, target: str, **options: Any) -> dict[str, Any]:
+    params: dict[str, Any] = {"action": action, "target": target}
+    for key, wire_key in (
+        ("child_path", "childPath"), ("component", "componentType"),
+        ("property_path", "propertyPath"), ("property_prefix", "propertyPrefix"),
+        ("override_type", "overrideType"), ("override_index", "overrideIndex"),
+        ("prefab_path", "prefabPath"),
+    ):
+        if options.get(key) is not None:
+            params[wire_key] = options[key]
+    if options.get("include_defaults"):
+        params["includeDefaultOverrides"] = True
+    return params
+
+
+def _reply(result: dict[str, Any]) -> dict[str, Any]:
+    """The tool's own reply. Unity wraps it in {"status", "result"}, and /api/command passes that on as is."""
+    return result.get("result") or result
+
+
+def _format_overrides(result: dict[str, Any], format_type: str) -> str:
+    """List each override with its values, which the generic text output cuts off."""
+    reply = _reply(result)
+    data = reply.get("data")
+    if format_type != "text" or not reply.get("success") or not isinstance(data, dict):
+        return format_output(result, format_type)
+
+    def value(change: dict[str, Any], side: str) -> str:
+        if not change.get(f"{side}ValueAvailable", True):
+            return "(not readable)"
+        return json.dumps(change.get(f"{side}Value"), ensure_ascii=False, default=str)
+
+    lines = [f"Instance: {data.get('instanceName')} (ID: {data.get('instanceId')})", f"Prefab: {data.get('prefabPath')}"]
+    groups = ("propertyOverrides", "addedComponents", "removedComponents", "addedGameObjects", "removedGameObjects")
+    entries = [entry for group in groups for entry in data.get(group) or []]
+    for entry in entries:
+        component = f" ({entry['componentType']})" if entry.get("componentType") else ""
+        lines.append(f"[{entry.get('overrideType')} {entry.get('overrideIndex')}] {entry.get('objectPath')}{component}")
+        lines.extend(f"  {change.get('propertyPath')}: {value(change, 'instance')} (prefab: {value(change, 'prefab')})"
+                     for change in entry.get("modifications") or [])
+    if not entries:
+        lines.append("No overrides.")
+    if data.get("removedGameObjectsSupported") is False:
+        lines.append("Removed GameObjects can't be listed in this Unity version.")
+    return "\n".join(lines)
+
+
+def _format_override_write(result: dict[str, Any], format_type: str) -> str:
+    """Show what was written, also after a partial write, where the generic text output shows only the error."""
+    reply = _reply(result)
+    data = reply.get("data")
+    if format_type != "text" or not isinstance(data, dict):
+        return format_output(result, format_type)
+    lines = [] if reply.get("success") else [format_output(reply, format_type)]
+    lines.extend(f"{key}: {', '.join(value) if isinstance(value, list) else value}" for key, value in data.items())
+    return "\n".join(lines)
+
+
+def _finish_override_command(result: dict[str, Any], output: str) -> None:
+    """Print the output. Exit with 1 unless Unity completed the command, so that a script notices."""
+    click.echo(output)
+    if not _reply(result).get("success"):
+        sys.exit(1)
+
+
+@prefab.command("overrides")
+@click.argument("target")
+@click.option("--child-path", help="Relative child path to inspect.")
+@click.option("--component", help="Filter by component type.")
+@click.option("--property-path", help="Filter by an exact serialized property path.")
+@click.option("--property-prefix", help="Filter serialized property paths, e.g. m_Anchor.")
+@click.option("--override-type", type=click.Choice(OVERRIDE_TYPES))
+@click.option("--override-index", type=click.IntRange(min=0))
+@click.option("--include-defaults", is_flag=True, help="Include default overrides such as instance-root placement.")
+@handle_unity_errors
+def list_overrides(target: str, **options: Any) -> None:
+    """Inspect overrides on a scene prefab instance (name, hierarchy path or ID).
+
+    \b
+    Examples:
+        unity-mcp prefab overrides Player
+        unity-mcp prefab overrides HUD --child-path Health --property-prefix m_Anchor
+    """
+    config = get_config()
+    result = run_command("manage_prefabs", _override_params("list_overrides", target, **options), config)
+    _finish_override_command(result, _format_overrides(result, config.format))
+
+
+@prefab.command("revert-overrides")
+@click.argument("target")
+@click.option("--child-path", help="Relative child path to change; children are not changed implicitly.")
+@click.option("--component", help="Select a component type.")
+@click.option("--property-path", help="Revert one serialized property.")
+@click.option("--override-type", type=click.Choice(OVERRIDE_TYPES), default="property", show_default=True)
+@click.option("--override-index", type=click.IntRange(min=0), help="Select an index returned by prefab overrides.")
+@click.option("--include-defaults", is_flag=True, help="Allow default overrides for an explicit property path.")
+@handle_unity_errors
+def revert_overrides(target: str, **options: Any) -> None:
+    """Revert selected scene overrides to the source prefab values.
+
+    \b
+    Examples:
+        unity-mcp prefab revert-overrides HUD --child-path Health --component RectTransform
+        unity-mcp prefab revert-overrides Player --component Rigidbody --property-path m_Mass
+    """
+    config = get_config()
+    result = run_command("manage_prefabs", _override_params("revert_overrides", target, **options), config)
+    _finish_override_command(result, _format_override_write(result, config.format))
+
+
+@prefab.command("apply-overrides")
+@click.argument("target")
+@click.option("--child-path", help="Relative child path to change; children are not changed implicitly.")
+@click.option("--component", help="Select a component type.")
+@click.option("--property-path", help="Apply one serialized property.")
+@click.option("--override-type", type=click.Choice(OVERRIDE_TYPES), default="property", show_default=True)
+@click.option("--override-index", type=click.IntRange(min=0), help="Select an index returned by prefab overrides.")
+@click.option("--prefab-path", help="Destination source prefab; defaults to the selected override's source.")
+@click.option("--include-defaults", is_flag=True, help="Allow default overrides for an explicit property path.")
+@handle_unity_errors
+def apply_overrides(target: str, **options: Any) -> None:
+    """Apply selected overrides to the prefab asset; affects other instances.
+
+    \b
+    Examples:
+        unity-mcp prefab apply-overrides Player --component Rigidbody --property-path m_Mass
+    """
+    config = get_config()
+    result = run_command("manage_prefabs", _override_params("apply_overrides", target, **options), config)
+    _finish_override_command(result, _format_override_write(result, config.format))
 
 
 @prefab.command("open")

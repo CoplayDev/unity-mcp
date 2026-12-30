@@ -141,6 +141,12 @@ async def send_command(
             f"Error: {e}"
         )
     except httpx.TimeoutException:
+        if command_type == "manage_prefabs" and params.get("action") in ("apply_overrides", "revert_overrides"):
+            raise UnityConnectionError(
+                f"Connection to Unity timed out after {timeout or cfg.timeout}s. "
+                "Prefab write outcome unknown. Unity may still be working. Wait for it to finish "
+                "and run 'unity-mcp prefab overrides' on the target before another write."
+            )
         raise UnityConnectionError(
             f"Connection to Unity timed out after {timeout or cfg.timeout}s. "
             f"Unity may be busy or unresponsive."
