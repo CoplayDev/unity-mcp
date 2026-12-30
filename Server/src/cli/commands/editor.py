@@ -418,10 +418,11 @@ def poll_test(job_id: str, wait: int, details: bool, failed_only: bool):
         outcome = tool_result(result)
         if not wait or not outcome.get("success") or (outcome.get("data") or {}).get("status") != "running":
             break
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        # Leave half a second for a final query instead of sleeping until expiry.
+        delay = min(2.0, deadline - time.monotonic() - 0.5)
+        if delay <= 0:
             break
-        time.sleep(min(2.0, wait / 2, remaining))
+        time.sleep(delay)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break

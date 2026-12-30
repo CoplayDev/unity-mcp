@@ -201,7 +201,7 @@ def test_save_prefab_skips_component_writes_to_legacy_asset_ids(unity) -> None:
 
 @pytest.mark.parametrize("command", ["script", "code"])
 def test_read_line_range_is_text_only(unity, command: str) -> None:
-    source = _ok({"contents": "a\nb\n\nd\n"})
+    source = _ok({"contents": "a\r\nb\r\n\rd\n"})
     args = [command, "read", "Assets/P.cs", "-s", "2", "-n", "2"]
     result, sent = unity(args, lambda *_: source)
     assert result.stdout == "b\n\n"
@@ -217,10 +217,15 @@ def test_read_line_range_is_text_only(unity, command: str) -> None:
 def test_wait_starts_one_job_and_polls_until_done(unity) -> None:
     running = _ok({"job_id": "j", "status": "running"})
     done = _ok({"job_id": "j", "status": "succeeded"})
-    replies = iter([running, running, done])
-    with patch("time.sleep"):
-        result, sent = unity(["-f", "json", "editor", "tests", "--wait", "10", "--failed-only"],
-                             lambda *_: next(replies))
+    with patch("cli.commands.editor.time") as clock:
+        clock.monotonic.return_value = 0
+
+        def advance(seconds):
+            clock.monotonic.return_value += seconds
+
+        clock.sleep.side_effect = advance
+        result, sent = unity(["-f", "json", "editor", "tests", "--wait", "2", "--failed-only"],
+                             lambda *_: running if clock.monotonic() < 1.25 else done)
     assert [r["type"] for r in sent] == ["run_tests", "get_test_job", "get_test_job"]
     assert all(r["params"] == {"job_id": "j", "include_failed_tests": True} for r in sent[1:])
     assert json.loads(result.stdout) == done

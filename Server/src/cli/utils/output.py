@@ -32,7 +32,7 @@ def format_output(data: Any, format_type: str = "text") -> str:
 
 def print_read_output(reply: dict[str, Any], format_type: str,
                       start_line: int | None = None, line_count: int | None = None) -> None:
-    """Only text mode selects lines. Structured output retains the complete response."""
+    """Apply line ranges only to text output. Leave other formats unchanged."""
     outcome = tool_result(reply)
     data = outcome.get("data")
     contents = data.get("contents") if isinstance(data, dict) else None
@@ -41,7 +41,7 @@ def print_read_output(reply: dict[str, Any], format_type: str,
     elif start_line or line_count:
         start = (start_line or 1) - 1
         stop = start + line_count if line_count else None
-        lines = islice(StringIO(contents, newline=""), start, stop)
+        lines = islice(StringIO(contents, newline=None), start, stop)
         click.echo("".join(lines), nl=False)
     else:
         click.echo(contents)
