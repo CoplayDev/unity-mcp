@@ -361,7 +361,7 @@ def run_tests(mode: str, async_mode: bool, wait: Optional[int], details: bool, f
 
     # For async mode, just show job ID
     outcome = tool_result(result)
-    if async_mode and config.format != "json" and outcome.get("success"):
+    if async_mode and config.format == "text" and outcome.get("success"):
         job_id = (outcome.get("data") or {}).get("job_id")
         if job_id:
             click.echo(f"Test job started: {job_id}")
@@ -413,7 +413,7 @@ def poll_test(job_id: str, wait: int, details: bool, failed_only: bool):
     click.echo(format_output(result, config.format))
 
     outcome = tool_result(result)
-    if outcome.get("success") and config.format != "json":
+    if outcome.get("success") and config.format == "text":
         data = outcome.get("data") or {}
         status = data.get("status")
         if status == "succeeded":

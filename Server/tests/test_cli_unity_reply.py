@@ -178,3 +178,11 @@ def test_cancelled_job_with_no_result_keeps_json_intact(unity) -> None:
     result, _ = unity(["editor", "poll-test", "job-1"], lambda *_: reply)
     assert result.exit_code == 0
     assert "Test job canceled" in result.output and "0 failures" not in result.output
+
+
+def test_editor_job_commands_preserve_table_output(unity) -> None:
+    reply = _ok({"job_id": "job-1", "status": "running"})
+    for args in (["tests", "--async"], ["poll-test", "job-1"]):
+        result, _ = unity(["-f", "table", "editor", *args], lambda *_: reply)
+        assert result.exit_code == 0, result.output
+        assert result.output.rstrip() == format_as_table(reply).rstrip()
