@@ -28,11 +28,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         public bool IsExecuting;
         public long EnqueuedAtMs;
 
-        /// <summary>
-        /// Connection that queued this command, used to tell a broker resend apart from a
-        /// genuinely new request. Never dereferenced — identity only.
-        /// </summary>
-        public object Owner;
+        // The connection currently waiting for this result, including after a broker retry.
+        public TcpClient Owner;
     }
 
     [InitializeOnLoad]
@@ -278,25 +275,31 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             get { lock (lockObj) { return commandQueue.Count; } }
         }
 
-        /// <summary>
-        /// True when an already-queued command is the same payload arriving from a different
-        /// connection — the signature of a broker that reconnected and resent. Payload equality
-        /// alone is not enough: a single connection handles one command at a time, so two
-        /// identical payloads on the same connection are sequential and genuinely distinct.
-        /// </summary>
+        // Legacy brokers close their socket before resending a timed-out command (#1130).
+        // Two live clients can independently submit identical requests.
         internal static bool IsBrokerResend(
-            string queuedCommandJson, object queuedOwner, string incomingCommandJson, object incomingOwner)
+            string queuedCommandJson, TcpClient queuedOwner, string incomingCommandJson, TcpClient incomingOwner)
         {
-            if (queuedOwner == null || incomingOwner == null) return false;
-            if (ReferenceEquals(queuedOwner, incomingOwner)) return false;
-            return string.Equals(queuedCommandJson, incomingCommandJson, StringComparison.Ordinal);
+            if (queuedOwner == null || incomingOwner == null || queuedOwner == incomingOwner
+                || !string.Equals(queuedCommandJson, incomingCommandJson, StringComparison.Ordinal))
+                return false;
+
+            // While waiting for the command there is no read to observe a peer disconnect.
+            // Connected can still be true. Check for EOF without consuming any queued bytes.
+            try
+            {
+                var socket = queuedOwner.Client;
+                return socket == null || (socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0);
+            }
+            catch (ObjectDisposedException) { return true; }
+            catch (SocketException) { return true; }
         }
 
         /// <summary>
         /// Finds an in-flight command that <paramref name="incomingOwner"/> is resending.
         /// Callers must hold <see cref="lockObj"/>.
         /// </summary>
-        private static QueuedCommand FindBrokerResendTarget(string commandText, object incomingOwner)
+        private static QueuedCommand FindBrokerResendTarget(string commandText, TcpClient incomingOwner)
         {
             foreach (var kvp in commandQueue)
             {
@@ -602,23 +605,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                         return;
                     }
 
-                    // In stdio transport there is only ever one active Python server.
-                    // A new connection means the old one is dead — close stale clients so
-                    // their hung ReadFrameAsUtf8Async calls throw and exit cleanly.
-                    TcpClient[] staleClients;
-                    lock (clientsLock)
-                    {
-                        staleClients = activeClients.Where(c => c != client).ToArray();
-                    }
-                    if (staleClients.Length > 0)
-                    {
-                        McpLog.Info($"Closing {staleClients.Length} stale client(s) after new connection", always: false);
-                        foreach (var stale in staleClients)
-                        {
-                            try { stale.Close(); } catch { }
-                        }
-                    }
-
+                    // Other connections may belong to independent brokers or discovery probes.
                     while (isRunning && !token.IsCancellationRequested)
                     {
                         try
@@ -646,16 +633,13 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                                 continue;
                             }
 
-                            // A command already in flight from a different connection means the
-                            // broker gave up waiting, reconnected and resent it. Running it a
-                            // second time would duplicate side effects (issue #1130), so attach
-                            // to the original instead of queueing a copy.
                             TaskCompletionSource<string> pending = tcs;
                             lock (lockObj)
                             {
                                 QueuedCommand inFlight = FindBrokerResendTarget(commandText, client);
                                 if (inFlight != null)
                                 {
+                                    inFlight.Owner = client;
                                     pending = inFlight.Tcs;
                                     McpLog.Warn("Suppressed duplicate command resent on a new connection; "
                                                 + "awaiting the in-flight result instead of running it twice.");
@@ -790,6 +774,9 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     cts.CancelAfter(remainingTimeout);
                 }
 
+                // Unity's Mono can leave ReadAsync pending after cancellation. Close only
+                // this stream so a stalled peer is reclaimed without evicting other clients.
+                using var abortRead = cts.Token.Register(stream.Close);
                 try
                 {
 #if NETSTANDARD2_1 || NET6_0_OR_GREATER
@@ -812,13 +799,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             return buffer;
         }
 
-        private static Task WriteFrameAsync(NetworkStream stream, byte[] payload)
-        {
-            using var cts = new CancellationTokenSource(FrameIOTimeoutMs);
-            return WriteFrameAsync(stream, payload, cts.Token);
-        }
-
-        private static async Task WriteFrameAsync(NetworkStream stream, byte[] payload, CancellationToken cancel)
+        private static async Task WriteFrameAsync(NetworkStream stream, byte[] payload)
         {
             if (payload == null)
             {
@@ -830,6 +811,9 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             }
             byte[] header = new byte[8];
             WriteUInt64BigEndian(header, (ulong)payload.LongLength);
+            using var cts = new CancellationTokenSource(FrameIOTimeoutMs);
+            var cancel = cts.Token;
+            using var abortWrite = cancel.Register(stream.Close);
 #if NETSTANDARD2_1 || NET6_0_OR_GREATER
             await stream.WriteAsync(header.AsMemory(0, header.Length), cancel).ConfigureAwait(false);
             await stream.WriteAsync(payload.AsMemory(0, payload.Length), cancel).ConfigureAwait(false);
