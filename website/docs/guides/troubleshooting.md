@@ -186,6 +186,19 @@ Git is only needed for this install path; the bridge itself does not use it, so 
 
 *Reported by [@Cherrymocha](https://github.com/CoplayDev/unity-mcp/issues/1216).*
 
+## Codex reports `url is not supported for stdio`
+
+Codex can combine the `unityMCP` settings in the project's `.codex/config.toml` and your
+`~/.codex/config.toml`. An HTTP `url` in one file and a stdio `command` in the other can
+prevent Codex from starting.
+
+1. Back up both files and inspect the `[mcp_servers.unityMCP]` table in each.
+2. Keep one registration for the transport you use. If the project supplies the correct HTTP
+   URL, remove only the duplicate user-level `unityMCP` table and its nested settings.
+   Preserve other servers and unrelated preferences. Check other projects that use the shared
+   user registration before removing it.
+3. Restart Codex and check the client status in Unity. Unity leaves conflicting files untouched.
+
 ## Codex: `resources/read failed: unknown MCP server`
 
 The `mcpforunity://` URI names the *resource*, not the server. Some clients take a separate server key on a resource read.
@@ -218,37 +231,29 @@ If restarting doesn't fix it:
 
 ## Unity takes focus while tests are running
 
-The server may briefly focus Unity when a running test has not reported progress,
-to help editors throttled in the background. To disable this behavior, set
-`UNITY_MCP_DISABLE_FOCUS_NUDGE=1` in the environment of the **Python MCP server**
-and restart that server. For a stdio client, add it to the server's `env` entry;
-for HTTP, set it in the environment that launches the shared server. The values
-`true`, `yes`, and `on` also disable nudges. Forced nudges respect this setting.
+By default, polling a test job leaves Unity in the background. If tests stall
+while Unity is unfocused, you can let the Python MCP server briefly activate
+Unity and then restore your previous window.
 
-On Windows, the nudge now requires an absolute project path matching exactly one
-running `Unity.exe` process. Stdio sessions resolve that path from the selected
-instance's registry entry. If the path cannot be resolved, it skips activation.
-It restores the previous window by its saved HWND,
-so a changing window title does not prevent focus restoration. Windows can still
-deny an activation request, in which case the server reports failure.
+Set `UNITY_MCP_DISABLE_FOCUS_NUDGE=0` and restart the server. For stdio, add the
+variable to the server's `env` entry. For HTTP, set it in the environment that
+launches the shared server. Only `0`, `false`, `no`, or `off` enable the feature.
+Remove the variable or set it to `1` to keep focus on your current window.
 
-For [#1407](https://github.com/CoplayDev/unity-mcp/issues/1407), the server now skips
-nudges when the editor reports `run_in_background: true`. Otherwise, each test
-job has a budget of three attempts without newer test progress. Both immediate
-polls and `wait_timeout` polls share that budget, and only one nudge runs at a
-time per server. Each attempt uses the configured focus duration instead of
-escalating the duration after repeated polls.
+When enabled, immediate and `wait_timeout` polls share a limit of three attempts
+per stalled job. The server skips activation when Unity reports
+`run_in_background: true`. Older editors that omit this flag still use the
+same limit. Only one activation can run at a time per server.
 
-When the budget is exhausted, `get_test_job` reports
+On Windows, the project path must match exactly one running `Unity.exe`.
+The server uses the previous window's handle to restore focus even if its
+title changes. Windows can deny activation.
+
+After three attempts without progress, `get_test_job` reports
 `progress.stuck_suspected: true` and
-`progress.focus_nudge_status: "attempt_limit_reached"`. The test itself keeps
-running; the server stops taking focus. Newer test progress renews that job's
-budget, while older replies cannot renew it. Older Unity packages that do not
-report `run_in_background` still use the bounded attempts.
-
-Budgets belong to the running Python server and expire after an hour without a
-poll; separate stdio server processes maintain separate budgets. Disable nudges
-entirely when background tests already run reliably.
+`progress.focus_nudge_status: "attempt_limit_reached"`. Tests keep running.
+New progress renews the budget. Each server tracks its own jobs and clears
+the budget after an hour without a poll.
 
 ---
 

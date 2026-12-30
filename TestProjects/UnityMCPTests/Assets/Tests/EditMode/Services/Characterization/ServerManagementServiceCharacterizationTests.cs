@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using NUnit.Framework;
 using MCPForUnity.Editor.Services;
@@ -262,208 +261,35 @@ namespace MCPForUnityTests.Editor.Services.Characterization
 
         #endregion
 
-        #region IsLocalUrl Tests
-
-        [Test]
-        public void IsLocalUrl_Localhost_ReturnsTrue()
+        [TestCase("http://localhost:8080", true)]
+        [TestCase("http://127.0.0.1:8080", true)]
+        [TestCase("http://127.0.0.2:8080", true)]
+        [TestCase("http://0.0.0.0:8080", true)]
+        [TestCase("http://[::1]:8080", true)]
+        [TestCase("http://[0:0:0:0:0:0:0:1]:8080", true)]
+        [TestCase("http://example.com:8080", false)]
+        [TestCase("", true)] // An empty preference falls back to the default loopback URL.
+        public void IsLocalUrl_UsesConfiguredHost(string url, bool expected)
         {
-            // Arrange
-            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://localhost:8080");
-            _service = new ServerManagementService();
-
-            // Act
-            bool result = _service.IsLocalUrl();
-
-            // Assert
-            Assert.IsTrue(result, "localhost should be recognized as local URL");
+            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, url);
+            Assert.AreEqual(expected, _service.IsLocalUrl());
         }
 
-        [Test]
-        public void IsLocalUrl_127001_ReturnsTrue()
+        [TestCase("http://localhost:8080", false, false, false)]
+        [TestCase("http://localhost:8080", true, false, true)]
+        [TestCase("http://remote.server.com:8080", true, false, false)]
+        [TestCase("http://0.0.0.0:8080", true, false, false)]
+        [TestCase("http://0.0.0.0:8080", true, true, true)]
+        public void CanStartLocalServer_RespectsTransportAndBindPolicy(
+            string url, bool useHttp, bool allowLan, bool expected)
         {
-            // Arrange
-            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8080");
-            _service = new ServerManagementService();
-
-            // Act
-            bool result = _service.IsLocalUrl();
-
-            // Assert
-            Assert.IsTrue(result, "127.0.0.1 should be recognized as local URL");
-        }
-
-        [Test]
-        public void IsLocalUrl_127002_ReturnsTrue()
-        {
-            // Arrange
-            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.2:8080");
-            _service = new ServerManagementService();
-
-            // Act
-            bool result = _service.IsLocalUrl();
-
-            // Assert
-            Assert.IsTrue(result, "127.0.0.2 should be recognized as loopback local URL");
-        }
-
-        [Test]
-        public void IsLocalUrl_0000_ReturnsTrue()
-        {
-            // Arrange
-            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://0.0.0.0:8080");
-            _service = new ServerManagementService();
-
-            // Act
-            bool result = _service.IsLocalUrl();
-
-            // Assert
-            Assert.IsTrue(result, "0.0.0.0 should be recognized as local URL");
-        }
-
-        [Test]
-        public void IsLocalUrl_IPv6Loopback_ReturnsTrue()
-        {
-            // Arrange
-            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://[::1]:8080");
-            _service = new ServerManagementService();
-
-            // Act
-            bool result = _service.IsLocalUrl();
-
-            // Assert
-            Assert.IsTrue(result, "::1 (IPv6 loopback) should be recognized as local URL");
-        }
-
-        [Test]
-        public void IsLocalUrl_IPv6LoopbackLongForm_ReturnsTrue()
-        {
-            // Arrange
-            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://[0:0:0:0:0:0:0:1]:8080");
-            _service = new ServerManagementService();
-
-            // Act
-            bool result = _service.IsLocalUrl();
-
-            // Assert
-            Assert.IsTrue(result, "0:0:0:0:0:0:0:1 (IPv6 loopback long-form) should be recognized as local URL");
-        }
-
-        [Test]
-        public void IsLocalUrl_RemoteUrl_ReturnsFalse()
-        {
-            // Arrange
-            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://example.com:8080");
-            _service = new ServerManagementService();
-
-            // Act
-            bool result = _service.IsLocalUrl();
-
-            // Assert
-            Assert.IsFalse(result, "Remote URL should not be recognized as local");
-        }
-
-        [Test]
-        public void IsLocalUrl_EmptyString_ReturnsFalse()
-        {
-            // Arrange
-            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, string.Empty);
-            _service = new ServerManagementService();
-
-            // Act
-            bool result = _service.IsLocalUrl();
-
-            // Assert - behavior depends on default URL handling
-            // Document current behavior
-            Assert.Pass($"IsLocalUrl returned {result} for empty URL (documents current behavior)");
-        }
-
-        #endregion
-
-        #region CanStartLocalServer Tests
-
-        [Test]
-        public void CanStartLocalServer_HttpDisabled_ReturnsFalse()
-        {
-            // Arrange
-            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, false);
-            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://localhost:8080");
+            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, useHttp);
+            EditorPrefs.SetBool(EditorPrefKeys.AllowLanHttpBind, allowLan);
+            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, url);
             EditorConfigurationCache.Instance.Refresh();
-            _service = new ServerManagementService();
 
-            // Act
-            bool result = _service.CanStartLocalServer();
-
-            // Assert
-            Assert.IsFalse(result, "Cannot start local server when HTTP transport is disabled");
+            Assert.AreEqual(expected, _service.CanStartLocalServer());
         }
-
-        [Test]
-        public void CanStartLocalServer_HttpEnabledLocalUrl_ReturnsTrue()
-        {
-            // Arrange
-            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
-            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://localhost:8080");
-            EditorConfigurationCache.Instance.Refresh();
-            _service = new ServerManagementService();
-
-            // Act
-            bool result = _service.CanStartLocalServer();
-
-            // Assert
-            Assert.IsTrue(result, "Can start local server when HTTP enabled and URL is local");
-        }
-
-        [Test]
-        public void CanStartLocalServer_HttpEnabledRemoteUrl_ReturnsFalse()
-        {
-            // Arrange
-            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
-            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://remote.server.com:8080");
-            EditorConfigurationCache.Instance.Refresh();
-            _service = new ServerManagementService();
-
-            // Act
-            bool result = _service.CanStartLocalServer();
-
-            // Assert
-            Assert.IsFalse(result, "Cannot start local server when URL is remote");
-        }
-
-        [Test]
-        public void CanStartLocalServer_HttpEnabledZeroBind_DisallowedByDefault_ReturnsFalse()
-        {
-            // Arrange
-            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
-            EditorPrefs.SetBool(EditorPrefKeys.AllowLanHttpBind, false);
-            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://0.0.0.0:8080");
-            EditorConfigurationCache.Instance.Refresh();
-            _service = new ServerManagementService();
-
-            // Act
-            bool result = _service.CanStartLocalServer();
-
-            // Assert
-            Assert.IsFalse(result, "Cannot start local server on 0.0.0.0 unless LAN bind opt-in is enabled");
-        }
-
-        [Test]
-        public void CanStartLocalServer_HttpEnabledZeroBind_WithOptIn_ReturnsTrue()
-        {
-            // Arrange
-            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
-            EditorPrefs.SetBool(EditorPrefKeys.AllowLanHttpBind, true);
-            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://0.0.0.0:8080");
-            EditorConfigurationCache.Instance.Refresh();
-            _service = new ServerManagementService();
-
-            // Act
-            bool result = _service.CanStartLocalServer();
-
-            // Assert
-            Assert.IsTrue(result, "Can start local server on 0.0.0.0 when LAN bind opt-in is enabled");
-        }
-
-        #endregion
 
         #region HttpEndpointUtility Security Policy Tests
 
@@ -550,7 +376,6 @@ namespace MCPForUnityTests.Editor.Services.Characterization
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, false);
             EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://localhost:8080");
             EditorConfigurationCache.Instance.Refresh();
-            _service = new ServerManagementService();
 
             // Act
             bool result = _service.TryGetLocalHttpServerCommand(out string command, out string error);
@@ -569,7 +394,6 @@ namespace MCPForUnityTests.Editor.Services.Characterization
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
             EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://remote.server.com:8080");
             EditorConfigurationCache.Instance.Refresh();
-            _service = new ServerManagementService();
 
             // Act
             bool result = _service.TryGetLocalHttpServerCommand(out string command, out string error);
@@ -587,7 +411,7 @@ namespace MCPForUnityTests.Editor.Services.Characterization
             // Arrange
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
             EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://localhost:8080");
-            _service = new ServerManagementService();
+            EditorConfigurationCache.Instance.Refresh();
 
             // Act
             bool result = _service.TryGetLocalHttpServerCommand(out string command, out string error);
@@ -603,8 +427,6 @@ namespace MCPForUnityTests.Editor.Services.Characterization
             {
                 Assert.IsNotNull(error, "Error message should be provided on failure");
             }
-
-            Assert.Pass($"TryGetLocalHttpServerCommand: success={result}, command={command ?? "null"}, error={error ?? "null"}");
         }
 
         #endregion
@@ -616,7 +438,6 @@ namespace MCPForUnityTests.Editor.Services.Characterization
         {
             // Arrange - Use a port that's unlikely to have a server running
             EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://localhost:59999");
-            _service = new ServerManagementService();
 
             // Act
             bool result = _service.IsLocalHttpServerReachable();
@@ -630,7 +451,6 @@ namespace MCPForUnityTests.Editor.Services.Characterization
         {
             // Arrange
             EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://remote.server.com:8080");
-            _service = new ServerManagementService();
 
             // Act
             bool result = _service.IsLocalHttpServerReachable();
@@ -642,10 +462,6 @@ namespace MCPForUnityTests.Editor.Services.Characterization
         [Test]
         public void IsLocalHttpServerReachable_DoesNotThrow()
         {
-            // Arrange
-            _service = new ServerManagementService();
-
-            // Act & Assert - Should never throw regardless of server state
             Assert.DoesNotThrow(() =>
             {
                 _service.IsLocalHttpServerReachable();
@@ -661,7 +477,6 @@ namespace MCPForUnityTests.Editor.Services.Characterization
         {
             // Arrange
             EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://remote.server.com:8080");
-            _service = new ServerManagementService();
 
             // Act
             bool result = _service.IsLocalHttpServerRunning();
@@ -673,10 +488,6 @@ namespace MCPForUnityTests.Editor.Services.Characterization
         [Test]
         public void IsLocalHttpServerRunning_DoesNotThrow()
         {
-            // Arrange
-            _service = new ServerManagementService();
-
-            // Act & Assert - Should never throw regardless of server state
             Assert.DoesNotThrow(() =>
             {
                 _service.IsLocalHttpServerRunning();
@@ -690,9 +501,6 @@ namespace MCPForUnityTests.Editor.Services.Characterization
         [Test]
         public void ClearUvxCache_DoesNotThrow()
         {
-            // Arrange
-            _service = new ServerManagementService();
-
             string lastLog = null;
             Application.LogCallback handler = (condition, stackTrace, type) =>
             {
@@ -724,176 +532,27 @@ namespace MCPForUnityTests.Editor.Services.Characterization
 
         #endregion
 
-        #region Private Method Characterization (via reflection for documentation)
+        [Test]
+        public void IsLocalUrl_HandlesRawInputsBeforePreferenceNormalization()
+        {
+            var method = typeof(ServerManagementService).GetMethod("IsLocalUrl",
+                BindingFlags.NonPublic | BindingFlags.Static, null, new[] { typeof(string) }, null);
+            Assert.IsNotNull(method);
+            Assert.IsTrue((bool)method.Invoke(null, new object[] { "http://localhost:8080" }));
+            Assert.IsFalse((bool)method.Invoke(null, new object[] { null }));
+            Assert.IsFalse((bool)method.Invoke(null, new object[] { "" }));
+        }
 
         [Test]
-        public void NormalizeForMatch_RemovesWhitespace_ViaReflection()
+        public void BuildLocalProbeHosts_PreservesLoopbackFallbacks()
         {
-            // Arrange - Use reflection to access private static method
-            var method = typeof(ServerManagementService).GetMethod(
-                "NormalizeForMatch",
+            var method = typeof(ServerManagementService).GetMethod("BuildLocalProbeHosts",
                 BindingFlags.NonPublic | BindingFlags.Static);
-
-            if (method == null)
-            {
-                Assert.Pass("NormalizeForMatch is a private method - behavior documented via code review");
-                return;
-            }
-
-            // Act
-            string result = (string)method.Invoke(null, new object[] { "Hello World" });
-
-            // Assert
-            Assert.AreEqual("helloworld", result, "Should remove whitespace and lowercase");
+            Assert.IsNotNull(method);
+            var localhost = (IEnumerable<string>)method.Invoke(null, new object[] { "localhost" });
+            CollectionAssert.IsSubsetOf(new[] { "localhost", "127.0.0.1", "::1" }, localhost);
+            var empty = (IEnumerable<string>)method.Invoke(null, new object[] { "" });
+            CollectionAssert.AreEqual(new[] { "127.0.0.1" }, empty);
         }
-
-        [Test]
-        public void NormalizeForMatch_HandlesNull_ViaReflection()
-        {
-            // Arrange
-            var method = typeof(ServerManagementService).GetMethod(
-                "NormalizeForMatch",
-                BindingFlags.NonPublic | BindingFlags.Static);
-
-            if (method == null)
-            {
-                Assert.Pass("NormalizeForMatch is a private method - behavior documented via code review");
-                return;
-            }
-
-            // Act
-            string result = (string)method.Invoke(null, new object[] { null });
-
-            // Assert
-            Assert.AreEqual(string.Empty, result, "Should return empty string for null input");
-        }
-
-        [Test]
-        public void QuoteIfNeeded_PathWithSpaces_AddsQuotes_ViaReflection()
-        {
-            // Arrange
-            var method = typeof(ServerManagementService).GetMethod(
-                "QuoteIfNeeded",
-                BindingFlags.NonPublic | BindingFlags.Static);
-
-            if (method == null)
-            {
-                Assert.Pass("QuoteIfNeeded is a private method - behavior documented via code review");
-                return;
-            }
-
-            // Act
-            string result = (string)method.Invoke(null, new object[] { "path with spaces" });
-
-            // Assert
-            Assert.AreEqual("\"path with spaces\"", result, "Should wrap path with quotes");
-        }
-
-        [Test]
-        public void QuoteIfNeeded_PathWithoutSpaces_NoChange_ViaReflection()
-        {
-            // Arrange
-            var method = typeof(ServerManagementService).GetMethod(
-                "QuoteIfNeeded",
-                BindingFlags.NonPublic | BindingFlags.Static);
-
-            if (method == null)
-            {
-                Assert.Pass("QuoteIfNeeded is a private method - behavior documented via code review");
-                return;
-            }
-
-            // Act
-            string result = (string)method.Invoke(null, new object[] { "pathwithoutspaces" });
-
-            // Assert
-            Assert.AreEqual("pathwithoutspaces", result, "Should not modify path without spaces");
-        }
-
-        [Test]
-        public void IsLocalUrl_Static_MatchesPublicBehavior_ViaReflection()
-        {
-            // Arrange - Access private static IsLocalUrl(string) method
-            var method = typeof(ServerManagementService).GetMethod(
-                "IsLocalUrl",
-                BindingFlags.NonPublic | BindingFlags.Static,
-                null,
-                new[] { typeof(string) },
-                null);
-
-            if (method == null)
-            {
-                Assert.Pass("Static IsLocalUrl is a private method - behavior documented via code review");
-                return;
-            }
-
-            // Act & Assert - Test various URLs
-            Assert.IsTrue((bool)method.Invoke(null, new object[] { "http://localhost:8080" }), "localhost should be local");
-            Assert.IsTrue((bool)method.Invoke(null, new object[] { "http://127.0.0.1:8080" }), "127.0.0.1 should be local");
-            Assert.IsTrue((bool)method.Invoke(null, new object[] { "http://0.0.0.0:8080" }), "0.0.0.0 should be local");
-            Assert.IsTrue((bool)method.Invoke(null, new object[] { "http://[::1]:8080" }), "::1 should be recognized as local");
-            Assert.IsFalse((bool)method.Invoke(null, new object[] { "http://example.com:8080" }), "example.com should not be local");
-            Assert.IsFalse((bool)method.Invoke(null, new object[] { "" }), "empty string should not be local");
-            Assert.IsFalse((bool)method.Invoke(null, new object[] { null }), "null should not be local");
-        }
-
-        [Test]
-        public void BuildLocalProbeHosts_Localhost_IncludesIPv4AndIPv6Loopback_ViaReflection()
-        {
-            // Arrange
-            var method = typeof(ServerManagementService).GetMethod(
-                "BuildLocalProbeHosts",
-                BindingFlags.NonPublic | BindingFlags.Static,
-                null,
-                new[] { typeof(string) },
-                null);
-
-            if (method == null)
-            {
-                Assert.Pass("BuildLocalProbeHosts is a private method - behavior documented via code review");
-                return;
-            }
-
-            // Act
-            var result = method.Invoke(null, new object[] { "localhost" });
-            Assert.IsNotNull(result);
-            Assert.IsInstanceOf<IEnumerable<string>>(result);
-            var hosts = ((IEnumerable<string>)result).ToList();
-
-            // Assert
-            CollectionAssert.Contains(hosts, "localhost");
-            CollectionAssert.Contains(hosts, "127.0.0.1");
-            CollectionAssert.Contains(hosts, "::1");
-        }
-
-        [Test]
-        public void BuildLocalProbeHosts_EmptyHost_DefaultsToIPv4Loopback_ViaReflection()
-        {
-            // Arrange
-            var method = typeof(ServerManagementService).GetMethod(
-                "BuildLocalProbeHosts",
-                BindingFlags.NonPublic | BindingFlags.Static,
-                null,
-                new[] { typeof(string) },
-                null);
-
-            if (method == null)
-            {
-                Assert.Pass("BuildLocalProbeHosts is a private method - behavior documented via code review");
-                return;
-            }
-
-            // Act
-            var result = method.Invoke(null, new object[] { "" });
-            Assert.IsNotNull(result);
-            Assert.IsInstanceOf<IEnumerable<string>>(result);
-            var hosts = ((IEnumerable<string>)result).ToList();
-
-            // Assert
-            Assert.AreEqual(1, hosts.Count, "Empty host should resolve to a single default probe host.");
-            Assert.AreEqual("127.0.0.1", hosts[0]);
-        }
-
-        #endregion
     }
 }

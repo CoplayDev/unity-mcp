@@ -1,9 +1,15 @@
 """Output formatting utilities for CLI."""
 
 import json
+import sys
+from io import StringIO
+from itertools import islice
 from typing import Any
 
 import click
+
+from cli.utils.config import get_config
+from cli.utils.connection import tool_result
 
 
 def format_output(data: Any, format_type: str = "text") -> str:
@@ -22,6 +28,23 @@ def format_output(data: Any, format_type: str = "text") -> str:
         return format_as_table(data)
     else:
         return format_as_text(data)
+
+
+def print_read_output(reply: dict[str, Any], format_type: str,
+                      start_line: int | None = None, line_count: int | None = None) -> None:
+    """Apply line ranges only to text output. Leave other formats unchanged."""
+    outcome = tool_result(reply)
+    data = outcome.get("data")
+    contents = data.get("contents") if isinstance(data, dict) else None
+    if format_type != "text" or not outcome.get("success") or not isinstance(contents, str):
+        click.echo(format_output(reply, format_type))
+    elif start_line or line_count:
+        start = (start_line or 1) - 1
+        stop = start + line_count if line_count else None
+        lines = islice(StringIO(contents, newline=None), start, stop)
+        click.echo("".join(lines), nl=False)
+    else:
+        click.echo(contents)
 
 
 def format_as_json(data: Any) -> str:
@@ -43,7 +66,7 @@ def format_as_text(data: Any, indent: int = 0) -> str:
         # Check for error response
         if "success" in data and not data.get("success"):
             error = data.get("error") or data.get("message") or "Unknown error"
-            return f"{prefix}❌ Error: {error}"
+            return _printable(f"{prefix}❌ Error: {error}")
 
         # Check for success response with data
         if "success" in data and data.get("success"):
@@ -175,21 +198,33 @@ def _build_table(data: list[Any], headers: list[str] | None = None) -> str:
     return "\n".join(lines)
 
 
+def _printable(message: str, *, err: bool = False) -> str:
+    """Escape characters unsupported by a redirected Windows stream."""
+    encoding = getattr(sys.stderr if err else sys.stdout, "encoding", None) or "utf-8"
+    return message.encode(encoding, "backslashreplace").decode(encoding)
+
+
+def _print_status(message: str, *, err: bool = False) -> None:
+    """Print a status line, on stderr with --format json so that stdout stays valid JSON."""
+    err = err or get_config().format == "json"
+    click.echo(_printable(message, err=err), err=err)
+
+
 def print_success(message: str) -> None:
     """Print a success message."""
-    click.echo(f"✅ {message}")
+    _print_status(f"✅ {message}")
 
 
 def print_error(message: str) -> None:
     """Print an error message to stderr."""
-    click.echo(f"❌ {message}", err=True)
+    _print_status(f"❌ {message}", err=True)
 
 
 def print_warning(message: str) -> None:
     """Print a warning message."""
-    click.echo(f"⚠️  {message}")
+    _print_status(f"⚠️  {message}")
 
 
 def print_info(message: str) -> None:
     """Print an info message."""
-    click.echo(f"ℹ️  {message}")
+    _print_status(f"ℹ️  {message}")

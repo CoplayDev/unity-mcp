@@ -175,64 +175,42 @@ async def sync_tool_visibility_from_unity(
         # (older Unity package), we skip custom tool registration.
         custom_tool_count = 0
         has_extended_metadata = any(
-            "is_built_in" in t for t in enabled_tools
+            "is_built_in" in t for t in tools
         )
         if has_extended_metadata:
             custom_tool_dicts = [
                 t for t in enabled_tools if not t.get("is_built_in", True)
             ]
-            if custom_tool_dicts:
-                try:
-                    from models.models import ToolDefinitionModel, ToolParameterModel
-                    from services.custom_tool_service import CustomToolService
+            try:
+                from models.models import ToolDefinitionModel
+                from services.custom_tool_service import CustomToolService
 
-                    custom_tool_models = []
-                    for td in custom_tool_dicts:
-                        params = [
-                            ToolParameterModel(
-                                name=p.get("name", ""),
-                                description=p.get("description", ""),
-                                type=p.get("type", "string"),
-                                required=p.get("required", True),
-                                default_value=p.get("default_value"),
-                            )
-                            for p in td.get("parameters", [])
-                        ]
-                        custom_tool_models.append(
-                            ToolDefinitionModel(
-                                name=td["name"],
-                                description=td.get("description", ""),
-                                structured_output=td.get("structured_output", True),
-                                requires_polling=td.get("requires_polling", False),
-                                poll_action=td.get("poll_action") or "status",
-                                max_poll_seconds=td.get("max_poll_seconds", 0),
-                                parameters=params,
-                            )
-                        )
+                custom_tool_models = []
+                for td in custom_tool_dicts:
+                    try:
+                        custom_tool_models.append(ToolDefinitionModel.model_validate(td))
+                    except ValueError:
+                        logger.warning("Invalid custom tool definition for '%s'", td.get("name"))
 
-                    service = CustomToolService.get_instance()
-                    # Connected hub sessions, if a hub runs: a disconnected session's declaration must not keep
-                    # Unity's changed schema out.
-                    service.register_global_tools(
-                        custom_tool_models,
-                        live_owners=await service.hub_owner_keys(),
-                    )
-                    custom_tool_count = len(custom_tool_models)
-                    logger.info(
-                        "Registered %d custom tool(s) from Unity via stdio sync",
-                        custom_tool_count,
-                    )
-                except RuntimeError as exc:
-                    logger.debug(
-                        "Skipping custom tool registration: "
-                        "CustomToolService not initialized yet (%s)",
-                        exc,
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "Failed to register custom tools from Unity: %s",
-                        exc,
-                    )
+                service = CustomToolService.get_instance()
+                source = response.get("_unity_instance_id") or instance_id or ""
+                registered = service.register_global_tools(custom_tool_models, owner=("stdio", source))
+                custom_tool_count = len(registered)
+                logger.info(
+                    "Registered %d custom tool(s) from Unity via stdio sync",
+                    custom_tool_count,
+                )
+            except RuntimeError as exc:
+                logger.debug(
+                    "Skipping custom tool registration: "
+                    "CustomToolService not initialized yet (%s)",
+                    exc,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to register custom tools from Unity: %s",
+                    exc,
+                )
         else:
             logger.debug(
                 "Unity response does not include extended tool metadata "

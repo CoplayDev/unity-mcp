@@ -70,11 +70,12 @@ CUSTOM_TOOL = {
 @pytest.mark.asyncio
 async def test_sync_registers_custom_tools():
     """Custom (non-built-in) tools should be registered via CustomToolService."""
-    response = _make_unity_response([BUILTIN_TOOL, CUSTOM_TOOL])
+    malformed = {"name": "invalid", "is_built_in": False, "parameters": [{"type": "string"}]}
+    response = _make_unity_response([BUILTIN_TOOL, malformed, CUSTOM_TOOL])
+    response["_unity_instance_id"] = "Demo@abc"
 
     mock_service = MagicMock()
-    mock_service.register_global_tools = MagicMock()
-    mock_service.hub_owner_keys = AsyncMock(return_value=None)
+    mock_service.register_global_tools = MagicMock(return_value=["test_ping"])
 
     with patch(
         "transport.legacy.unity_connection.async_send_command_with_retry",
@@ -97,6 +98,7 @@ async def test_sync_registers_custom_tools():
 
     # Verify register_global_tools was called with the custom tool
     mock_service.register_global_tools.assert_called_once()
+    assert mock_service.register_global_tools.call_args.kwargs["owner"] == ("stdio", "Demo@abc")
     registered = mock_service.register_global_tools.call_args[0][0]
     assert len(registered) == 1
     assert registered[0].name == "test_ping"
@@ -127,8 +129,8 @@ async def test_sync_skips_builtin_tools():
 
     assert result["synced"] is True
     assert result["custom_tool_count"] == 0
-    # No custom tools → register_global_tools should NOT be called
-    mock_get_instance.assert_not_called()
+    # An empty declaration releases any previous claim on the same editor's schema.
+    mock_get_instance.return_value.register_global_tools.assert_called_once_with([], owner=("stdio", ""))
 
 
 @pytest.mark.asyncio
@@ -224,6 +226,7 @@ async def test_no_resync_for_get_tool_states():
     """get_tool_states itself should NOT trigger re-sync (avoids recursion)."""
     mock_conn = MagicMock()
     mock_conn._needs_tool_resync = True
+    mock_conn.instance_id = "Demo@abc"
 
     mock_pool = MagicMock()
     mock_pool.get_connection.return_value = mock_conn
@@ -239,7 +242,8 @@ async def test_no_resync_for_get_tool_states():
         new_callable=AsyncMock,
     ) as mock_resync:
         from transport.legacy.unity_connection import async_send_command_with_retry
-        await async_send_command_with_retry("get_tool_states", {})
+        result = await async_send_command_with_retry("get_tool_states", {})
+        assert result["_unity_instance_id"] == "Demo@abc"
 
     # Flag should be cleared, but no re-sync task should be scheduled
     assert mock_conn._needs_tool_resync is False
@@ -269,32 +273,3 @@ async def test_no_resync_when_not_reconnected():
         await async_send_command_with_retry("manage_gameobject", {"action": "list"})
 
     mock_resync.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_sync_passes_the_connected_hub_owners():
-    """A disconnected hub session's declaration must not keep Unity's changed schema out: the sync registration
-    is judged against the hub sessions still connected."""
-    response = _make_unity_response([CUSTOM_TOOL])
-
-    mock_service = MagicMock()
-    mock_service.register_global_tools = MagicMock()
-    mock_service.hub_owner_keys = AsyncMock(return_value={"aaaa1111"})
-
-    with patch(
-        "transport.legacy.unity_connection.async_send_command_with_retry",
-        new_callable=AsyncMock,
-        return_value=response,
-    ), patch(
-        "transport.plugin_hub.PluginHub._sync_server_tool_visibility",
-    ), patch(
-        "transport.plugin_hub.PluginHub._notify_mcp_tool_list_changed",
-        new_callable=AsyncMock,
-    ), patch(
-        "services.custom_tool_service.CustomToolService.get_instance",
-        return_value=mock_service,
-    ):
-        from services.tools import sync_tool_visibility_from_unity
-        await sync_tool_visibility_from_unity(notify=False)
-
-    assert mock_service.register_global_tools.call_args.kwargs.get("live_owners") == {"aaaa1111"}

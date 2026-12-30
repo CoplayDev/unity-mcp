@@ -54,7 +54,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     return client.status;
                 }
 
-                JObject root = LoadConfig(path);
+                JObject root = McpConfigurationHelper.ParseJsonConfig(File.ReadAllText(path));
                 JObject pluginEntry = root["plugins"]?["entries"]?[PluginName] as JObject;
                 JObject unityServer = FindUnityServer(pluginEntry?["config"]?["servers"]);
 
@@ -72,23 +72,10 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     return client.status;
                 }
 
-                bool matches = ServerMatchesCurrentEndpoint(unityServer);
-                if (matches)
-                {
-                    client.SetStatus(McpStatus.Configured);
-                    client.configuredTransport = ResolveTransport(unityServer);
-                    return client.status;
-                }
-
-                if (attemptAutoRewrite)
-                {
-                    Configure();
-                }
-                else
-                {
-                    client.SetStatus(McpStatus.IncorrectPath);
-                    client.configuredTransport = ConfiguredTransport.Unknown;
-                }
+                var transport = CurrentTransport;
+                bool matches = ServerMatchesCurrentEndpoint(unityServer, transport);
+                client.SetStatus(matches ? McpStatus.Configured : McpStatus.IncorrectPath);
+                client.configuredTransport = matches ? transport : ConfiguredTransport.Unknown;
             }
             catch (Exception ex)
             {
@@ -102,32 +89,39 @@ namespace MCPForUnity.Editor.Clients.Configurators
         public override void Configure()
         {
             if (EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false))
-                return;
+                throw new InvalidOperationException("Client configuration is locked.");
 
             string path = GetConfigPath();
             McpConfigurationHelper.EnsureConfigDirectoryExists(path);
 
-            JObject root = File.Exists(path) ? LoadConfig(path) : new JObject();
+            string original = File.Exists(path) ? File.ReadAllText(path) : null;
+            JObject root = McpConfigurationHelper.ParseJsonConfig(original);
 
-            JObject plugins = root["plugins"] as JObject ?? new JObject();
-            root["plugins"] = plugins;
-
-            JObject entries = plugins["entries"] as JObject ?? new JObject();
-            plugins["entries"] = entries;
-
-            JObject pluginEntry = entries[PluginName] as JObject ?? new JObject();
-            entries[PluginName] = pluginEntry;
+            JObject plugins = ConfigJsonBuilder.EnsureObject(root, "plugins");
+            JObject entries = ConfigJsonBuilder.EnsureObject(plugins, "entries");
+            JObject pluginEntry = ConfigJsonBuilder.EnsureObject(entries, PluginName);
             pluginEntry["enabled"] = true;
+            JObject pluginConfig = ConfigJsonBuilder.EnsureObject(pluginEntry, "config");
+            JObject server = FindUnityServer(pluginConfig["servers"]);
+            ValidateEndpointChange(server);
+            if (server != null && !IsStdio(server)
+                && CurrentTransport != ConfiguredTransport.Stdio)
+            {
+                server["url"] = RpcUrl;
+                if (!HasExpectedPrefix(server)) server["toolPrefix"] = ServerName;
+                server["enabled"] = true;
+            }
+            else
+            {
+                pluginConfig.Remove("timeout");  // removed in openclaw-mcp-bridge v2+
+                pluginConfig.Remove("retries");
+                pluginConfig["servers"] = UpsertUnityServer(pluginConfig["servers"]);
+            }
 
-            JObject pluginConfig = pluginEntry["config"] as JObject ?? new JObject();
-            pluginEntry["config"] = pluginConfig;
-            pluginConfig.Remove("timeout");  // removed in openclaw-mcp-bridge v2+
-            pluginConfig.Remove("retries");  // removed in openclaw-mcp-bridge v2+
-            pluginConfig["servers"] = UpsertUnityServer(pluginConfig["servers"]);
-
-            McpConfigurationHelper.WriteAtomicFile(path, root.ToString(Formatting.Indented));
+            if (!McpConfigurationHelper.TryWriteJsonConfig(path, original, root))
+                throw new IOException("OpenClaw configuration changed. Check the latest settings and try again.");
             client.SetStatus(McpStatus.Configured);
-            client.configuredTransport = HttpEndpointUtility.GetCurrentServerTransport();
+            client.configuredTransport = CurrentTransport;
         }
 
         public override string GetManualSnippet()
@@ -166,25 +160,6 @@ namespace MCPForUnity.Editor.Clients.Configurators
             "Restart OpenClaw if the plugin does not hot-reload the new config"
         };
 
-        private JObject LoadConfig(string path)
-        {
-            string text = File.ReadAllText(path);
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                return new JObject();
-            }
-
-            try
-            {
-                return JsonConvert.DeserializeObject<JObject>(text) ?? new JObject();
-            }
-            catch (JsonException ex)
-            {
-                throw new InvalidOperationException(
-                    $"OpenClaw config contains non-JSON content and cannot be safely auto-edited: {ex.Message}");
-            }
-        }
-
         private JObject FindUnityServer(JToken serversToken)
         {
             if (serversToken is JObject serverMap)
@@ -192,6 +167,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 return serverMap[ServerName] as JObject;
             }
 
+            JObject found = null;
             if (serversToken is JArray legacyServers)
             {
                 foreach (JToken token in legacyServers)
@@ -205,12 +181,14 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     string name = server["name"]?.ToString();
                     if (string.Equals(name, ServerName, StringComparison.OrdinalIgnoreCase))
                     {
-                        return server;
+                        if (found != null)
+                            throw new InvalidOperationException("Multiple Unity MCP servers found. Remove the duplicate before configuring OpenClaw.");
+                        found = server;
                     }
                 }
             }
 
-            return null;
+            return found;
         }
 
         private JObject UpsertUnityServer(JToken serversToken)
@@ -222,13 +200,18 @@ namespace MCPForUnity.Editor.Clients.Configurators
             entry.Remove("name");
             entry.Remove("prefix");
             entry.Remove("healthCheck");
-            entry.Remove("command");
-            entry.Remove("args");
             entry.Remove("env");
-            entry.Remove("connectTimeoutMs");
+            if (!IsStdio(desiredEntry))
+            {
+                entry.Remove("command");
+                entry.Remove("args");
+                entry.Remove("connectTimeoutMs");
+            }
 
             foreach (var property in desiredEntry.Properties())
             {
+                if (property.Name is "requestTimeoutMs" or "connectTimeoutMs" && entry[property.Name] != null)
+                    continue;
                 entry[property.Name] = property.Value.DeepClone();
             }
 
@@ -263,29 +246,31 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     continue;
                 }
 
+                // Use the same identity as the case-insensitive legacy lookup.
+                if (string.Equals(name, ServerName, StringComparison.OrdinalIgnoreCase)) name = ServerName;
                 normalized[name] = legacyServer;
             }
 
             return normalized;
         }
 
-        private static JObject BuildUnityServerEntry()
+        private JObject BuildUnityServerEntry()
         {
-            ConfiguredTransport transport = HttpEndpointUtility.GetCurrentServerTransport();
+            ConfiguredTransport transport = CurrentTransport;
             if (transport == ConfiguredTransport.Stdio)
             {
-                var (uvxPath, _, packageName) = AssetPathUtility.GetUvxCommandParts();
+                var (uvxPath, _, packageName) = UvxCommandParts;
                 if (string.IsNullOrWhiteSpace(uvxPath))
                 {
                     throw new InvalidOperationException("uvx not found. Install uv/uvx or set the override in Advanced Settings.");
                 }
 
                 var args = new JArray();
-                foreach (string value in AssetPathUtility.GetUvxDevFlagsList())
+                foreach (string value in UvxDevFlagList)
                 {
                     args.Add(value);
                 }
-                foreach (string value in AssetPathUtility.GetBetaServerFromArgsList())
+                foreach (string value in UvxFromArgs)
                 {
                     args.Add(value);
                 }
@@ -309,28 +294,16 @@ namespace MCPForUnity.Editor.Clients.Configurators
             return new JObject
             {
                 ["enabled"] = true,
-                ["url"] = HttpEndpointUtility.GetMcpRpcUrl(),
+                ["url"] = RpcUrl,
                 ["transport"] = HttpTransportName,
                 ["toolPrefix"] = ServerName,
                 ["requestTimeoutMs"] = 30000
             };
         }
 
-        private bool ServerMatchesCurrentEndpoint(JObject server)
+        private bool ServerMatchesCurrentEndpoint(JObject server, ConfiguredTransport transport)
         {
-            if (server == null)
-            {
-                return false;
-            }
-
-            ConfiguredTransport expectedTransport = HttpEndpointUtility.GetCurrentServerTransport();
-            ConfiguredTransport configuredTransport = ResolveTransport(server);
-            if (configuredTransport != expectedTransport)
-            {
-                return false;
-            }
-
-            if (configuredTransport == ConfiguredTransport.Stdio)
+            if (transport == ConfiguredTransport.Stdio)
             {
                 string configuredUrl = server["url"]?.ToString();
                 string command = server["command"]?.ToString();
@@ -342,7 +315,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 // Validate the --from package source hasn't drifted (e.g. stable vs prerelease switch)
                 string[] args = (server["args"] as JArray)?.ToObject<string[]>();
                 string configuredSource = McpConfigurationHelper.ExtractUvxUrl(args);
-                string expectedSource = GetExpectedPackageSourceForValidation();
+                string expectedSource = ExpectedPackageSource;
                 if (!string.IsNullOrEmpty(configuredSource) && !string.IsNullOrEmpty(expectedSource) &&
                     !McpConfigurationHelper.PathsEqual(configuredSource, expectedSource))
                 {
@@ -351,15 +324,20 @@ namespace MCPForUnity.Editor.Clients.Configurators
             }
             else
             {
-                string configuredUrl = server["url"]?.ToString();
-                if (string.IsNullOrWhiteSpace(configuredUrl) ||
-                    (!UrlsEqual(configuredUrl, HttpEndpointUtility.GetLocalMcpRpcUrl()) &&
-                     !UrlsEqual(configuredUrl, HttpEndpointUtility.GetRemoteMcpRpcUrl())))
+                // Local and remote scopes can share a URL. Only compare the selected scope.
+                string expectedUrl = transport == ConfiguredTransport.HttpRemote
+                    ? RemoteRpcUrl : LocalRpcUrl;
+                if (IsStdio(server) || !UrlsEqual(server["url"]?.ToString(), expectedUrl))
                 {
                     return false;
                 }
             }
 
+            return HasExpectedPrefix(server);
+        }
+
+        private static bool HasExpectedPrefix(JObject server)
+        {
             string toolPrefix = server["toolPrefix"]?.ToString();
             return string.IsNullOrWhiteSpace(toolPrefix) ||
                    string.Equals(toolPrefix, ServerName, StringComparison.OrdinalIgnoreCase);
@@ -371,28 +349,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
             return enabledToken == null || enabledToken.Type != JTokenType.Boolean || enabledToken.Value<bool>();
         }
 
-        private ConfiguredTransport ResolveTransport(JObject server)
-        {
-            string configuredTransport = server?["transport"]?.ToString();
-            string configuredUrl = server?["url"]?.ToString();
-
-            if (string.Equals(configuredTransport, StdioTransportName, StringComparison.OrdinalIgnoreCase) ||
-                UrlsEqual(configuredUrl, StdioUrl))
-            {
-                return ConfiguredTransport.Stdio;
-            }
-
-            if (UrlsEqual(configuredUrl, HttpEndpointUtility.GetRemoteMcpRpcUrl()))
-            {
-                return ConfiguredTransport.HttpRemote;
-            }
-
-            if (UrlsEqual(configuredUrl, HttpEndpointUtility.GetLocalMcpRpcUrl()))
-            {
-                return ConfiguredTransport.Http;
-            }
-
-            return ConfiguredTransport.Unknown;
-        }
+        private bool IsStdio(JObject server) =>
+            string.Equals(server["transport"]?.ToString(), StdioTransportName, StringComparison.OrdinalIgnoreCase)
+            || UrlsEqual(server["url"]?.ToString(), StdioUrl);
     }
 }

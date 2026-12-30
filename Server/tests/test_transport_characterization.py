@@ -60,7 +60,7 @@ def mock_context():
     ctx.client_id = "test-client-456"
 
     state_storage = {}
-    ctx.set_state = AsyncMock(side_effect=lambda k, v: state_storage.__setitem__(k, v))
+    ctx.set_state = AsyncMock(side_effect=lambda k, v, **_: state_storage.__setitem__(k, v))
     ctx.get_state = AsyncMock(side_effect=lambda k: state_storage.get(k))
     ctx.info = AsyncMock()
 
@@ -112,7 +112,7 @@ def _make_ctx(session_id: str | None = None) -> Mock:
     state: dict[str, object] = {}
     ctx = Mock()
     ctx.session_id = session_id or "test-session"
-    ctx.set_state = AsyncMock(side_effect=lambda k, v: state.__setitem__(k, v))
+    ctx.set_state = AsyncMock(side_effect=lambda k, v, **_: state.__setitem__(k, v))
     ctx.get_state = AsyncMock(side_effect=lambda k: state.get(k))
     ctx.delete_state = AsyncMock(side_effect=lambda k: state.pop(k, None))
     return ctx
@@ -218,7 +218,7 @@ class TestUnityInstanceMiddlewareInjection:
         await middleware.on_call_tool(middleware_ctx, mock_call_next)
 
         assert call_next_called, "Middleware must call next handler"
-        mock_context.set_state.assert_called_with("unity_instance", instance_id)
+        mock_context.set_state.assert_called_with("unity_instance", instance_id, serializable=False)
 
     @pytest.mark.asyncio
     async def test_middleware_injects_into_resource_context(self, mock_context):
@@ -239,13 +239,13 @@ class TestUnityInstanceMiddlewareInjection:
 
         await middleware.on_read_resource(middleware_ctx, mock_call_next)
 
-        mock_context.set_state.assert_called_with("unity_instance", instance_id)
+        mock_context.set_state.assert_called_with("unity_instance", instance_id, serializable=False)
 
     @pytest.mark.asyncio
-    async def test_middleware_does_not_inject_when_no_instance(self, mock_context):
+    async def test_middleware_clears_routing_when_no_instance(self, mock_context):
         """
         Current behavior: When no active instance is set and auto-select fails,
-        middleware does not inject anything (None instance not stored).
+        middleware stores None so no earlier per-call instance leaks into this call.
         """
         middleware = UnityInstanceMiddleware()
 
@@ -261,10 +261,8 @@ class TestUnityInstanceMiddlewareInjection:
             with patch("transport.legacy.unity_connection.get_unity_connection_pool", return_value=None):
                 await middleware.on_call_tool(middleware_ctx, mock_call_next)
 
-        # set_state should not be called for unity_instance if no instance found
-        calls = [c for c in mock_context.set_state.call_args_list
-                if len(c[0]) > 0 and c[0][0] == "unity_instance"]
-        assert len(calls) == 0
+        mock_context.set_state.assert_any_call("unity_instance", None, serializable=False)
+        mock_context.set_state.assert_any_call("unity_session_id", None, serializable=False)
 
     @pytest.mark.asyncio
     async def test_list_tools_filters_disabled_unity_tools_and_aliases(self, mock_context, monkeypatch):
@@ -702,7 +700,7 @@ class TestAutoSelectInstance:
     async def test_autoselect_via_plugin_hub_single_instance(self, mock_context):
         """
         Current behavior: When single instance is available via PluginHub,
-        auto-select it and store in middleware state.
+        auto-select it for this call without persisting the selection.
         """
         middleware = UnityInstanceMiddleware()
 
@@ -725,7 +723,7 @@ class TestAutoSelectInstance:
                 instance = await middleware._maybe_autoselect_instance(mock_context)
 
         assert instance == "TestProject@abc123"
-        assert await middleware.get_active_instance(mock_context) == "TestProject@abc123"
+        assert await middleware.get_active_instance(mock_context) is None
 
     @pytest.mark.asyncio
     async def test_autoselect_fails_with_multiple_instances(self, mock_context):
@@ -1043,20 +1041,15 @@ class TestPluginHubCommandRouting:
         assert PluginHub.FAST_FAIL_TIMEOUT == 2.0
 
     @pytest.mark.asyncio
-    async def test_send_command_respects_requested_timeout(self, configured_plugin_hub):
-        """
-        Current behavior: If params contain timeout_seconds or timeoutSeconds,
-        use max(COMMAND_TIMEOUT, requested) clamped to [1, 3600] seconds.
-        """
-        # This is validated in the send_command method
-        # The actual timeout handling uses asyncio.wait_for with server_wait_s
-        # Verify timeout calculation logic
-        params = {"timeout_seconds": 100}
+    async def test_send_command_respects_requested_timeout(self, configured_plugin_hub, mock_websocket):
+        with (
+            patch.object(PluginHub, "_get_connection", return_value=mock_websocket),
+            patch("transport.plugin_hub.asyncio.wait_for", return_value={"success": True}) as wait_for,
+        ):
+            await PluginHub.send_command("session", "run_tests", {"timeout_seconds": 100})
 
-        # In send_command, this would be used as:
-        # unity_timeout_s = max(30, 100) = 100
-        # server_wait_s = max(30, 100 + 5) = 105
-        assert True  # This is implicit in send_command implementation
+        assert mock_websocket.send_json.await_args.args[0]["timeout"] == 100
+        assert wait_for.await_args.kwargs["timeout"] == 105
 
 
 # ============================================================================

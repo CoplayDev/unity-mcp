@@ -82,6 +82,23 @@ async def test_sequential_edits_use_precondition(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("options", [{"preview": True}, {"preview": "ture"}, {"debug_preview": True}])
+async def test_text_preview_never_writes(monkeypatch: pytest.MonkeyPatch, options: dict) -> None:
+    from unittest.mock import AsyncMock
+    from services.tools import manage_script
+
+    write = AsyncMock()
+    monkeypatch.setattr(manage_script, "send_mutation", write)
+    edits = [{"startLine": 1, "startCol": 1, "endLine": 1, "endCol": 1, "newText": "x"}]
+    result = await manage_script.apply_text_edits(DummyContext(), "Assets/File.cs", edits, options=options)
+    write.assert_not_awaited()
+    if options.get("preview") == "ture":
+        assert result["code"] == "invalid_preview"
+    else:
+        assert result["data"] == {"normalizedEdits": edits, "preview": True}
+
+
+@pytest.mark.asyncio
 async def test_apply_text_edits_forwards_options(monkeypatch):
     tools = setup_script_tools()
     apply_edits = tools["apply_text_edits"]

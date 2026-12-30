@@ -7,10 +7,29 @@ from typing import Optional, Any
 
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_error, print_success
-from cli.utils.connection import run_command, handle_unity_errors
+from cli.utils.connection import run_command, handle_unity_errors, tool_result
 from cli.utils.parsers import parse_value_safe, parse_json_dict_or_exit
 from cli.utils.constants import SEARCH_METHOD_CHOICE_BASIC
 from cli.utils.confirmation import confirm_destructive_action
+
+
+def add_component(target: int, component_type: str, **properties: Any) -> bool:
+    """Configure a newly created object. Unity can accept add even when inline properties fail."""
+    config = get_config()
+    params = {"target": target, "componentType": component_type}
+    reply = run_command("manage_components", {"action": "add", **params}, config)
+    if not tool_result(reply).get("success"):
+        click.echo(format_output(reply, config.format))
+        print_error(f"Failed to add components: {component_type}")
+        return False
+    for key, value in properties.items():
+        reply = run_command("manage_components", {
+            "action": "set_property", **params, "property": key, "value": value,
+        }, config)
+        if not tool_result(reply).get("success"):
+            click.echo(format_output(reply, config.format))
+            return False
+    return True
 
 
 @click.group()
