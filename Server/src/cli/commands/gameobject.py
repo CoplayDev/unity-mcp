@@ -7,7 +7,7 @@ from typing import Optional, Tuple, Any
 
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_error, print_success, print_warning
-from cli.utils.connection import run_command, handle_unity_errors, UnityConnectionError
+from cli.utils.connection import created_object_id, tool_result, run_command, handle_unity_errors, UnityConnectionError
 from cli.utils.constants import SEARCH_METHOD_CHOICE_FULL, SEARCH_METHOD_CHOICE_TAGGED
 from cli.utils.confirmation import confirm_destructive_action
 
@@ -177,24 +177,31 @@ def create(
 
     result = run_command("manage_gameobject", params, config)
 
-    # Add components separately since componentsToAdd doesn't work
-    if components and (result.get("success") or result.get("data") or result.get("result")):
+    # Apply optional components to the scene instance, never to the saved asset.
+    target = created_object_id(result) if components else None
+    if target is not None and save_prefab and tool_result(result)["data"].get("scenePath") is None:
+        # Older Unity packages return the asset (null path). Unsaved scenes have an empty path.
+        print_warning("Skipped components: Unity returned the prefab asset. Update the Unity package and add them to the scene instance.")
+        target = None
+    if target is not None:
         component_list = [c.strip() for c in components.split(",")]
         failed_components = []
         for component in component_list:
             try:
-                run_command("manage_components", {
+                added = run_command("manage_components", {
                     "action": "add",
-                    "target": name,
+                    "target": target,
                     "componentType": component,
                 }, config)
+                if not tool_result(added).get("success"):
+                    failed_components.append(component)
             except UnityConnectionError:
                 failed_components.append(component)
         if failed_components:
             print_warning(f"Failed to add components: {', '.join(failed_components)}")
 
     click.echo(format_output(result, config.format))
-    if result.get("success") or result.get("result"):
+    if tool_result(result).get("success"):
         print_success(f"Created GameObject '{name}'")
 
 

@@ -6,7 +6,7 @@ from typing import Optional, Any
 
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_error, print_success, print_info
-from cli.utils.connection import run_command, run_list_custom_tools, handle_unity_errors, UnityConnectionError
+from cli.utils.connection import tool_result, run_command, run_list_custom_tools, handle_unity_errors, UnityConnectionError
 from cli.utils.suggestions import suggest_matches, format_suggestions
 from cli.utils.parsers import parse_json_dict_or_exit
 
@@ -360,8 +360,9 @@ def run_tests(mode: str, async_mode: bool, wait: Optional[int], details: bool, f
     result = run_command("run_tests", params, config)
 
     # For async mode, just show job ID
-    if async_mode and result.get("success"):
-        job_id = result.get("data", {}).get("job_id")
+    outcome = tool_result(result)
+    if async_mode and config.format == "text" and outcome.get("success"):
+        job_id = (outcome.get("data") or {}).get("job_id")
         if job_id:
             click.echo(f"Test job started: {job_id}")
             print_info("Poll with: unity-mcp editor poll-test " + job_id)
@@ -411,17 +412,20 @@ def poll_test(job_id: str, wait: int, details: bool, failed_only: bool):
     result = run_command("get_test_job", params, config)
     click.echo(format_output(result, config.format))
 
-    if isinstance(result, dict) and result.get("success"):
-        data = result.get("data", {})
-        status = data.get("status", "unknown")
+    outcome = tool_result(result)
+    if outcome.get("success") and config.format == "text":
+        data = outcome.get("data") or {}
+        status = data.get("status")
         if status == "succeeded":
             print_success("Tests completed successfully")
         elif status == "failed":
-            summary = data.get("result", {}).get("summary", {})
-            failed = summary.get("failed", 0)
-            print_error(f"Tests failed: {failed} failures")
+            summary = (data.get("result") or {}).get("summary") or {}
+            if "failed" in summary:
+                print_error(f"Tests failed: {summary['failed']} failures")
+            elif data.get("error"):
+                print_error(data["error"])
         elif status == "running":
-            progress = data.get("progress", {})
+            progress = data.get("progress") or {}
             completed = progress.get("completed", 0)
             total = progress.get("total", 0)
             print_info(f"Tests running: {completed}/{total}")

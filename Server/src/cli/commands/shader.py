@@ -5,7 +5,7 @@ import click
 from typing import Optional
 
 from cli.utils.config import get_config
-from cli.utils.output import format_output, print_error, print_success
+from cli.utils.output import format_output, format_read_output, print_error, print_success
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.confirmation import confirm_destructive_action
 
@@ -39,11 +39,7 @@ def read_shader(path: str):
         "path": directory or "Assets/",
     }, config)
 
-    # If successful, display the contents nicely
-    if result.get("success") and result.get("data", {}).get("contents"):
-        click.echo(result["data"]["contents"])
-    else:
-        click.echo(format_output(result, config.format))
+    click.echo(format_read_output(result, config.format))
 
 
 @shader.command("create")

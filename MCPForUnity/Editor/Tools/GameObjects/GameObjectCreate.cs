@@ -28,7 +28,6 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             GameObject newGo = null;
 
             // --- Try Instantiating Prefab First ---
-            string originalPrefabPath = prefabPath;
             if (!saveAsPrefab && !string.IsNullOrEmpty(prefabPath))
             {
                 string extension = System.IO.Path.GetExtension(prefabPath);
@@ -280,7 +279,6 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             }
 
             // Save as Prefab ONLY if we *created* a new object AND saveAsPrefab is true
-            GameObject finalInstance = newGo;
             if (createdNewObject && saveAsPrefab)
             {
                 string finalPrefabPath = prefabPath;
@@ -305,9 +303,9 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                         McpLog.Info($"[ManageGameObject.Create] Created directory for prefab: {directoryPath}");
                     }
 
-                    finalInstance = PrefabUtility.SaveAsPrefabAssetAndConnect(newGo, finalPrefabPath, InteractionMode.UserAction);
-
-                    if (finalInstance == null)
+                    // The return value is the asset root. Keep newGo as the connected scene instance.
+                    var savedPrefab = PrefabUtility.SaveAsPrefabAssetAndConnect(newGo, finalPrefabPath, InteractionMode.UserAction);
+                    if (savedPrefab == null)
                     {
                         UnityEngine.Object.DestroyImmediate(newGo);
                         return new ErrorResponse($"Failed to save GameObject '{name}' as prefab at '{finalPrefabPath}'. Check path and permissions.");
@@ -321,28 +319,25 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 }
             }
 
-            Selection.activeGameObject = finalInstance;
+            Selection.activeGameObject = newGo;
 
-            string messagePrefabPath =
-                finalInstance == null
-                    ? originalPrefabPath
-                    : AssetDatabase.GetAssetPath(PrefabUtility.GetCorrespondingObjectFromSource(finalInstance) ?? (UnityEngine.Object)finalInstance);
+            string messagePrefabPath = AssetDatabase.GetAssetPath(PrefabUtility.GetCorrespondingObjectFromSource(newGo) ?? newGo);
 
             string successMessage;
             if (!createdNewObject && !string.IsNullOrEmpty(messagePrefabPath))
             {
-                successMessage = $"Prefab '{messagePrefabPath}' instantiated successfully as '{finalInstance.name}'.";
+                successMessage = $"Prefab '{messagePrefabPath}' instantiated successfully as '{newGo.name}'.";
             }
             else if (createdNewObject && saveAsPrefab && !string.IsNullOrEmpty(messagePrefabPath))
             {
-                successMessage = $"GameObject '{finalInstance.name}' created and saved as prefab to '{messagePrefabPath}'.";
+                successMessage = $"GameObject '{newGo.name}' created and saved as prefab to '{messagePrefabPath}'.";
             }
             else
             {
-                successMessage = $"GameObject '{finalInstance.name}' created successfully in scene.";
+                successMessage = $"GameObject '{newGo.name}' created successfully in scene.";
             }
 
-            return new SuccessResponse(successMessage, Helpers.GameObjectSerializer.GetGameObjectData(finalInstance));
+            return new SuccessResponse(successMessage, Helpers.GameObjectSerializer.GetGameObjectData(newGo));
         }
     }
 }

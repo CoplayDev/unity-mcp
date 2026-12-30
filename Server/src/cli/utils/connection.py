@@ -17,6 +17,26 @@ class UnityConnectionError(Exception):
     pass
 
 
+def tool_result(reply: dict[str, Any]) -> dict[str, Any]:
+    """Read the tool outcome without changing the envelope printed by --format json."""
+    inner = reply.get("result")
+    if reply.get("status") == "success" and isinstance(inner, dict):
+        return inner
+    return reply
+
+
+def created_object_id(reply: dict[str, Any]) -> int | None:
+    """Follow-up writes must target the new object, even if its name is already in use."""
+    result = tool_result(reply)
+    if result.get("success") is not True:
+        return None
+    data = result.get("data")
+    instance_id = data.get("instanceID") if isinstance(data, dict) else None
+    if type(instance_id) is not int or not instance_id:
+        raise UnityConnectionError("Unity returned no valid instanceID. Skipping component setup.")
+    return instance_id
+
+
 F = TypeVar("F", bound=Callable[..., Any])
 
 

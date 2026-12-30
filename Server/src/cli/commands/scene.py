@@ -7,7 +7,7 @@ from typing import Optional, Any
 
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_error, print_success, print_warning
-from cli.utils.connection import run_command, handle_unity_errors
+from cli.utils.connection import tool_result, run_command, handle_unity_errors
 
 
 @click.group()
@@ -152,7 +152,7 @@ def save(path: Optional[str]):
 
     result = run_command("manage_scene", params, config)
     click.echo(format_output(result, config.format))
-    if result.get("success"):
+    if tool_result(result).get("success"):
         print_success("Scene saved")
 
 
