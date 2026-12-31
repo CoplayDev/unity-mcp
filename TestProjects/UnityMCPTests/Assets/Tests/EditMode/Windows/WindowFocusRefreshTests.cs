@@ -737,6 +737,27 @@ namespace MCPForUnityTests.Editor.Windows
             yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<TextField>("http-server-command").value.Contains("8080"));
         }
 
+        [Test]
+        public void ConfigureAll_OnlyWritesToConfirmedClients()
+        {
+            var listed = new StandaloneClient();
+            var late = new StandaloneClient { IsInstalled = false };
+            var root = CreateRoot("ClientConfig", "McpClientConfigSection");
+            var section = new McpClientConfigSection(root, new[] { listed, late });
+
+            Assert.IsNull(section.ConfigureConfirmedClients(_ => false));
+            Assert.AreEqual(0, listed.ConfigureCalls);
+
+            section.ConfigureConfirmedClients(names =>
+            {
+                Assert.AreEqual(listed.DisplayName, names);
+                late.IsInstalled = true;
+                return true;
+            });
+            Assert.AreEqual(1, listed.ConfigureCalls);
+            Assert.AreEqual(0, late.ConfigureCalls);
+        }
+
         [UnityTest]
         public IEnumerator StoppingTheServer_DiscardsTheEarlierProbe()
         {
@@ -748,11 +769,17 @@ namespace MCPForUnityTests.Editor.Windows
             var button = root.Q<Button>("start-http-server-button");
             yield return EditorAsyncRefreshTests.WaitFor(() => button.text == "Stop Server");
             Assert.AreEqual("Reachable", root.Q<Label>("server-status").text);
-            typeof(McpConnectionSection).GetMethod("OnHttpServerToggleClicked", BindingFlags.Instance | BindingFlags.NonPublic)
-                .Invoke(section, null);
+            var toggle = typeof(McpConnectionSection).GetMethod("OnHttpServerToggleClicked", BindingFlags.Instance | BindingFlags.NonPublic);
+            toggle.Invoke(section, null);
             Assert.IsFalse(server.Running);
             yield return EditorAsyncRefreshTests.WaitFor(() => button.text == "Start Server");
             Assert.AreEqual("No response", root.Q<Label>("server-status").text);
+
+            // Another project starts the server before our Start button refreshes.
+            server.Running = true;
+            toggle.Invoke(section, null);
+            Assert.IsTrue(server.Running);
+            yield return EditorAsyncRefreshTests.WaitFor(() => button.text == "Stop Server");
         }
 
         [UnityTest]
@@ -1132,13 +1159,14 @@ namespace MCPForUnityTests.Editor.Windows
             public McpStatus Status { get; private set; } = McpStatus.NotConfigured;
             public ConfiguredTransport ConfiguredTransport => HttpEndpointUtility.GetCurrentServerTransport();
             public bool SupportsAutoConfigure => true;
-            public bool IsInstalled => true;
+            public bool IsInstalled { get; set; } = true;
             public IReadOnlyList<ConfiguredTransport> SupportedTransports => new[] { ConfiguredTransport.Http };
             public bool SupportsSkills => false;
             public string GetConfigureActionLabel() => "Configure";
             public string GetConfigPath() => "standalone.json";
             public McpStatus CheckStatus(bool attemptAutoRewrite = true) => Status = McpStatus.Configured;
-            public void Configure() { }
+            internal int ConfigureCalls;
+            public void Configure() => ConfigureCalls++;
             public void Unregister() { }
             public string GetManualSnippet() => "standalone.json snippet";
             public IList<string> GetInstallationSteps() => new[] { "Use the standalone config." };

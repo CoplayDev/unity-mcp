@@ -121,7 +121,7 @@ environment or working directory. Edit the file directly to keep custom settings
 comments or HTTP headers. Automatic updates skip entries with custom headers.
 
 To replace a custom command, unregister the client and configure it again.
-**Configure All Detected Clients** also replaces custom commands.
+**Connect → Configure all…** lists the detected clients before you confirm. Confirming can replace custom launch commands.
 
 ### JSON behavior controlled by `McpClient`
 

@@ -250,28 +250,35 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                     : displayedContext.ProjectDir + (displayedContext.HasProjectDirOverride ? "  (override)" : ""));
         }
 
+        internal ClientConfigurationSummary ConfigureConfirmedClients(Func<string, bool> confirm)
+        {
+            var service = MCPServiceLocator.Client;
+            var detected = configurators.Where(client => client.IsInstalled).ToList();
+            if (detected.Count == 0)
+            {
+                EditorUtility.DisplayDialog("Configure Clients", "No installed clients detected.", "OK");
+                return null;
+            }
+
+            if (!confirm(string.Join(", ", detected.Select(client => client.DisplayName))))
+                return null;
+
+            clientRefresh?.Invalidate();
+            // Keep the built-in operation scoped to the list the user confirmed.
+            return service.GetType() == typeof(ClientConfigurationService)
+                ? ClientConfigurationService.ConfigureDetectedClients(detected, legacyMigration: false)
+                : service.ConfigureAllDetectedClients();
+        }
+
         private void OnConfigureAllClientsClicked()
         {
             try
             {
-                var service = MCPServiceLocator.Client;
-                var detected = service.GetAllClients().Where(client => client.IsInstalled).ToList();
-                if (detected.Count == 0)
-                {
-                    EditorUtility.DisplayDialog("Configure Clients", "No installed clients detected.", "OK");
-                    return;
-                }
-
-                var names = string.Join(", ", detected.Select(client => client.DisplayName));
-                if (!EditorUtility.DisplayDialog("Configure Detected Clients",
-                    $"Update MCP settings for these clients?\n\n{names}", "Configure All", "Cancel"))
-                    return;
-
-                clientRefresh?.Invalidate();
-                // Keep the built-in operation scoped to the list the user confirmed.
-                var summary = service.GetType() == typeof(ClientConfigurationService)
-                    ? ClientConfigurationService.ConfigureDetectedClients(detected, legacyMigration: false)
-                    : service.ConfigureAllDetectedClients();
+                var summary = ConfigureConfirmedClients(names => EditorUtility.DisplayDialog(
+                    "Configure Detected Clients",
+                    $"Update MCP settings for these clients?\n\n{names}\n\nThis can replace custom launch commands.",
+                    "Configure All", "Cancel"));
+                if (summary == null) return;
 
                 string message = summary.GetSummaryMessage() + "\n\n";
                 foreach (var msg in summary.Messages)
