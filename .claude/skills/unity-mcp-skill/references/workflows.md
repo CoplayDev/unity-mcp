@@ -2036,18 +2036,25 @@ if not temps["success"]:
 # Pass only approved IDs from temps["data"]["instanceIDs"] to this function.
 def delete_reviewed(ids):
     if not ids:
-        return
+        return []
     state = read_resource("mcpforunity://editor/state")
     if not state["success"] or not state["data"]["advice"]["ready_for_tools"]:
         raise RuntimeError(state)
     settings = state["data"].get("settings") or {}
     limit = settings.get("batch_execute_max_commands") or 25
+    replies = []
     for start in range(0, len(ids), limit):
+        targets = ids[start:start + limit]
         commands = [
             {"tool": "manage_gameobject", "params": {"action": "delete", "target": obj_id}}
-            for obj_id in ids[start:start + limit]
+            for obj_id in targets
         ]
-        batch_execute(commands=commands, fail_fast=False)
+        reply = batch_execute(commands=commands, fail_fast=False)
+        if not reply.get("success"):
+            # Match targets to data.results in order. Recheck failures before retrying.
+            raise RuntimeError({"targets": targets, "response": reply})
+        replies.append(reply)
+    return replies
 ```
 
 ---

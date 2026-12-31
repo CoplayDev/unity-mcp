@@ -123,10 +123,24 @@ def test_cleanup_batches_only_reviewed_ids(count, limit, sizes):
     state = Mock(return_value={"success": True, "data": {
         "advice": {"ready_for_tools": True}, "settings": {"batch_execute_max_commands": limit},
     }})
-    batch = Mock()
+    batch = Mock(return_value={"success": True})
     env = _run_workflow("Cleanup Pattern", find_gameobjects=search, read_resource=state, batch_execute=batch)
     batch.assert_not_called()
-    env["delete_reviewed"](ids)
+    assert env["delete_reviewed"](ids) == [batch.return_value] * len(sizes)
     batches = [call.kwargs["commands"] for call in batch.call_args_list]
     assert [len(commands) for commands in batches] == sizes
     assert [cmd["params"]["target"] for commands in batches for cmd in commands] == ids
+
+
+def test_cleanup_surfaces_partial_failure_and_stops_before_the_next_batch():
+    search = Mock(return_value={"success": True, "data": {"instanceIDs": [1, 2, 3]}})
+    state = Mock(return_value={"success": True, "data": {
+        "advice": {"ready_for_tools": True}, "settings": {"batch_execute_max_commands": 2},
+    }})
+    failed = {"success": False, "data": {"results": [{"callSucceeded": True}, {"callSucceeded": False}]}}
+    batch = Mock(return_value=failed)
+    env = _run_workflow("Cleanup Pattern", find_gameobjects=search, read_resource=state, batch_execute=batch)
+    with pytest.raises(RuntimeError) as exc:
+        env["delete_reviewed"]([1, 2, 3])
+    assert exc.value.args[0] == {"targets": [1, 2], "response": failed}
+    batch.assert_called_once()
