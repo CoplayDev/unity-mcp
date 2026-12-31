@@ -18,7 +18,9 @@ def _read_source(file_path: str) -> str:
     """
     try:
         with open(file_path, "rb") as f:
-            is_utf16 = f.read(2) in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+            start = f.read(4)
+        # A UTF-32 BOM starts with the bytes of the UTF-16 one
+        is_utf16 = start != codecs.BOM_UTF32_LE and start[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
         with open(file_path, encoding="utf-16" if is_utf16 else "utf-8-sig") as f:
             return f.read()
     except UnicodeError as e:
