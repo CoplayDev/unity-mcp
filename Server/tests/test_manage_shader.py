@@ -6,6 +6,7 @@ from click.testing import CliRunner
 
 from cli.commands.shader import shader
 from services.tools.manage_shader import manage_shader
+from transport.legacy.unity_connection import _can_replay
 
 
 @pytest.mark.asyncio
@@ -40,3 +41,32 @@ def test_cli_diagnostics_preserves_package_path(monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert observed == [("manage_shader", {"action": "diagnostics", "path": path}, config)]
+
+
+def test_cli_diagnostics_text_prints_complete_records(monkeypatch):
+    path = "Assets/Shaders/Pen Trail.shader"
+    message = {
+        "severity": "Error",
+        "message": "redefinition of 'unityFogFactor' at the end of a long compiler message",
+        "file": "Assets/Shaders/PenTrail.cginc",
+        "line": 42,
+        "platform": "OpenGLES3x",
+    }
+    monkeypatch.setattr("cli.commands.shader.get_config", lambda: SimpleNamespace(format="text"))
+    monkeypatch.setattr(
+        "cli.commands.shader.run_command",
+        lambda *_: {"success": True, "data": {"path": path, "messages": [message]}},
+    )
+
+    result = CliRunner().invoke(shader, ["diagnostics", path])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        "Error: Assets/Shaders/PenTrail.cginc:42 [OpenGLES3x] "
+        "redefinition of 'unityFogFactor' at the end of a long compiler message\n"
+    )
+
+
+def test_diagnostics_is_replayed_after_a_dropped_connection_but_writes_are_not():
+    assert _can_replay("manage_shader", {"action": "diagnostics"})
+    assert not _can_replay("manage_shader", {"action": "update"})

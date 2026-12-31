@@ -6,7 +6,7 @@ from typing import Optional
 
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_read_output, print_error, print_success
-from cli.utils.connection import run_command, handle_unity_errors
+from cli.utils.connection import run_command, handle_unity_errors, tool_result
 from cli.utils.confirmation import confirm_destructive_action
 
 
@@ -49,7 +49,19 @@ def shader_diagnostics(path: str):
     """Read recorded compiler messages for an Assets/ or Packages/ shader."""
     config = get_config()
     result = run_command("manage_shader", {"action": "diagnostics", "path": path}, config)
-    print_read_output(result, config.format)
+    outcome = tool_result(result)
+    data = outcome.get("data") if outcome.get("success") else None
+    messages = data.get("messages") if isinstance(data, dict) else None
+    if config.format != "text" or not isinstance(messages, list):
+        print_read_output(result, config.format)
+        return
+    if not messages:
+        click.echo(f"No recorded compiler messages for {path}.")
+    for entry in messages:
+        location = entry.get("file") or path
+        if entry.get("line"):
+            location += f":{entry['line']}"
+        click.echo(f"{entry.get('severity')}: {location} [{entry.get('platform')}] {entry.get('message')}")
 
 
 @shader.command("create")
