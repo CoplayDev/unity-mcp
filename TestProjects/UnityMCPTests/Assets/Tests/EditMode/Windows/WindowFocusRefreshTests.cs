@@ -19,6 +19,7 @@ using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Server;
 using MCPForUnity.Editor.Services.Transport;
+using MCPForUnity.Editor.Windows;
 using MCPForUnity.Editor.Windows.Components.Advanced;
 using MCPForUnity.Editor.Windows.Components.ClientConfig;
 using MCPForUnity.Editor.Windows.Components.Connection;
@@ -735,6 +736,28 @@ namespace MCPForUnityTests.Editor.Windows
             typeof(McpConnectionSection).GetMethod("OnConnectionToggleClicked", BindingFlags.Instance | BindingFlags.NonPublic)
                 .Invoke(section, null);
             yield return EditorAsyncRefreshTests.WaitFor(() => root.Q<TextField>("http-server-command").value.Contains("8080"));
+        }
+
+        [Test]
+        public void PackageOperation_RejectsOverlapAndAllowsRetryAfterFailure()
+        {
+            var operation = OptionalPackageOperation.instance;
+            if (operation.IsBusy) Assert.Ignore("The editor is already changing packages.");
+            int starts = 0;
+            LogAssert.Expect(LogType.Error, "[MCP] Package install failed: Simulated failure");
+            operation.Run(true, () =>
+            {
+                operation.Run(false, () => { starts++; return null; });
+                throw new InvalidOperationException("Simulated failure");
+            });
+            Assert.AreEqual(0, starts);
+            Assert.IsFalse(operation.IsBusy);
+            StringAssert.Contains("Simulated failure", operation.Status);
+
+            operation.Run(true, () => { starts++; return null; });
+            Assert.AreEqual(1, starts);
+            Assert.IsFalse(operation.IsBusy);
+            Assert.IsNull(operation.Status);
         }
 
         [Test]

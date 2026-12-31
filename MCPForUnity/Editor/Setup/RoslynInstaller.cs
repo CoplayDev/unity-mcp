@@ -24,6 +24,9 @@ namespace MCPForUnity.Editor.Setup
             ("system.runtime.compilerservices.unsafe","6.0.0",  "lib/netstandard2.0/System.Runtime.CompilerServices.Unsafe.dll",   "System.Runtime.CompilerServices.Unsafe.dll"),
         };
 
+        internal static bool HasLocalFiles => Array.Exists(NuGetEntries,
+            entry => File.Exists(Path.Combine(Application.dataPath, PluginsRelPath, entry.dllName)));
+
         public static bool IsInstalled()
         {
             string folder = Path.Combine(Application.dataPath, PluginsRelPath);
