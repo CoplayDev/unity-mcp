@@ -12,7 +12,7 @@ from cli.utils.confirmation import confirm_destructive_action
 
 @click.group()
 def shader():
-    """Shader operations - create, read, update, delete shaders."""
+    """Manage shader source and read compiler diagnostics."""
     pass
 
 
@@ -39,6 +39,16 @@ def read_shader(path: str):
         "path": directory or "Assets/",
     }, config)
 
+    print_read_output(result, config.format)
+
+
+@shader.command("diagnostics")
+@click.argument("path")
+@handle_unity_errors
+def shader_diagnostics(path: str):
+    """Read recorded compiler messages for an Assets/ or Packages/ shader."""
+    config = get_config()
+    result = run_command("manage_shader", {"action": "diagnostics", "path": path}, config)
     print_read_output(result, config.format)
 
 
