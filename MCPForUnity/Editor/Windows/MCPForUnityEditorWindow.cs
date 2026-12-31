@@ -203,6 +203,7 @@ namespace MCPForUnity.Editor.Windows
             {
                 layout.EnableInClassList("compact", evt.newRect.height < 400);
                 layout.EnableInClassList("wide", evt.newRect.width >= 800);
+                layout.EnableInClassList("text-only-tabs", evt.newRect.width < 430);
             });
 
             // Cache UI elements
@@ -649,14 +650,31 @@ namespace MCPForUnity.Editor.Windows
             clientConfigSection?.RefreshSelectedClient();
         }
 
+        private ToolbarToggle SetupTab(string name, ActivePanel panel, string iconName)
+        {
+            var tab = rootVisualElement.Q<ToolbarToggle>(name);
+            if (tab == null) return null;
+
+            var icon = EditorGUIUtility.pixelsPerPoint > 1 ? EditorGUIUtility.FindTexture(iconName + "@2x") : null;
+            icon ??= EditorGUIUtility.FindTexture(iconName);
+            if (icon != null)
+                tab.Insert(0, new Image { image = icon, pickingMode = PickingMode.Ignore });
+
+            tab.RegisterValueChangedCallback(evt =>
+            {
+                if (evt.newValue) SwitchPanel(panel);
+            });
+            return tab;
+        }
+
         private void SetupTabs()
         {
-            clientsTabToggle = rootVisualElement.Q<ToolbarToggle>("clients-tab");
-            depsTabToggle = rootVisualElement.Q<ToolbarToggle>("deps-tab");
-            advancedTabToggle = rootVisualElement.Q<ToolbarToggle>("advanced-tab");
-            toolsTabToggle = rootVisualElement.Q<ToolbarToggle>("tools-tab");
-            resourcesTabToggle = rootVisualElement.Q<ToolbarToggle>("resources-tab");
-            assetGenTabToggle = rootVisualElement.Q<ToolbarToggle>("assetgen-tab");
+            clientsTabToggle = SetupTab("clients-tab", ActivePanel.Clients, "Linked");
+            toolsTabToggle = SetupTab("tools-tab", ActivePanel.Tools, "CustomTool");
+            resourcesTabToggle = SetupTab("resources-tab", ActivePanel.Resources, "Project");
+            assetGenTabToggle = SetupTab("assetgen-tab", ActivePanel.AssetGen, "SceneViewFx");
+            depsTabToggle = SetupTab("deps-tab", ActivePanel.Deps, "Package Manager");
+            advancedTabToggle = SetupTab("advanced-tab", ActivePanel.Advanced, "SettingsIcon");
 
             clientsPanel?.RemoveFromClassList("hidden");
             depsPanel?.RemoveFromClassList("hidden");
@@ -664,54 +682,6 @@ namespace MCPForUnity.Editor.Windows
             toolsPanel?.RemoveFromClassList("hidden");
             resourcesPanel?.RemoveFromClassList("hidden");
             assetGenPanel?.RemoveFromClassList("hidden");
-
-            if (clientsTabToggle != null)
-            {
-                clientsTabToggle.RegisterValueChangedCallback(evt =>
-                {
-                    if (evt.newValue) SwitchPanel(ActivePanel.Clients);
-                });
-            }
-
-            if (depsTabToggle != null)
-            {
-                depsTabToggle.RegisterValueChangedCallback(evt =>
-                {
-                    if (evt.newValue) SwitchPanel(ActivePanel.Deps);
-                });
-            }
-
-            if (advancedTabToggle != null)
-            {
-                advancedTabToggle.RegisterValueChangedCallback(evt =>
-                {
-                    if (evt.newValue) SwitchPanel(ActivePanel.Advanced);
-                });
-            }
-
-            if (toolsTabToggle != null)
-            {
-                toolsTabToggle.RegisterValueChangedCallback(evt =>
-                {
-                    if (evt.newValue) SwitchPanel(ActivePanel.Tools);
-                });
-            }
-
-            if (resourcesTabToggle != null)
-            {
-                resourcesTabToggle.RegisterValueChangedCallback(evt =>
-                {
-                    if (evt.newValue) SwitchPanel(ActivePanel.Resources);
-                });
-            }
-
-            if (assetGenTabToggle != null)
-            {
-                assetGenTabToggle.RegisterValueChangedCallback(evt =>
-                {
-                    if (evt.newValue) SwitchPanel(ActivePanel.AssetGen);
-                });
-            }
 
             var savedPanel = EditorPrefs.GetString(EditorPrefKeys.EditorWindowActivePanel, ActivePanel.Clients.ToString());
             // Migrate old "Validation" saved value to "Deps"

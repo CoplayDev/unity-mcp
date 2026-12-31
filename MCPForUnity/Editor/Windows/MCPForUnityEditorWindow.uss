@@ -88,11 +88,35 @@
     height: 100%;
     margin: 0;
     padding: 0 3px;
+    justify-content: center;
     border-width: 0;
     border-bottom-width: 2px;
     border-bottom-color: transparent;
     background-color: transparent;
     -unity-text-align: middle-center;
+}
+
+.tab-toolbar .unity-toggle__input {
+    flex-grow: 0;
+}
+
+.tab-toolbar Image {
+    /* Unity 2021 retains the last tint until it is explicitly reset. */
+    --unity-image-tint-color: white;
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+    align-self: center;
+    opacity: 0.8;
+}
+
+.tab-toolbar ToolbarToggle:checked Image {
+    opacity: 1;
+    --unity-image-tint-color: rgb(165, 210, 255);
+}
+
+.text-only-tabs .tab-toolbar Image {
+    display: none;
 }
 
 .tab-toolbar ToolbarToggle:hover {
