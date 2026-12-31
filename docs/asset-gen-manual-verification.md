@@ -8,7 +8,8 @@ genuine provider keys and an interactive Editor before shipping.
 
 - [ ] A licensed Unity Editor with the package installed and the bridge connected.
 - [ ] Enable the group: `manage_tools` → enable `asset_gen` (it is off by default).
-- [ ] Open **Window → MCP for Unity → Asset Gen** and expand a provider to enter its key
+- [ ] Open **Window → MCP for Unity → Toggle MCP Window**, then select **Asset Gen**.
+      Expand a provider to enter its key
       (stored in the OS secure store — Keychain / Windows Credential Manager / libsecret).
 
 ## Tripo (default 3D, text→3D)
@@ -34,7 +35,9 @@ genuine provider keys and an interactive Editor before shipping.
 
 ## fal.ai (default 2D image)
 
-- [ ] Enter the fal key.
+- [ ] Click **Set key** on the fal 3D or audio row. Confirm that **2D Images > fal**
+      expands and focuses the API key field. Save the key and check that both
+      other rows show **Shared key**.
 - [ ] `generate_image(provider=fal, prompt="a pixel-art coin", transparent=true)`.
 - [ ] Confirm a PNG sprite under `Assets/Generated/Images/` with **alpha** preserved
       and **correct sRGB** color.
