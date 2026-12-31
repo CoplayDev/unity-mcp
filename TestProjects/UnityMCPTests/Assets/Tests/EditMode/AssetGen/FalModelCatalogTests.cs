@@ -388,6 +388,7 @@ namespace MCPForUnityTests.Editor.AssetGen
             foreach (string name in new[] { "Tripo", "Meshy", "Rodin (cloud)", "Sketchfab", "fal", "OpenRouter", "fal (3D)", "fal (audio)" })
             {
                 var row = Row(name);
+                Assert.IsNotNull(row.Q<Image>()?.image, name);
                 int expected = name == "fal (3D)" || name == "fal (audio)" ? 0 : 1;
                 Assert.AreEqual(expected, row.Query<TextField>().ToList().Count(field => field.isPasswordField), name);
                 Assert.AreEqual(expected, row.Query<Toggle>().ToList().Count(toggle => toggle.label == "Enabled"), name);

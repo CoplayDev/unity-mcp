@@ -8,6 +8,7 @@ using MCPForUnity.Editor.Security;
 using MCPForUnity.Editor.Services.AssetGen;
 using MCPForUnity.Editor.Services.AssetGen.Import;
 using MCPForUnity.Editor.Services.AssetGen.Providers;
+using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -50,6 +51,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
         };
 
         // UI Elements
+        private readonly string providerIconPath = $"{AssetPathUtility.GetMcpPackageRootPath()}/Editor/Windows/Components/AssetGen/Icons";
         private VisualElement providersContainer;
         private VisualElement gltfastNotice;
         private DropdownField formatDropdown;
@@ -295,7 +297,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             return panel;
         }
 
-        private Toggle AddProviderRow(VisualElement parent, string id, string displayName, string kind)
+        private VisualElement CreateProviderRow(string id, string displayName, Label status, Toggle enableToggle = null)
         {
             var row = new VisualElement();
             row.style.marginBottom = 8;
@@ -303,30 +305,48 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             row.style.borderBottomWidth = 1;
             row.style.borderBottomColor = new Color(0.3f, 0.3f, 0.3f, 0.3f);
 
-            var statusLabel = new Label();
-            statusLabel.AddToClassList("help-text");
-
-            // Header: bold provider name, key status inline to its right, enable toggle far right.
             var header = new VisualElement();
             header.style.flexDirection = FlexDirection.Row;
             header.style.alignItems = Align.Center;
             header.style.marginBottom = 2;
+
+            var icon = AssetDatabase.LoadAssetAtPath<Texture2D>($"{providerIconPath}/{id}.png");
+            if (icon != null)
+            {
+                header.Add(new Image
+                {
+                    image = icon,
+                    pickingMode = PickingMode.Ignore,
+                    style = { width = 16, height = 16, flexShrink = 0, marginRight = 4 }
+                });
+            }
 
             var nameLabel = new Label(displayName);
             nameLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
             nameLabel.style.flexShrink = 0;
             header.Add(nameLabel);
 
-            statusLabel.style.flexGrow = 1;
-            statusLabel.style.marginLeft = 8;
-            header.Add(statusLabel);
-
-            var enableToggle = new Toggle("Enabled");
-            enableToggle.SetValueWithoutNotify(AssetGenPrefs.IsProviderEnabled(id));
-            enableToggle.tooltip = $"Enable the {displayName} provider for asset generation.";
-            header.Add(enableToggle);
+            status.AddToClassList("help-text");
+            status.style.flexGrow = 1;
+            status.style.marginLeft = 8;
+            status.style.marginBottom = 0;
+            header.Add(status);
+            if (enableToggle != null)
+                header.Add(enableToggle);
 
             row.Add(header);
+            return row;
+        }
+
+        private Toggle AddProviderRow(VisualElement parent, string id, string displayName, string kind)
+        {
+            var statusLabel = new Label();
+            var enableToggle = new Toggle("Enabled");
+            // Leave room for the key status when docked in a narrow window.
+            enableToggle.labelElement.style.minWidth = 0;
+            enableToggle.SetValueWithoutNotify(AssetGenPrefs.IsProviderEnabled(id));
+            enableToggle.tooltip = $"Enable the {displayName} provider for asset generation.";
+            var row = CreateProviderRow(id, displayName, statusLabel, enableToggle);
 
             // Masked key field + Save / Clear / Test buttons.
             var fieldRow = new VisualElement();
@@ -610,33 +630,10 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
         /// </summary>
         private void AddSharedFalRow(VisualElement parent, string kind, string displayName)
         {
-            var row = new VisualElement();
-            row.style.marginBottom = 8;
-            row.style.paddingBottom = 8;
-            row.style.borderBottomWidth = 1;
-            row.style.borderBottomColor = new Color(0.3f, 0.3f, 0.3f, 0.3f);
-
-            // Header: name + shared-key status inline to its right. No key field — the fal key is
-            // owned by the 2D fal row.
-            var header = new VisualElement();
-            header.style.flexDirection = FlexDirection.Row;
-            header.style.alignItems = Align.Center;
-            header.style.marginBottom = 2;
-
-            var nameLabel = new Label(displayName);
-            nameLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-            nameLabel.style.flexShrink = 0;
-            header.Add(nameLabel);
-
             bool hasFal = HasKey("fal");
             var status = new Label(hasFal ? "key present ✓ (shared with 2D fal)" : "no fal key — set it in 2D Images");
-            status.AddToClassList("help-text");
             status.style.color = hasFal ? new Color(0.4f, 0.8f, 0.4f) : new Color(0.7f, 0.7f, 0.7f);
-            status.style.flexGrow = 1;
-            status.style.marginLeft = 8;
-            header.Add(status);
-
-            row.Add(header);
+            var row = CreateProviderRow("fal", displayName, status);
 
             AddModelDropdown(row, kind, "fal");
 
