@@ -17,7 +17,7 @@
 <p align="center"><b>Create your Unity apps with LLMs.</b> MCP for Unity bridges AI assistants — Claude, Codex, VS Code, local LLMs, and more — with your Unity Editor via <a href="https://modelcontextprotocol.io/introduction">Model Context Protocol</a>. Give your LLM the tools to manage assets, control scenes, edit scripts, run tests, and automate your game dev workflows.</p>
 
 <p align="center">
-  <img alt="MCP for Unity building a scene" src="docs/images/building_scene.gif">
+  <img alt="MCP for Unity assembles a lighthouse island from prefabs, adds a sailboat, and previews animated waves in Unity 6.7" src="docs/images/building_scene.gif">
 </p>
 
 ---
