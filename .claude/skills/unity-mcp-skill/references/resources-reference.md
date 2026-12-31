@@ -33,35 +33,32 @@ mcpforunity://{category}/{resource_path}[?query_params]
 
 **Purpose:** Editor readiness snapshot - check before tool operations.
 
-**Returns:**
+**Example response** (selected fields)
+
 ```json
 {
-  "unity_version": "2022.3.10f1",
-  "is_compiling": false,
-  "is_domain_reload_pending": false,
-  "play_mode": {
-    "is_playing": false,
-    "is_paused": false
-  },
-  "active_scene": {
-    "path": "Assets/Scenes/Main.unity",
-    "name": "Main"
-  },
-  "ready_for_tools": true,
-  "blocking_reasons": [],
-  "recommended_retry_after_ms": null,
-  "staleness": {
-    "age_ms": 150,
-    "is_stale": false
+  "success": true,
+  "data": {
+    "schema_version": "unity-mcp/editor_state@2",
+    "observed_at_unix_ms": 1730000000000,
+    "sequence": 1,
+    "unity": {"unity_version": "2022.3.10f1"},
+    "editor": {
+      "play_mode": {"is_playing": false, "is_paused": false},
+      "active_scene": {"path": "Assets/Scenes/Main.unity", "name": "Main"}
+    },
+    "compilation": {"is_compiling": false, "is_domain_reload_pending": false},
+    "advice": {
+      "ready_for_tools": true,
+      "blocking_reasons": [],
+      "recommended_retry_after_ms": 0
+    },
+    "staleness": {"age_ms": 150, "is_stale": false}
   }
 }
 ```
 
-**Key Fields:**
-- `ready_for_tools`: Only proceed if `true`
-- `is_compiling`: Wait if `true`
-- `blocking_reasons`: Array explaining why tools might fail
-- `recommended_retry_after_ms`: Suggested wait time
+Check `success` first. Proceed only when `data.advice.ready_for_tools` is true. Otherwise inspect `data.advice.blocking_reasons`, wait `data.advice.recommended_retry_after_ms` milliseconds and read again. Compilation and domain reload flags live under `data.compilation`.
 
 ### mcpforunity://editor/selection
 
@@ -619,7 +616,7 @@ Assets/Prefabs/Player.prefab → Assets%2FPrefabs%2FPlayer.prefab
 ```python
 # Before any complex operation:
 # Read mcpforunity://editor/state
-# Check ready_for_tools == true
+# Check success and data.advice.ready_for_tools == true
 ```
 
 ### 2. Use Find Then Read Pattern
@@ -627,6 +624,7 @@ Assets/Prefabs/Player.prefab → Assets%2FPrefabs%2FPlayer.prefab
 ```python
 # 1. find_gameobjects to get IDs
 result = find_gameobjects(search_term="Player")
+# On success, select an id from result["data"]["instanceIDs"]
 
 # 2. Read resource for full data
 # mcpforunity://scene/gameobject/{id}

@@ -46,7 +46,9 @@ A `dict` containing the Unity response. The exact shape depends on the action.
 }
 ```
 
-Returns immediately with a `job_id` and `status: "running"`. Poll it with [`get_test_job`](./get_test_job.md) — the results are not in this response.
+A successful start returns `data.job_id` and `data.status` set to `running`.
+Pass that ID to [`get_test_job`](./get_test_job.md) to follow the same run to completion.
+Check `success` before reading `data`.
 
 ### Run specific tests by full name
 

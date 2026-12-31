@@ -25,54 +25,43 @@ Common workflows and patterns for effective Unity-MCP usage.
 
 ### Initial Connection Verification
 
-```python
-# 1. Check editor state
-# Read mcpforunity://editor/state
-
-# 2. Verify ready_for_tools == true
-# If false, wait for recommended_retry_after_ms
-
-# 3. Check active scene
-# Read mcpforunity://editor/state → active_scene
-
-# 4. List available instances (multi-instance)
-# Read mcpforunity://instances
-```
+Read `mcpforunity://instances` and select the intended editor when multiple instances are connected. Read `mcpforunity://editor/state` and check `data.editor.active_scene` before changing the scene.
 
 ### Before Any Operation
 
+Here `read_resource` stands for the client's resource reader returning decoded JSON. Check `success` before using `data` in the examples below.
+
 ```python
-# Quick readiness check pattern:
-editor_state = read_resource("mcpforunity://editor/state")
-
-if not editor_state["ready_for_tools"]:
-    # Check blocking_reasons
-    # Wait recommended_retry_after_ms
-    pass
-
-if editor_state["is_compiling"]:
-    # Wait for compilation to complete
-    pass
+reply = read_resource("mcpforunity://editor/state")
+if not reply["success"]:
+    raise RuntimeError(reply)
+state = reply["data"]
+advice = state["advice"]
+if not advice["ready_for_tools"]:
+    # Wait the suggested interval and read again before proceeding.
+    print(advice["blocking_reasons"], advice["recommended_retry_after_ms"])
+    raise RuntimeError(f"Editor unavailable. Compiling: {state['compilation']['is_compiling']}")
 ```
 
 ---
 
 ## Scene Generator Build Workflow
 
-### Fresh Scene Before Building
+### Check Loaded Scenes Before Replacing Them
 
-**Always start a generated scene build with `manage_scene(action="create")`** to get a clean empty scene. This avoids conflicts with existing default objects (Camera, Light) that would cause "already exists" errors when the execution plan tries to create its own.
+Use the current scene when the user wants to modify it. Creating a scene, including from a template, and loading a scene in single mode replace **all** open scenes. If the user wants to keep the existing scenes open when loading another, use `additive=True`.
 
 ```python
-# Step 0: Create fresh empty scene (replaces current scene entirely)
-manage_scene(action="create", name="MyGeneratedScene", path="Assets/Scenes/")
-
-# Now proceed with the phased execution plan...
-# Phase 1: Environment (camera, lights) — no conflicts
-# Phase 2: Objects (GameObjects)
-# Phase 3: Materials
-# etc.
+# Run before create or a non-additive load.
+reply = manage_scene(action="get_loaded_scenes")
+if not reply["success"]:
+    raise RuntimeError(reply)
+dirty = [s for s in reply["data"]["scenes"] if s["isLoaded"] and s["isDirty"]]
+if dirty:
+    raise RuntimeError([s["path"] or "(untitled)" for s in dirty])
 ```
+
+If the check finds unsaved changes, stop and ask the user how to proceed. Never save or discard the changes automatically. The editor also checks for dirty scenes at the time of replacement. If the request fails, stop before issuing any edits intended for the new scene.
 
 ### Wiring Object References Between Components
 
@@ -102,7 +91,7 @@ batch_execute(commands=[
     {"tool": "manage_components", "params": {
         "action": "set_property", "target": "Bee_1",
         "component_type": "Rigidbody",
-        "properties": {"useGravity": false, "isKinematic": true}
+        "properties": {"useGravity": False, "isKinematic": True}
     }}
 ])
 ```
@@ -119,7 +108,7 @@ script_apply_edits(
             "replacement": "public class MyScript : MonoBehaviour { ... }"}]
 )
 # script_apply_edits auto-triggers import + compile — just wait and check console
-# Read mcpforunity://editor/state → wait until is_compiling == false
+# Read mcpforunity://editor/state → wait for data.compilation.is_compiling == false and data.advice.ready_for_tools == true
 read_console(types=["error"], count=10)
 ```
 
@@ -129,9 +118,13 @@ read_console(types=["error"], count=10)
 
 ### Create Complete Scene from Scratch
 
+[Check all loaded scenes](#check-loaded-scenes-before-replacing-them) first.
+
 ```python
-# 1. Create new scene
-manage_scene(action="create", name="GameLevel", path="Assets/Scenes/")
+# 1. After checking all loaded scenes, create the requested scene with a camera and light.
+created = manage_scene(action="create", name="GameLevel", path="Assets/Scenes/", template="default")
+if not created["success"]:
+    raise RuntimeError(created)
 
 # 2. Batch create environment objects
 batch_execute(commands=[
@@ -140,31 +133,17 @@ batch_execute(commands=[
         "position": [0, 0, 0], "scale": [10, 1, 10]
     }},
     {"tool": "manage_gameobject", "params": {
-        "action": "create", "name": "Light", "primitive_type": "Cube"
-    }},
-    {"tool": "manage_gameobject", "params": {
         "action": "create", "name": "Player", "primitive_type": "Capsule",
         "position": [0, 1, 0]
     }}
 ])
 
-# 3. Add light component (delete cube mesh, add light)
-manage_components(action="remove", target="Light", component_type="MeshRenderer")
-manage_components(action="remove", target="Light", component_type="MeshFilter")
-manage_components(action="remove", target="Light", component_type="BoxCollider")
-manage_components(action="add", target="Light", component_type="Light")
-manage_components(action="set_property", target="Light", component_type="Light",
-    property="type", value="Directional")
-
-# 4. Set up camera
+# 3. Set up camera
 manage_gameobject(action="modify", target="Main Camera", position=[0, 5, -10],
     rotation=[30, 0, 0])
 
-# 5. Verify with screenshot
+# 4. Verify with screenshot
 manage_camera(action="screenshot")
-
-# 6. Save scene
-manage_scene(action="save")
 ```
 
 ### Populate Scene with Grid of Objects
@@ -193,7 +172,7 @@ batch_execute(commands=commands[:25], parallel=True)
 ```python
 # Find template object
 result = find_gameobjects(search_term="Template", search_method="by_name")
-template_id = result["ids"][0]
+template_id = result["data"]["instanceIDs"][0]
 
 # Duplicate in a line
 for i in range(10):
@@ -234,13 +213,13 @@ public class EnemyAI : MonoBehaviour
 )
 
 # 2. Wait for compilation to finish
-# Read mcpforunity://editor/state → wait until is_compiling == false
+# Read mcpforunity://editor/state → wait for data.compilation.is_compiling == false and data.advice.ready_for_tools == true
 
 # 3. Check for errors
 console = read_console(types=["error"], count=10)
-if console["messages"]:
+if console["data"]:
     # Handle compilation errors
-    print("Compilation errors:", console["messages"])
+    print("Compilation errors:", console["data"])
 else:
     # 4. Attach to GameObject
     manage_gameobject(action="modify", target="Enemy", components_to_add=["EnemyAI"])
@@ -291,7 +270,7 @@ validate_script(
 )
 
 # 5. Wait for compilation (script_apply_edits auto-triggers import + compile)
-# Read mcpforunity://editor/state → wait until is_compiling == false
+# Read mcpforunity://editor/state → wait for data.compilation.is_compiling == false and data.advice.ready_for_tools == true
 
 # 6. Check console
 read_console(types=["error"], count=10)
@@ -404,21 +383,21 @@ manage_asset(action="move", path="Assets/MyScript.cs", destination="Assets/Scrip
 ### Search and Process Assets
 
 ```python
-# Find all prefabs
+# Find the first page of prefabs
 result = manage_asset(
     action="search",
     path="Assets",
-    search_pattern="*.prefab",
+    search_pattern="t:Prefab",
     page_size=50,
     generate_preview=False
 )
 
 # Process each prefab
-for asset in result["assets"]:
+for asset in result["data"]["assets"]:
     prefab_path = asset["path"]
     # Get prefab info
     info = manage_prefabs(action="get_info", prefab_path=prefab_path)
-    print(f"Prefab: {prefab_path}, Children: {info['childCount']}")
+    print(f"Prefab: {prefab_path}, Children: {info['data']['childCount']}")
 ```
 
 ### Instantiate Prefab in Scene
@@ -456,46 +435,39 @@ batch_execute(commands=[
 
 ### Run Specific Tests
 
+Read `mcpforunity://tests/EditMode` for test names. A poll can return a running job even after waiting for the full timeout. If polling times out, keep the job ID and resume the same job.
+
 ```python
-# 1. List available tests
-# Read mcpforunity://tests/EditMode
+def wait_for_test_job(start):
+    if not start["success"]:
+        raise RuntimeError(start)
+    job_id = start["data"]["job_id"]
+    for _ in range(10):
+        reply = get_test_job(job_id=job_id, wait_timeout=60, include_failed_tests=True)
+        if not reply["success"]:
+            raise RuntimeError(reply)
+        job = reply["data"]
+        if job["status"] in ("succeeded", "failed", "cancelled"):
+            return job
+    raise TimeoutError(f"Resume polling job {job_id}")
 
-# 2. Run specific tests
-result = run_tests(
+job = wait_for_test_job(run_tests(
     mode="EditMode",
-    test_names=["MyTests.TestPlayerMovement", "MyTests.TestEnemySpawn"],
-    include_failed_tests=True
-)
-job_id = result["job_id"]
-
-# 3. Wait for results
-final_result = get_test_job(
-    job_id=job_id,
-    wait_timeout=60,
-    include_failed_tests=True
-)
-
-# 4. Check results
-if final_result["status"] == "complete":
-    for test in final_result.get("failed_tests", []):
-        print(f"FAILED: {test['name']}: {test['message']}")
+    test_names=["MyTests.TestPlayerMovement", "MyTests.TestEnemySpawn"]
+))
+print(job["status"], job.get("error"))
+if job.get("result"):
+    print(job["result"]["summary"])
+    for test in job["result"].get("results") or []:
+        print(test["state"], test["fullName"], test.get("message"))
 ```
 
 ### Run Tests by Category
 
 ```python
-# Run all unit tests
-result = run_tests(
-    mode="EditMode",
-    category_names=["Unit"],
-    include_failed_tests=True
-)
-
-# Poll until complete
-while True:
-    status = get_test_job(job_id=result["job_id"], wait_timeout=30)
-    if status["status"] in ["complete", "failed"]:
-        break
+# Use the polling helper above.
+job = wait_for_test_job(run_tests(mode="EditMode", category_names=["Unit"]))
+print(job["status"], job.get("error"))
 ```
 
 ### Test-Driven Development Pattern
@@ -520,11 +492,12 @@ public class PlayerTests
 )
 
 # 2. Wait for compilation (create_script auto-triggers import + compile)
-# Read mcpforunity://editor/state → wait until is_compiling == false
+# Read mcpforunity://editor/state → wait for data.compilation.is_compiling == false and data.advice.ready_for_tools == true
 
 # 3. Run test (expect pass for this simple test)
 result = run_tests(mode="EditMode", test_names=["PlayerTests.TestPlayerStartsAtOrigin"])
-get_test_job(job_id=result["job_id"], wait_timeout=30)
+job = wait_for_test_job(result)  # helper above
+print(job["status"], job.get("error"))
 ```
 
 ---
@@ -543,7 +516,7 @@ errors = read_console(
 )
 
 # 2. For each error, find the file and line
-for error in errors["messages"]:
+for error in errors["data"]:
     # Parse error message for file:line info
     # Use find_in_file to locate the problematic code
     pass
@@ -574,7 +547,7 @@ manage_components(
     target="Player",
     component_type="PlayerController",
     property="target",
-    value={"instanceID": result["ids"][0]}  # Reference by ID
+    value={"instanceID": result["data"]["instanceIDs"][0]}  # Reference by ID
 )
 ```
 
@@ -2001,12 +1974,18 @@ batch_execute(commands=[
 ### Mass Property Update
 
 ```python
-# Find all enemies
-enemies = find_gameobjects(search_term="Enemy", search_method="by_tag")
+# Collect all pages before changing anything.
+enemy_ids = []
+cursor = 0
+while cursor is not None:
+    enemies = find_gameobjects(search_term="Enemy", search_method="by_tag", cursor=cursor)
+    if not enemies["success"]:
+        raise RuntimeError(enemies)
+    enemy_ids.extend(enemies["data"]["instanceIDs"])
+    cursor = enemies["data"].get("nextCursor")
 
-# Update health on all enemies
 commands = []
-for enemy_id in enemies["ids"]:
+for enemy_id in enemy_ids:
     commands.append({
         "tool": "manage_components",
         "params": {
@@ -2047,13 +2026,13 @@ batch_execute(commands=commands, parallel=True)
 ### Cleanup Pattern
 
 ```python
-# Find all temporary objects
+# Review this page of temporary objects before deleting any
 temps = find_gameobjects(search_term="Temp_", search_method="by_name")
 
 # Delete in batch
 commands = [
     {"tool": "manage_gameobject", "params": {"action": "delete", "target": id}}
-    for id in temps["ids"]
+    for id in temps["data"]["instanceIDs"]
 ]
 
 batch_execute(commands=commands, fail_fast=False)
@@ -2073,7 +2052,7 @@ except Exception as e:
         # Re-fetch SHA
         new_sha = get_sha(uri=script_uri)
         # Retry with new SHA
-        apply_text_edits(uri=script_uri, edits=[...], precondition_sha256=new_sha["sha256"])
+        apply_text_edits(uri=script_uri, edits=[...], precondition_sha256=new_sha["data"]["sha256"])
 ```
 
 ### Domain Reload Recovery
@@ -2086,11 +2065,14 @@ import time
 max_retries = 5
 for attempt in range(max_retries):
     try:
-        editor_state = read_resource("mcpforunity://editor/state")
-        if editor_state["ready_for_tools"]:
+        reply = read_resource("mcpforunity://editor/state")
+        if reply["success"] and reply["data"]["advice"]["ready_for_tools"]:
             break
-    except:
-        time.sleep(2 ** attempt)  # Exponential backoff
+    except ConnectionError:
+        pass
+    time.sleep(2 ** attempt)
+else:
+    raise TimeoutError("Editor did not become ready")
 ```
 
 ### Compilation Block Recovery
@@ -2108,7 +2090,7 @@ refresh_unity(mode="force", scope="scripts", compile="request", wait_for_ready=T
 
 # 4. Verify clean console
 errors = read_console(types=["error"], count=5)
-if not errors["messages"]:
+if not errors["data"]:
     # Safe to proceed with tools
     pass
 ```

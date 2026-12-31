@@ -138,6 +138,8 @@ debug_request_context()
 
 Scene CRUD operations, hierarchy queries, multi-scene editing, validation, and scene view control. Screenshots are `manage_camera` actions (see [Camera Tools](#camera-tools)); build-settings scenes are `manage_build(action="scenes")`.
 
+Before `create` (with or without a template) or a non-additive `load`, call `manage_scene(action="get_loaded_scenes")`. Check `data.scenes` for any entry with both `isLoaded` and `isDirty` true. These operations replace the open scenes and are blocked when any loaded scene has unsaved changes. If the request returns `data.reason = "unsaved_scenes"`, report `data.dirtyScenes` and ask the user how to proceed. Never save or discard changes automatically.
+
 ```python
 # Get hierarchy (paginated)
 manage_scene(
@@ -154,12 +156,12 @@ manage_scene(
     scene_view_target="Player"   # str|int - GO name, path, or instance ID to frame
 )
 
-# Other actions
+# Independent examples, not a sequence
 manage_scene(action="get_active")        # Current scene info
 manage_scene(action="get_build_settings") # Build settings
 manage_scene(action="create", name="NewScene", path="Assets/Scenes/")
 manage_scene(action="load", path="Assets/Scenes/Main.unity")
-manage_scene(action="save")
+manage_scene(action="save")  # only when the user wants the active scene saved
 
 # Scene templates: "empty" (no objects), "default", "3d_basic", "2d_basic"
 manage_scene(action="create", name="Level1", path="Assets/Scenes/", template="3d_basic")
@@ -188,7 +190,12 @@ find_gameobjects(
     page_size=50,                # int, default 50, max 500
     cursor=0                     # int, pagination cursor
 )
-# Returns: {"ids": [12345, 67890], "next_cursor": 50, ...}
+```
+
+Use `data.instanceIDs` for lookup. Pass `data.nextCursor` as `cursor` on the next call until it is null or absent.
+
+```json
+{"success": true, "data": {"instanceIDs": [12345, 67890], "pageSize": 50, "cursor": 0, "nextCursor": null, "totalCount": 2, "hasMore": false}}
 ```
 
 ---
@@ -445,7 +452,7 @@ Get file hash without content (for preconditions).
 
 ```python
 get_sha(uri="mcpforunity://path/Assets/Scripts/MyScript.cs")
-# Returns: {"sha256": "...", "lengthBytes": 1234}
+# Returns: {"success": True, "data": {"sha256": "...", "lengthBytes": 1234}}
 ```
 
 ### delete_script
@@ -489,7 +496,7 @@ Asset operations: search, import, create, modify, delete.
 manage_asset(
     action="search",
     path="Assets",               # search scope
-    search_pattern="*.prefab",   # glob or "t:MonoScript" filter
+    search_pattern="Player",     # name or AssetDatabase query
     filter_type="Prefab",        # optional type filter
     page_size=25,                # keep small to avoid large payloads
     page_number=1,               # 1-based
@@ -851,12 +858,15 @@ result = run_tests(
     include_failed_tests=True,   # include failure details
     include_details=False        # include all test details
 )
-# Returns: {"job_id": "abc123", ...}
+```
+
+```json
+{"success": true, "data": {"job_id": "abc123", "status": "running", "mode": "EditMode"}}
 ```
 
 ### get_test_job
 
-Poll test job status.
+Poll with the same `data.job_id` while `data.status` is `running`. The server treats `succeeded`, `failed` and `cancelled` as terminal statuses. Check `success` for request errors, then inspect `data.status` and `data.error` for job failures. When available, `data.result.summary` contains counts and `data.result.results` contains the requested test details.
 
 ```python
 result = get_test_job(
@@ -865,7 +875,21 @@ result = get_test_job(
     include_failed_tests=True,
     include_details=False
 )
-# Returns: {"status": "complete"|"running"|"failed", "results": {...}}
+```
+
+```json
+{
+  "success": true,
+  "data": {
+    "job_id": "abc123",
+    "status": "succeeded",
+    "result": {
+      "mode": "EditMode",
+      "summary": {"total": 2, "passed": 2, "failed": 0, "skipped": 0, "durationSeconds": 0.4, "resultState": "Passed"},
+      "results": []
+    }
+  }
+}
 ```
 
 ---

@@ -31,6 +31,37 @@ A `dict` containing the Unity response. The exact shape depends on the action.
 ## Examples
 
 <!-- examples:start -->
-*No examples yet. Add usage examples here — they will be preserved across regenerations.*
+### Find cameras, including inactive ones
+
+```json
+{
+  "search_method": "by_component",
+  "search_term": "Camera",
+  "include_inactive": true,
+  "page_size": 2,
+  "cursor": 0
+}
+```
+
+Check `success` before reading the page. A scene with three cameras might return this first page.
+
+```json
+{
+  "success": true,
+  "data": {
+    "instanceIDs": [12345, 67890],
+    "pageSize": 2,
+    "cursor": 0,
+    "nextCursor": 2,
+    "totalCount": 3,
+    "hasMore": true
+  }
+}
+```
+
+Pass `data.nextCursor` as the next request's `cursor` and keep the same search.
+Stop when `data.hasMore` is false. An empty `data.instanceIDs` array is a valid
+result. Use an ID from the response to read a GameObject, for example
+`mcpforunity://scene/gameobject/12345`.
 <!-- examples:end -->
 

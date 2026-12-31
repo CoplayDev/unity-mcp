@@ -36,13 +36,13 @@ A `dict` containing the Unity response. The exact shape depends on the action.
 
 ```json
 {
-  "job_id": "<job_id from run_tests>",
+  "job_id": "<data.job_id from run_tests>",
   "wait_timeout": 60,
   "include_failed_tests": true
 }
 ```
 
-With `wait_timeout`, the server polls Unity every 2 seconds and returns as soon as `status` is `succeeded`, `failed` or `cancelled` — or after 60 s with the current progress, in which case call it again. This avoids a tight client-side polling loop.
+With `wait_timeout`, the server polls Unity every 2 seconds and returns as soon as `data.status` is `succeeded`, `failed` or `cancelled` — or after 60 s with the current progress, in which case call it again. This avoids a tight client-side polling loop.
 
 ### Check progress without waiting
 
@@ -50,7 +50,7 @@ With `wait_timeout`, the server polls Unity every 2 seconds and returns as soon 
 
 ```json
 {
-  "job_id": "<job_id from run_tests>"
+  "job_id": "<data.job_id from run_tests>"
 }
 ```
 
@@ -64,7 +64,7 @@ Both immediate and `wait_timeout` polls leave Unity in the background by default
 
 ```json
 {
-  "job_id": "<job_id from run_tests>",
+  "job_id": "<data.job_id from run_tests>",
   "include_details": true
 }
 ```

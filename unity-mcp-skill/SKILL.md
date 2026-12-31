@@ -42,7 +42,7 @@ Before applying a template:
 # No need to call refresh_unity — just wait for compilation to finish, then check console.
 
 # 1. Poll editor state until compilation completes
-# Read mcpforunity://editor/state → wait until is_compiling == false
+# Read mcpforunity://editor/state → wait for data.compilation.is_compiling == false and data.advice.ready_for_tools == true
 
 # 2. Check for compilation errors
 read_console(types=["error"], count=10, include_stacktrace=True)
@@ -138,11 +138,14 @@ read_console(
 
 ```python
 # Read mcpforunity://editor/state to check:
-# - is_compiling: Wait if true
-# - is_domain_reload_pending: Wait if true  
-# - ready_for_tools: Only proceed if true
-# - blocking_reasons: Why tools might fail
+# - data.compilation.is_compiling and data.compilation.is_domain_reload_pending
+# - data.advice.ready_for_tools must be true before you proceed
+# - data.advice.blocking_reasons and data.advice.recommended_retry_after_ms
 ```
+
+### 6. Protect Unsaved Scenes
+
+Before creating a scene (including templates) or loading one in single mode, call `manage_scene(action="get_loaded_scenes")`. Check `isDirty` on **every loaded scene** in `data.scenes`, including untitled and inactive scenes. If any are dirty, stop and ask the user how to handle their changes. Never save or discard them automatically. If the goal is to open another scene alongside the current ones, use `load` with `additive=True`.
 
 ## Parameter Type Conventions
 
@@ -212,7 +215,7 @@ create_script(
 )
 
 # 2. Wait for compilation to finish
-# Read mcpforunity://editor/state → wait until is_compiling == false
+# Read mcpforunity://editor/state → wait for data.compilation.is_compiling == false and data.advice.ready_for_tools == true
 
 # 3. Check for compilation errors
 read_console(types=["error"], count=10)
@@ -226,6 +229,12 @@ manage_gameobject(action="modify", target="Player", components_to_add=["PlayerCo
 ```python
 # 1. Find by name/tag/component (returns IDs only)
 result = find_gameobjects(search_term="Enemy", search_method="by_tag", page_size=50)
+if not result["success"]:
+    raise RuntimeError(result)
+ids = result["data"]["instanceIDs"]
+if len(ids) != 1 or result["data"].get("nextCursor") is not None:
+    raise ValueError("Identify a single target before modifying it")
+instance_id = ids[0]
 
 # 2. Get full data via resource
 # mcpforunity://scene/gameobject/{instance_id}
@@ -239,15 +248,26 @@ manage_gameobject(action="modify", target=instance_id, position=[10, 0, 0])
 ```python
 # 1. Start test run (async)
 result = run_tests(mode="EditMode", test_names=["MyTests.TestSomething"])
-job_id = result["job_id"]
+if not result["success"]:
+    raise RuntimeError(result)
+job_id = result["data"]["job_id"]
 
-# 2. Poll for completion
-result = get_test_job(job_id=job_id, wait_timeout=60, include_failed_tests=True)
+# 2. Poll the same job. A successful poll can still report failed tests.
+for _ in range(10):
+    reply = get_test_job(job_id=job_id, wait_timeout=60, include_failed_tests=True)
+    if not reply["success"]:
+        raise RuntimeError(reply)
+    job = reply["data"]
+    if job["status"] in ("succeeded", "failed", "cancelled"):
+        print(job["status"], job.get("error"), job.get("result"))
+        break
+else:
+    print("Still running. Resume polling job", job_id)
 ```
 
 ## Pagination Pattern
 
-Large queries return paginated results. Always follow `next_cursor`:
+Hierarchy pages use `data.next_cursor`. For `find_gameobjects`, collect `data.instanceIDs` and follow `data.nextCursor` until absent or null.
 
 ```python
 cursor = 0
