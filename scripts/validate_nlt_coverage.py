@@ -1,0 +1,96 @@
+"""Validate the Claude suite's original fragments before producing a JUnit report."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import re
+import xml.etree.ElementTree as ET
+
+
+EXPECTED = (
+    *(f"NL-{i}" for i in range(5)),
+    *(f"T-{letter}" for letter in "ABCDEFGHIJ"),
+    *(f"GO-{i}" for i in range(11)),
+)
+
+
+def failure(test_id: str, message: str) -> ET.Element:
+    case = ET.Element("testcase", name=test_id, classname="UnityMCP.NL-T")
+    ET.SubElement(case, "failure", message=message)
+    return case
+
+
+def read_case(test_id: str, paths: list[Path]) -> ET.Element:
+    if not paths:
+        return failure(test_id, "Missing fragment")
+    if len(paths) != 1:
+        return failure(test_id, "Duplicate fragments in reports and _staging")
+    try:
+        case = ET.parse(paths[0]).getroot()
+    except (OSError, ET.ParseError, LookupError, ValueError) as exc:
+        return failure(test_id, f"Malformed XML: {exc}")
+
+    # Never repair a wrong ID from the filename or salvage the first case in a suite.
+    if case.tag != "testcase" or case.find(".//testcase") is not None:
+        return failure(test_id, "Expected exactly one testcase root")
+    if not re.match(rf"^{re.escape(test_id)}\b", case.get("name", "")):
+        return failure(test_id, "Testcase ID does not match the fragment filename")
+    if case.find("failure") is not None or case.find("error") is not None:
+        return case  # Keep the original failure, stack trace and evidence.
+    if case.find("skipped") is not None:
+        return failure(test_id, "Required test was skipped")
+    if any(child.tag not in {"system-out", "system-err"} or len(child) for child in case):
+        return failure(test_id, "Unexpected testcase content")
+    for key in ("status", "result"):
+        if key in case.attrib and case.get(key).lower() not in {"run", "passed", "success"}:
+            return failure(test_id, f"Non-passing {key} attribute")
+    return case
+
+
+def collect(reports: Path) -> ET.Element:
+    fragments: dict[str, list[Path]] = {}
+    for directory in (reports, reports / "_staging"):
+        for path in sorted(directory.glob("*_results.xml")):
+            fragments.setdefault(path.name, []).append(path)
+
+    suite = ET.Element("testsuite", name="UnityMCP.NL-T")
+    for test_id in EXPECTED:
+        suite.append(read_case(test_id, fragments.pop(f"{test_id}_results.xml", [])))
+    for index, name in enumerate(fragments, start=1):
+        suite.append(failure(f"Unexpected-{index}", f"Unexpected fragment: {name!r}"))
+
+    suite.set("tests", str(len(suite)))
+    suite.set("failures", str(sum(case.find("failure") is not None for case in suite)))
+    suite.set("errors", str(sum(case.find("error") is not None for case in suite)))
+    # Skipping a required case is a coverage failure, so it is reported as a failure above.
+    suite.set("skipped", "0")
+    return suite
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reports", type=Path, default=Path("reports"))
+    parser.add_argument("--junit-out", type=Path, help="Write the aggregate even on failure")
+    args = parser.parse_args()
+    suite = collect(args.reports)
+    if args.junit_out:
+        args.junit_out.parent.mkdir(parents=True, exist_ok=True)
+        root = ET.Element("testsuites")
+        root.append(suite)
+        ET.ElementTree(root).write(args.junit_out, encoding="utf-8", xml_declaration=True)
+
+    failed = 0
+    for case in suite:
+        problem = case.find("failure")
+        if problem is None:
+            problem = case.find("error")
+        if problem is not None:
+            failed += 1
+            reason = problem.get("message") or problem.text or problem.tag
+            print(f"FAIL {case.get('name')!r}: {reason!r}")
+    print(f"NL/T/GO: {len(suite) - failed} passed, {failed} failed, {len(EXPECTED)} required.")
+    return 2 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

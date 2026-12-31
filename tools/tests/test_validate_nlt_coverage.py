@@ -1,0 +1,105 @@
+"""Run the same NL/T/GO fragment gate as CI, including its JUnit output."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+GATE = ROOT / "scripts" / "validate_nlt_coverage.py"
+WORKFLOW = ROOT / ".github" / "workflows" / "claude-nl-suite.yml"
+IDS = [f"NL-{n}" for n in range(5)] + [f"T-{c}" for c in "ABCDEFGHIJ"] + [f"GO-{n}" for n in range(11)]
+
+
+@pytest.fixture
+def reports(tmp_path):
+    directory = tmp_path / "reports"
+    directory.mkdir()
+    for tid in IDS:
+        (directory / f"{tid}_results.xml").write_text(
+            f'<testcase name="{tid} — example"><system-out>verified</system-out></testcase>',
+            encoding="utf-8",
+        )
+    return directory
+
+
+def run_gate(reports, expected_exit):
+    junit = reports / "junit-nl-suite.xml"
+    result = subprocess.run(
+        [sys.executable, str(GATE), "--reports", str(reports), "--junit-out", str(junit)],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == expected_exit, result.stdout + result.stderr
+    return ET.parse(junit).find("testsuite")
+
+
+def test_all_required_fragments_pass_including_staged_only(reports):
+    staging = reports / "_staging"
+    staging.mkdir()
+    path = reports / "GO-10_results.xml"
+    path.rename(staging / path.name)
+    suite = run_gate(reports, 0)
+    assert [tc.get("name").split()[0] for tc in suite] == IDS
+    assert suite.get("tests") == "26"
+    assert suite.get("failures") == suite.get("errors") == "0"
+
+
+@pytest.mark.parametrize("bad", [
+    None,
+    "",
+    'junk<testcase name="GO-1"/>',
+    '<testcase name="GO-10"/>',  # starts with GO-1, but is a different case
+    '<testcase name="GO-1"><skipped/></testcase>',
+    '<testcase name="GO-1" status="notrun"/>',
+    '<testcase name="GO-1" result="failed"/>',
+    '<testcase name="GO-1"><failure message="original failure"/></testcase>',
+    '<testcase name="GO-1"><error>original error</error></testcase>',
+    '<testcase name="GO-1"><testcase name="GO-1"><failure/></testcase></testcase>',
+    '<testsuite><testcase name="GO-1"/><testcase name="GO-1"><failure/></testcase></testsuite>',
+])
+def test_invalid_result_fails_the_gate_and_the_aggregate(reports, bad):
+    fragment = reports / "GO-1_results.xml"
+    if bad is None:
+        fragment.unlink()
+    else:
+        fragment.write_text(bad, encoding="utf-8")
+    suite = run_gate(reports, 2)
+    assert int(suite.get("failures")) + int(suite.get("errors")) == 1
+    case = suite.find("testcase[@name='GO-1']")
+    assert case.find("failure") is not None or case.find("error") is not None
+    if bad and "original" in bad:
+        assert ET.tostring(case, encoding="unicode").replace(" />", "/>") == bad
+
+
+def test_staged_duplicate_cannot_be_hidden_by_a_passing_fragment(reports):
+    staged = reports / "_staging"
+    staged.mkdir()
+    (staged / "T-B_results.xml").write_text('<testcase name="T-B"><failure/></testcase>')
+    suite = run_gate(reports, 2)
+    assert "Duplicate" in suite.find("testcase[@name='T-B']/failure").get("message")
+
+
+def test_duplicate_id_in_unexpected_file_also_fails(reports):
+    (reports / "extra_results.xml").write_text('<testcase name="NL-0"><error/></testcase>')
+    suite = run_gate(reports, 2)
+    assert suite.get("failures") == "1"
+    assert "extra_results.xml" in suite.find(".//failure").get("message")
+
+
+def test_local_and_ci_entrypoints_require_go_results(reports):
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    assert 'bash scripts/validate-nlt-coverage.sh --junit-out "$JUNIT_OUT"' in workflow
+    scripts = reports.parent / "scripts"
+    scripts.mkdir()
+    for script in (GATE, ROOT / "scripts" / "validate-nlt-coverage.sh"):
+        shutil.copy(script, scripts)
+    command = ["bash", str(scripts / "validate-nlt-coverage.sh")]
+    assert subprocess.run(command, cwd=reports).returncode == 0
+    for fragment in reports.glob("GO-*_results.xml"):
+        fragment.unlink()
+    result = subprocess.run(command, cwd=reports, capture_output=True, text=True)
+    assert result.returncode == 2
+    assert "11 failed" in result.stdout

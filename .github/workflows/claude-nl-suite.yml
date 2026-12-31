@@ -326,6 +326,8 @@ jobs:
             "permissions": {
               "allow": [
                 "mcp__unity",
+                "ReadMcpResourceTool",
+                "Write(reports/**)",
                 "Edit(reports/**)",
                 "MultiEdit(reports/**)"
               ],
@@ -609,7 +611,7 @@ jobs:
           echo "=== MCP startup debug log ==="
           cat "$GITHUB_WORKSPACE/.unity-mcp/mcp-server-startup-debug.log" 2>/dev/null || echo "(no startup debug log)"
 
-      # ---------- Run suite in two passes ----------
+      # ---------- Run the NL, T and GO passes ----------
       - name: Load NL prompt
         id: nl_prompt
         if: steps.detect.outputs.anthropic_ok == 'true' && steps.detect.outputs.unity_ok == 'true'
@@ -621,7 +623,7 @@ jobs:
           You are running the NL pass only.
           - Emit exactly NL-0, NL-1, NL-2, NL-3, NL-4.
           - Write each to reports/${ID}_results.xml.
-          - Prefer a single MultiEdit(reports/**) batch. Do not emit any T-* tests.
+          - Use Write for each fragment. Do not emit any T-* tests.
           - Stop after NL-4_results.xml is written.
           EOF
           cp .claude/prompts/nl-unity-suite-nl.md .claude/prompts/nl-unity-suite-nl-retry.md
@@ -655,7 +657,7 @@ jobs:
           settings: .claude/settings.json
           claude_args: |
             --mcp-config .claude/mcp.json
-            --allowedTools mcp__unity,Edit(reports/**),MultiEdit(reports/**)
+            --allowedTools mcp__unity,ReadMcpResourceTool,Write(reports/**),Edit(reports/**),MultiEdit(reports/**)
             --disallowedTools Bash,WebFetch,WebSearch,Task,TodoWrite,NotebookEdit,NotebookRead
             --model claude-haiku-4-5-20251001
             --fallback-model claude-sonnet-4-5-20250929
@@ -716,7 +718,7 @@ jobs:
           settings: .claude/settings.json
           claude_args: |
             --mcp-config .claude/mcp.json
-            --allowedTools mcp__unity,Edit(reports/**),MultiEdit(reports/**)
+            --allowedTools mcp__unity,ReadMcpResourceTool,Write(reports/**),Edit(reports/**),MultiEdit(reports/**)
             --disallowedTools Bash,WebFetch,WebSearch,Task,TodoWrite,NotebookEdit,NotebookRead
             --model claude-sonnet-4-5-20250929
             --fallback-model claude-haiku-4-5-20251001
@@ -737,8 +739,7 @@ jobs:
           Output requirements:
           - Emit exactly 10 test fragments: T-A, T-B, T-C, T-D, T-E, T-F, T-G, T-H, T-I, T-J.
           - Write each fragment to reports/${ID}_results.xml (e.g., T-A_results.xml).
-          - Prefer a single MultiEdit(reports/**) call that writes all ten files in one batch.
-          - If MultiEdit is not used, emit individual writes for any missing IDs until all ten exist.
+          - Use Write for each fragment.
           - Do not emit any NL-* fragments.
           Stop condition:
           - After T-J_results.xml is written, stop.
@@ -751,8 +752,7 @@ jobs:
           Output requirements:
           - Emit exactly 10 test fragments: T-A, T-B, T-C, T-D, T-E, T-F, T-G, T-H, T-I, T-J.
           - Write each fragment to reports/${ID}_results.xml (e.g., T-A_results.xml).
-          - Prefer a single MultiEdit(reports/**) call that writes all ten files in one batch.
-          - If MultiEdit is not used, emit individual writes for any missing IDs until all ten exist.
+          - Use Write for each fragment.
           - Do not emit any NL-* fragments.
           Stop condition:
           - After T-J_results.xml is written, stop.
@@ -779,7 +779,7 @@ jobs:
           settings: .claude/settings.json
           claude_args: |
             --mcp-config .claude/mcp.json
-            --allowedTools mcp__unity,Edit(reports/**),MultiEdit(reports/**)
+            --allowedTools mcp__unity,ReadMcpResourceTool,Write(reports/**),Edit(reports/**),MultiEdit(reports/**)
             --disallowedTools Bash,WebFetch,WebSearch,Task,TodoWrite,NotebookEdit,NotebookRead
             --model claude-haiku-4-5-20251001
             --fallback-model claude-sonnet-4-5-20250929
@@ -787,8 +787,6 @@ jobs:
           show_full_output: true
           display_report: false
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-
-      # (moved) Assert T coverage after staged fragments are promoted
 
       - name: Check T coverage incomplete (pre-retry)
         id: t_cov
@@ -817,7 +815,7 @@ jobs:
           settings: .claude/settings.json
           claude_args: |
             --mcp-config .claude/mcp.json
-            --allowedTools mcp__unity,Edit(reports/**),MultiEdit(reports/**)
+            --allowedTools mcp__unity,ReadMcpResourceTool,Write(reports/**),Edit(reports/**),MultiEdit(reports/**)
             --disallowedTools Bash,MultiEdit(/!(reports/**)),WebFetch,WebSearch,Task,TodoWrite,NotebookEdit,NotebookRead
             --model claude-sonnet-4-5-20250929
             --fallback-model claude-haiku-4-5-20251001
@@ -825,20 +823,6 @@ jobs:
           show_full_output: true
           display_report: false
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-
-      - name: Re-assert T coverage (post-retry)
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          missing=()
-          for id in T-A T-B T-C T-D T-E T-F T-G T-H T-I T-J; do
-            [[ -s "reports/${id}_results.xml" ]] || missing+=("$id")
-          done
-          if (( ${#missing[@]} )); then
-            echo "::error::Still missing T fragments: ${missing[*]}"
-            exit 1
-          fi
 
       # ---------- Run GO pass (GameObject API tests) ----------
       - name: Load GO prompt
@@ -853,7 +837,7 @@ jobs:
           Output requirements:
           - Emit exactly 11 test fragments: GO-0, GO-1, GO-2, GO-3, GO-4, GO-5, GO-6, GO-7, GO-8, GO-9, GO-10.
           - Write each fragment to reports/${ID}_results.xml (e.g., GO-0_results.xml).
-          - Prefer a single MultiEdit(reports/**) call that writes all eleven files in one batch.
+          - Use Write for each fragment.
           - Do not emit any NL-* or T-* fragments.
           Stop condition:
           - After GO-10_results.xml is written, stop.
@@ -866,7 +850,7 @@ jobs:
           Output requirements:
           - Emit exactly 11 test fragments: GO-0, GO-1, GO-2, GO-3, GO-4, GO-5, GO-6, GO-7, GO-8, GO-9, GO-10.
           - Write each fragment to reports/${ID}_results.xml (e.g., GO-0_results.xml).
-          - Prefer a single MultiEdit(reports/**) call that writes all eleven files in one batch.
+          - Use Write for each fragment.
           - Do not emit any NL-* or T-* fragments.
           Stop condition:
           - After GO-10_results.xml is written, stop.
@@ -893,7 +877,7 @@ jobs:
           settings: .claude/settings.json
           claude_args: |
             --mcp-config .claude/mcp.json
-            --allowedTools mcp__unity,Edit(reports/**),MultiEdit(reports/**)
+            --allowedTools mcp__unity,ReadMcpResourceTool,Write(reports/**),Edit(reports/**),MultiEdit(reports/**)
             --disallowedTools Bash,WebFetch,WebSearch,Task,TodoWrite,NotebookEdit,NotebookRead
             --model claude-haiku-4-5-20251001
             --fallback-model claude-sonnet-4-5-20250929
@@ -929,7 +913,7 @@ jobs:
           settings: .claude/settings.json
           claude_args: |
             --mcp-config .claude/mcp.json
-            --allowedTools mcp__unity,Edit(reports/**),MultiEdit(reports/**)
+            --allowedTools mcp__unity,ReadMcpResourceTool,Write(reports/**),Edit(reports/**),MultiEdit(reports/**)
             --disallowedTools Bash,WebFetch,WebSearch,Task,TodoWrite,NotebookEdit,NotebookRead
             --model claude-sonnet-4-5-20250929
             --fallback-model claude-haiku-4-5-20251001
@@ -938,361 +922,10 @@ jobs:
           display_report: false
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
 
-      # (kept) Finalize staged report fragments (promote to reports/)
-
-      # (removed duplicate) Finalize staged report fragments
-
-      - name: Assert T coverage (after promotion)
+      # Validate original files before any normalization can hide a failure or duplicate.
+      - name: Validate NL, T and GO fragments and assemble JUnit
         if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          missing=()
-          for id in T-A T-B T-C T-D T-E T-F T-G T-H T-I T-J; do
-            if [[ ! -s "reports/${id}_results.xml" ]]; then
-              # Accept staged fragment as present
-              [[ -s "reports/_staging/${id}_results.xml" ]] || missing+=("$id")
-            fi
-          done
-          if (( ${#missing[@]} )); then
-            echo "::error::Missing T fragments: ${missing[*]}"
-            exit 1
-          fi
-
-      - name: Canonicalize testcase names (NL/T prefixes)
-        if: always()
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET, re, os
-
-          RULES = [
-            ("NL-0", r"\b(NL-0|Baseline|State\s*Capture)\b"),
-            ("NL-1", r"\b(NL-1|Core\s*Method)\b"),
-            ("NL-2", r"\b(NL-2|Anchor|Build\s*marker)\b"),
-            ("NL-3", r"\b(NL-3|End[-\s]*of[-\s]*Class\s*Content|Tail\s*test\s*[ABC])\b"),
-            ("NL-4", r"\b(NL-4|Console|Unity\s*console)\b"),
-            ("T-A",  r"\b(T-?A|Temporary\s*Helper)\b"),
-            ("T-B",  r"\b(T-?B|Method\s*Body\s*Interior)\b"),
-            ("T-C",  r"\b(T-?C|Different\s*Method\s*Interior|ApplyBlend)\b"),
-            ("T-D",  r"\b(T-?D|End[-\s]*of[-\s]*Class\s*Helper|TestHelper)\b"),
-            ("T-E",  r"\b(T-?E|Method\s*Evolution|Counter|IncrementCounter)\b"),
-            ("T-F",  r"\b(T-?F|Atomic\s*Multi[-\s]*Edit)\b"),
-            ("T-G",  r"\b(T-?G|Path\s*Normalization)\b"),
-            ("T-H",  r"\b(T-?H|Validation\s*on\s*Modified)\b"),
-            ("T-I",  r"\b(T-?I|Failure\s*Surface)\b"),
-            ("T-J",  r"\b(T-?J|Idempotenc(y|e))\b"),
-            ("GO-0", r"\b(GO-?0|Hierarchy.*ComponentTypes)\b"),
-            ("GO-1", r"\b(GO-?1|Find\s*GameObjects\s*Tool)\b"),
-            ("GO-2", r"\b(GO-?2|GameObject\s*Resource)\b"),
-            ("GO-3", r"\b(GO-?3|Components\s*Resource)\b"),
-            ("GO-4", r"\b(GO-?4|Manage\s*Components)\b"),
-            ("GO-5", r"\b(GO-?5|Find.*by.*Name)\b"),
-            ("GO-6", r"\b(GO-?6|Find.*by.*Tag)\b"),
-            ("GO-7", r"\b(GO-?7|Single\s*Component)\b"),
-            ("GO-8", r"\b(GO-?8|Remove\s*Component)\b"),
-            ("GO-9", r"\b(GO-?9|Pagination)\b"),
-            ("GO-10", r"\b(GO-?10|Deprecation)\b"),
-          ]
-
-          def canon_name(name: str) -> str:
-            n = name or ""
-            for tid, pat in RULES:
-              if re.search(pat, n, flags=re.I):
-                # If it already starts with the correct format, leave it alone
-                if re.match(rf'^\s*{re.escape(tid)}\s*[—–-]', n, flags=re.I):
-                  return n.strip()
-                # If it has a different separator, extract title and reformat
-                title_match = re.search(rf'{re.escape(tid)}\s*[:.\-–—]\s*(.+)', n, flags=re.I)
-                if title_match:
-                  title = title_match.group(1).strip()
-                  return f"{tid} — {title}"
-                # Otherwise, just return the canonical ID
-                return tid
-            return n
-
-          def id_from_filename(p: Path):
-            n = p.name
-            m = re.match(r'NL-?(\d+)_results\.xml$', n, re.I)
-            if m:
-              return f"NL-{int(m.group(1))}"
-            m = re.match(r'T-?([A-J])_results\.xml$', n, re.I)
-            if m:
-              return f"T-{m.group(1).upper()}"
-            m = re.match(r'GO-?(\d+)_results\.xml$', n, re.I)
-            if m:
-              return f"GO-{int(m.group(1))}"
-            return None
-
-          frags = list(sorted(Path("reports").glob("*_results.xml")))
-          for frag in frags:
-            try:
-              tree = ET.parse(frag); root = tree.getroot()
-            except Exception:
-              continue
-            if root.tag != "testcase":
-              continue
-            file_id = id_from_filename(frag)
-            old = root.get("name") or ""
-            # Prefer filename-derived ID; if name doesn't start with it, override
-            if file_id:
-              # Respect file's ID (prevents T-D being renamed to NL-3 by loose patterns)
-              title = re.sub(r'^\s*(NL-\d+|T-[A-Z]|GO-\d+)\s*[—–:\-]\s*', '', old).strip()
-              new = f"{file_id} — {title}" if title else file_id
-            else:
-              new = canon_name(old)
-            if new != old and new:
-              root.set("name", new)
-              tree.write(frag, encoding="utf-8", xml_declaration=False)
-              print(f'canon: {frag.name}: "{old}" -> "{new}"')
-
-          # Note: Do not auto-relable fragments. We rely on per-test strict emission
-          # and the backfill step to surface missing tests explicitly.
-          PY
-
-      - name: Backfill missing NL/T tests (fail placeholders)
-        if: always()
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-          import re
-          import shutil
-
-          DESIRED = ["NL-0","NL-1","NL-2","NL-3","NL-4","T-A","T-B","T-C","T-D","T-E","T-F","T-G","T-H","T-I","T-J","GO-0","GO-1","GO-2","GO-3","GO-4","GO-5","GO-6","GO-7","GO-8","GO-9","GO-10"]
-          seen = set()
-          bad = set()
-          def id_from_filename(p: Path):
-            n = p.name
-            m = re.match(r'NL-?(\d+)_results\.xml$', n, re.I)
-            if m:
-              return f"NL-{int(m.group(1))}"
-            m = re.match(r'T-?([A-J])_results\.xml$', n, re.I)
-            if m:
-              return f"T-{m.group(1).upper()}"
-            m = re.match(r'GO-?(\d+)_results\.xml$', n, re.I)
-            if m:
-              return f"GO-{int(m.group(1))}"
-            return None
-
-          for p in Path("reports").glob("*_results.xml"):
-            fid = id_from_filename(p)
-            try:
-              r = ET.parse(p).getroot()
-            except Exception:
-              # If the file exists but isn't parseable, preserve it for debugging and
-              # treat it as a failing (malformed) fragment rather than "not produced".
-              if fid in DESIRED and p.exists() and p.stat().st_size > 0:
-                staging = Path("reports/_staging")
-                staging.mkdir(parents=True, exist_ok=True)
-                preserved = staging / f"{fid}_malformed.xml"
-                try:
-                  shutil.copyfile(p, preserved)
-                except Exception:
-                  pass
-                bad.add(fid)
-              continue
-            # Count by filename id primarily; fall back to testcase name if needed
-            if fid in DESIRED:
-              seen.add(fid)
-              continue
-            if r.tag == "testcase":
-              name = (r.get("name") or "").strip()
-              for d in DESIRED:
-                if name.startswith(d):
-                  seen.add(d)
-                  break
-
-          Path("reports").mkdir(parents=True, exist_ok=True)
-          for d in DESIRED:
-            if d in seen:
-              continue
-            frag = Path(f"reports/{d}_results.xml")
-            tc = ET.Element("testcase", {"classname":"UnityMCP.NL-T", "name": d})
-            if d in bad:
-              fail = ET.SubElement(tc, "failure", {"message":"malformed xml"})
-              fail.text = "The agent wrote a fragment file, but it was not valid XML (parse failed). See reports/_staging/*_malformed.xml for the preserved original."
-            else:
-              fail = ET.SubElement(tc, "failure", {"message":"not produced"})
-              fail.text = "The agent did not emit a fragment for this test."
-            ET.ElementTree(tc).write(frag, encoding="utf-8", xml_declaration=False)
-            print(f"backfill: {d}")
-          PY
-
-      - name: "Debug: list testcase names"
-        if: always()
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-          for p in sorted(Path('reports').glob('*_results.xml')):
-              try:
-                  r = ET.parse(p).getroot()
-                  if r.tag == 'testcase':
-                      print(f"{p.name}: {(r.get('name') or '').strip()}")
-              except Exception:
-                  pass
-          PY
-
-      # ---------- Merge testcase fragments into JUnit ----------
-      - name: Normalize/assemble JUnit in-place (single file)
-        if: always()
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-          import re, os
-
-          def localname(tag: str) -> str:
-              return tag.rsplit('}', 1)[-1] if '}' in tag else tag
-
-          src = Path(os.environ.get('JUNIT_OUT', 'reports/junit-nl-suite.xml'))
-          if not src.exists():
-              raise SystemExit(0)
-
-          tree = ET.parse(src)
-          root = tree.getroot()
-          suite = root.find('./*') if localname(root.tag) == 'testsuites' else root
-          if suite is None:
-              raise SystemExit(0)
-
-          def id_from_filename(p: Path):
-              n = p.name
-              m = re.match(r'NL-?(\d+)_results\.xml$', n, re.I)
-              if m:
-                  return f"NL-{int(m.group(1))}"
-              m = re.match(r'T-?([A-J])_results\.xml$', n, re.I)
-              if m:
-                  return f"T-{m.group(1).upper()}"
-              m = re.match(r'GO-?(\d+)_results\.xml$', n, re.I)
-              if m:
-                  return f"GO-{int(m.group(1))}"
-              return None
-
-          def id_from_system_out(tc):
-              so = tc.find('system-out')
-              if so is not None and so.text:
-                  m = re.search(r'\b(NL-\d+|T-[A-Z]|GO-\d+)\b', so.text)
-                  if m:
-                      return m.group(1)
-              return None
-
-          fragments = sorted(Path('reports').glob('*_results.xml'))
-          report_names = {p.name for p in fragments}
-          fragments += sorted(p for p in Path('reports/_staging').glob('*_results.xml') if p.name not in report_names)
-          if fragments:
-              print("merge fragments:", ", ".join(p.as_posix() for p in fragments))
-          added = 0
-          renamed = 0
-
-          for frag in fragments:
-              tcs = []
-              try:
-                  froot = ET.parse(frag).getroot()
-                  if localname(froot.tag) == 'testcase':
-                      tcs = [froot]
-                  else:
-                      tcs = list(froot.findall('.//testcase'))
-              except Exception:
-                  txt = Path(frag).read_text(encoding='utf-8', errors='replace')
-                  # Extract all testcase nodes from raw text
-                  nodes = re.findall(r'<testcase[\s\S]*?</testcase>', txt, flags=re.DOTALL)
-                  for m in nodes:
-                      try:
-                          tcs.append(ET.fromstring(m))
-                      except Exception:
-                          pass
-
-              # Guard: keep only the first testcase from each fragment
-              if len(tcs) > 1:
-                  tcs = tcs[:1]
-
-              test_id = id_from_filename(frag)
-
-              for tc in tcs:
-                  current_name = tc.get('name') or ''
-                  tid = test_id or id_from_system_out(tc)
-                  # Enforce filename-derived ID as prefix; repair names if needed
-                  if tid and not re.match(r'^\s*(NL-\d+|T-[A-Z]|GO-\d+)\b', current_name):
-                      title = current_name.strip()
-                      new_name = f'{tid} — {title}' if title else tid
-                      tc.set('name', new_name)
-                  elif tid and not re.match(rf'^\s*{re.escape(tid)}\b', current_name):
-                      # Replace any wrong leading ID with the correct one
-                      title = re.sub(r'^\s*(NL-\d+|T-[A-Z]|GO-\d+)\s*[—–:\-]\s*', '', current_name).strip()
-                      new_name = f'{tid} — {title}' if title else tid
-                      tc.set('name', new_name)
-                      renamed += 1
-                  suite.append(tc)
-                  added += 1
-                  print(f"merge add: {frag.name} -> {tc.get('name')}")
-
-          if added:
-              # Drop bootstrap placeholder and recompute counts
-              for tc in list(suite.findall('.//testcase')):
-                  if (tc.get('name') or '') == 'NL-Suite.Bootstrap':
-                      suite.remove(tc)
-              testcases = suite.findall('.//testcase')
-              failures_cnt = sum(1 for tc in testcases if (tc.find('failure') is not None or tc.find('error') is not None))
-              suite.set('tests', str(len(testcases)))
-              suite.set('failures', str(failures_cnt))
-              suite.set('errors', '0')
-              suite.set('skipped', '0')
-              tree.write(src, encoding='utf-8', xml_declaration=True)
-              print(f"Appended {added} testcase(s); renamed {renamed} to canonical NL/T names.")
-          PY
-
-      # Guard is GO-specific; only parse GO fragments here.
-      - name: "Guard: ensure GO fragments merged into JUnit"
-        if: always()
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-          import os, re
-
-          def localname(tag: str) -> str:
-              return tag.rsplit('}', 1)[-1] if '}' in tag else tag
-
-          junit_path = Path(os.environ.get('JUNIT_OUT', 'reports/junit-nl-suite.xml'))
-          if not junit_path.exists():
-              raise SystemExit(0)
-
-          tree = ET.parse(junit_path)
-          root = tree.getroot()
-          suite = root.find('./*') if localname(root.tag) == 'testsuites' else root
-          if suite is None:
-              raise SystemExit(0)
-
-          def id_from_filename(p: Path):
-              n = p.name
-              m = re.match(r'GO-?(\d+)_results\.xml$', n, re.I)
-              if m:
-                  return f"GO-{int(m.group(1))}"
-              return None
-
-          expected = set()
-          for p in list(Path("reports").glob("GO-*_results.xml")) + list(Path("reports/_staging").glob("GO-*_results.xml")):
-              fid = id_from_filename(p)
-              if fid:
-                  expected.add(fid)
-
-          seen = set()
-          for tc in suite.findall('.//testcase'):
-              name = (tc.get('name') or '').strip()
-              m = re.match(r'(GO-\d+)\b', name)
-              if m:
-                  seen.add(m.group(1))
-
-          missing = sorted(expected - seen)
-          if missing:
-              print(f"::error::GO fragments present but not merged into JUnit: {' '.join(missing)}")
-              raise SystemExit(1)
-          PY
+        run: bash scripts/validate-nlt-coverage.sh --junit-out "$JUNIT_OUT"
 
       # ---------- Markdown summary from JUnit ----------
       - name: Build markdown summary from JUnit
@@ -1303,6 +936,7 @@ jobs:
           import xml.etree.ElementTree as ET
           from pathlib import Path
           import os, html, re
+          from scripts.validate_nlt_coverage import EXPECTED
 
           def localname(tag: str) -> str:
               return tag.rsplit('}', 1)[-1] if '}' in tag else tag
@@ -1341,7 +975,7 @@ jobs:
                   id_status[tid] = ok
                   name_map[tid] = (tc.get('name') or tid)
 
-          desired = ['NL-0','NL-1','NL-2','NL-3','NL-4','T-A','T-B','T-C','T-D','T-E','T-F','T-G','T-H','T-I','T-J','GO-0','GO-1','GO-2','GO-3','GO-4','GO-5','GO-6','GO-7','GO-8','GO-9','GO-10']
+          desired = EXPECTED
           default_titles = {
               'NL-0': 'Baseline State Capture',
               'NL-1': 'Core Method Operations',
@@ -1368,7 +1002,7 @@ jobs:
               'GO-7': 'Single Component Resource Read',
               'GO-8': 'Remove Component',
               'GO-9': 'Find with Pagination',
-              'GO-10': 'Deprecation Warnings',
+              'GO-10': 'Removed Actions Return Error',
           }
 
           def display_name(test_id: str) -> str:
@@ -1420,7 +1054,7 @@ jobs:
           for tid in sorted(id_status.keys(), key=order_key):
               seen.add(tid)
               tc = next((c for c in cases if (id_from_case(c) == tid)), None)
-              if not tc:
+              if tc is None:
                   continue
               title = name_map.get(tid, tid)
               status_badge = "PASS" if id_status[tid] else "FAIL"
@@ -1443,7 +1077,9 @@ jobs:
                   lines += [fence, t, fence]
               else:
                   lines.append('(no system-out)')
-              node = tc.find('failure') or tc.find('error')
+              node = tc.find('failure')
+              if node is None:
+                  node = tc.find('error')
               if node is not None:
                   msg = (node.get('message') or '').strip()
                   body = (node.text or '').strip()
@@ -1459,71 +1095,10 @@ jobs:
               title = tc.get('name') or '(unnamed)'
               status_badge = "PASS" if (tc.find('failure') is None and tc.find('error') is None) else "FAIL"
               lines.append(f"### {title} — {status_badge}")
-              lines.append('(unmapped test id)')
+              lines.append(tc.find('failure').get('message', 'Unexpected fragment') if tc.find('failure') is not None else '(unmapped test id)')
               lines.append('')
 
           md_out.write_text('\n'.join(lines), encoding='utf-8')
-          PY
-
-      # ---------- CI gate: fail job if any NL/T test missing or failed ----------
-      - name: Fail CI if NL/T incomplete or failed
-        if: always()
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import os, re, sys
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-
-          desired = ['NL-0','NL-1','NL-2','NL-3','NL-4','T-A','T-B','T-C','T-D','T-E','T-F','T-G','T-H','T-I','T-J','GO-0','GO-1','GO-2','GO-3','GO-4','GO-5','GO-6','GO-7','GO-8','GO-9','GO-10']
-
-          junit_path = Path(os.environ.get('JUNIT_OUT', 'reports/junit-nl-suite.xml'))
-          if not junit_path.exists():
-              print("::error::No JUnit output found; failing CI gate.")
-              sys.exit(1)
-
-          def localname(tag: str) -> str:
-              return tag.rsplit('}', 1)[-1] if '}' in tag else tag
-
-          tree = ET.parse(junit_path)
-          root = tree.getroot()
-          suite = root.find('./*') if localname(root.tag) == 'testsuites' else root
-          cases = [] if suite is None else list(suite.findall('.//testcase'))
-
-          def id_from_case(tc):
-              name = (tc.get('name') or '').strip()
-              m = re.match(r'(NL-\d+|T-[A-Z]|GO-\d+)\b', name)
-              if m:
-                  return m.group(1)
-              so = tc.find('system-out')
-              if so is not None and so.text:
-                  m = re.search(r'\b(NL-\d+|T-[A-Z]|GO-\d+)\b', so.text)
-                  if m:
-                      return m.group(1)
-              return None
-
-          # Determine status per desired ID (first occurrence wins, matching the summary builder)
-          id_status = {}
-          for tc in cases:
-              tid = id_from_case(tc)
-              if not tid or tid not in desired or tid in id_status:
-                  continue
-              ok = (tc.find('failure') is None and tc.find('error') is None)
-              id_status[tid] = ok
-
-          missing = [d for d in desired if d not in id_status]
-          failed = [d for d, ok in id_status.items() if ok is False]
-
-          if missing:
-              print(f"::error::Missing NL/T tests in JUnit: {' '.join(missing)}")
-          if failed:
-              print(f"::error::Failing NL/T tests in JUnit: {' '.join(sorted(failed))}")
-
-          # Gate: all desired must be present and passing
-          if missing or failed:
-              sys.exit(1)
-
-          print("NL/T CI gate passed: all required tests present and passing.")
           PY
 
       # ---------- Collect execution transcript (if present) ----------
@@ -1653,6 +1228,7 @@ jobs:
             ${{ env.JUNIT_OUT }}
             ${{ env.MD_OUT }}
             reports/*_results.xml
+            reports/_staging/*_results.xml
             reports/claude-execution-output.json
             ${{ github.workspace }}/.unity-mcp/mcp-server-startup-debug.log
           retention-days: 7
