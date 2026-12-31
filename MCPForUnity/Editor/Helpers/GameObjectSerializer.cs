@@ -555,25 +555,14 @@ namespace MCPForUnity.Editor.Helpers
                         // Reading Collider.material can create and assign a material instance.
                         value = collider.sharedMaterial;
                     }
-                    else if (!Application.isPlaying && (propName == "material" || propName == "materials" || propName == "mesh"))
+                    else if (c is Renderer renderer && (propName == "material" || propName == "materials"))
                     {
-                        // In edit mode, use sharedMaterial/sharedMesh to avoid instantiation warnings
-                        if ((propName == "material" || propName == "materials") && c is Renderer renderer)
-                        {
-                            if (propName == "material")
-                                value = renderer.sharedMaterial;
-                            else // materials
-                                value = renderer.sharedMaterials;
-                        }
-                        else if (propName == "mesh" && c is MeshFilter meshFilter)
-                        {
-                            value = meshFilter.sharedMesh;
-                        }
-                        else
-                        {
-                            // Fallback to normal property access if type doesn't match
-                            value = propInfo.GetValue(c);
-                        }
+                        // Renderer getters can instantiate materials even during a read in Play Mode.
+                        value = propName == "material" ? renderer.sharedMaterial : renderer.sharedMaterials;
+                    }
+                    else if (!Application.isPlaying && propName == "mesh" && c is MeshFilter meshFilter)
+                    {
+                        value = meshFilter.sharedMesh;
                     }
                     else
                     {

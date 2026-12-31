@@ -193,29 +193,31 @@ namespace MCPForUnityTests.Editor.Tools
         }
  
         [Test]
-        public void GetComponentData_WorksWithMultipleSharedMaterials()
+        public void GetComponentData_PreservesBothSharedMaterials()
         {
-            // Arrange - Create MeshRenderer with multiple shared materials
-            var meshRenderer = testGameObject.AddComponent<MeshRenderer>();
-            
-            var material1 = new Material(Shader.Find("Standard"));
-            material1.name = "TestMaterial1";
-            var material2 = new Material(Shader.Find("Standard"));
-            material2.name = "TestMaterial2";
-            
-            meshRenderer.sharedMaterials = new Material[] { material1, material2 };
-            
-            // Act - Get component data
-            var result = GameObjectSerializer.GetComponentData(meshRenderer);
-            
-            // Assert - Should handle multiple shared materials
-            Assert.IsNotNull(result, "GetComponentData should handle multiple shared materials");
-            
-            // Clean up additional materials
-            UnityEngine.Object.DestroyImmediate(material1);
-            UnityEngine.Object.DestroyImmediate(material2);
+            var renderer = testGameObject.AddComponent<MeshRenderer>();
+            var second = new Material(testMaterial);
+            try
+            {
+                var originals = new[] { testMaterial, second };
+                renderer.sharedMaterials = originals;
+                var data = (Dictionary<string, object>)GameObjectSerializer.GetComponentData(renderer);
+                var properties = (Dictionary<string, object>)data["properties"];
+
+                CollectionAssert.AreEqual(originals, renderer.sharedMaterials);
+                var first = (Dictionary<string, object>)properties["material"];
+                Assert.AreEqual(testMaterial.GetInstanceIDCompat(), first["instanceID"]);
+                var slots = (List<object>)properties["materials"];
+                Assert.AreEqual(originals.Length, slots.Count);
+                for (int i = 0; i < originals.Length; i++)
+                    Assert.AreEqual(originals[i].GetInstanceIDCompat(), ((Dictionary<string, object>)slots[i])["instanceID"]);
+            }
+            finally
+            {
+                Object.DestroyImmediate(second);
+            }
         }
- 
+
         [Test]
         public void GetComponentData_EditModeDetectionWorks()
         {
