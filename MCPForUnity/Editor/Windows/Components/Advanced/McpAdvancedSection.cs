@@ -110,7 +110,7 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
             }
             if (logRecordToggle != null)
             {
-                logRecordToggle.tooltip = "Record MCP tool calls, including parameters, in Logs/UnityMCP/mcp.log under the project root. Errors are also written to mcpError.log.";
+                logRecordToggle.tooltip = "Log MCP tool and resource executions, including parameters, to Logs/UnityMCP/mcp.log in the project. Entries marked ERROR also go to mcpError.log.";
                 var logRecordLabel = logRecordToggle?.parent?.Q<Label>();
                 if (logRecordLabel != null)
                     logRecordLabel.tooltip = logRecordToggle.tooltip;
