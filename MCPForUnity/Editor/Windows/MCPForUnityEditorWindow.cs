@@ -855,8 +855,9 @@ namespace MCPForUnity.Editor.Windows
 
             bool roslynLoaded = Type.GetType("Microsoft.CodeAnalysis.CSharp.CSharpCompilation, Microsoft.CodeAnalysis.CSharp") != null;
             bool roslynInstalledLocally = RoslynInstaller.IsInstalled();
+            bool hasRoslynFiles = RoslynInstaller.HasLocalFiles;
             // A partial NuGet download can load the compiler but leave its dependencies missing.
-            bool roslynReady = roslynLoaded && (roslynInstalledLocally || !RoslynInstaller.HasLocalFiles);
+            bool roslynReady = roslynLoaded && (roslynInstalledLocally || !hasRoslynFiles);
 
             var installAllButton = new Button(() =>
             {
@@ -874,7 +875,7 @@ namespace MCPForUnity.Editor.Windows
                 if (EditorUtility.DisplayDialog("Uninstall All Dependencies",
                     "This will remove Roslyn DLLs, ProBuilder, Cinemachine, VFX Graph, and glTFast. Continue?",
                     "Uninstall All", "Cancel"))
-                    ChangePackages(false, removable.ToArray(), includeRoslyn: roslynInstalledLocally);
+                    ChangePackages(false, removable.ToArray(), includeRoslyn: hasRoslynFiles);
             }) { text = "Uninstall All" };
             uninstallAllButton.AddToClassList("action-button");
             bulkRow.Add(uninstallAllButton);
@@ -931,7 +932,7 @@ namespace MCPForUnity.Editor.Windows
             else
             {
                 installAllButton.SetEnabled(missing.Count > 0 || !roslynReady);
-                uninstallAllButton.SetEnabled(removable.Count > 0 || roslynInstalledLocally);
+                uninstallAllButton.SetEnabled(removable.Count > 0 || hasRoslynFiles);
             }
             section.Add(content);
             container.Add(section);
@@ -995,38 +996,21 @@ namespace MCPForUnity.Editor.Windows
 
         private static void ChangePackages(bool install, string[] packageIds, bool includeRoslyn = false)
         {
-            OptionalPackageOperation.instance.Run(install, () =>
+            var operation = OptionalPackageOperation.instance;
+            operation.Run(install, () =>
             {
-                if (includeRoslyn)
+                if (includeRoslyn && install)
                 {
-                    if (install)
-                    {
-                        RoslynInstaller.Install(interactive: packageIds.Length == 0 || RoslynInstaller.IsInstalled());
-                        // The other packages are independent of NuGet. Keep going on a partial failure.
-                        if (packageIds.Length == 0 && !RoslynInstaller.IsInstalled())
-                            throw new InvalidOperationException("Roslyn installation failed. See the Console for details.");
-                    }
-                    else if (RoslynInstaller.IsInstalled())
-                        UninstallRoslyn();
+                    RoslynInstaller.Install(packageIds.Length == 0 || RoslynInstaller.IsInstalled(), out var error);
+                    // Continue with independent UPM packages even if the NuGet download failed.
+                    operation.RecordFailure(error);
                 }
+                else if (includeRoslyn)
+                    RoslynInstaller.Uninstall();
 
                 if (packageIds.Length == 0) return null;
                 return UnityEditor.PackageManager.Client.AddAndRemove(install ? packageIds : null, install ? null : packageIds);
             });
-        }
-
-        private static void UninstallRoslyn()
-        {
-            string folder = System.IO.Path.Combine(Application.dataPath, "Plugins/Roslyn");
-            if (System.IO.Directory.Exists(folder))
-            {
-                System.IO.Directory.Delete(folder, true);
-                string metaPath = folder + ".meta";
-                if (System.IO.File.Exists(metaPath))
-                    System.IO.File.Delete(metaPath);
-                AssetDatabase.Refresh();
-                Debug.Log("[MCP] Roslyn DLLs removed from Assets/Plugins/Roslyn/");
-            }
         }
     }
 }

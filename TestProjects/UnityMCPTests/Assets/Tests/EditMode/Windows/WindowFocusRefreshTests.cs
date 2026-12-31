@@ -744,15 +744,19 @@ namespace MCPForUnityTests.Editor.Windows
             var operation = OptionalPackageOperation.instance;
             if (operation.IsBusy) Assert.Ignore("The editor is already changing packages.");
             int starts = 0;
-            LogAssert.Expect(LogType.Error, "[MCP] Package install failed: Simulated failure");
+            LogAssert.Expect(LogType.Error, "[MCP] Package install failed: Roslyn failed\nUPM failed");
             operation.Run(true, () =>
             {
                 operation.Run(false, () => { starts++; return null; });
-                throw new InvalidOperationException("Simulated failure");
+                operation.RecordFailure("Roslyn failed");
+                throw new InvalidOperationException("UPM failed");
             });
             Assert.AreEqual(0, starts);
             Assert.IsFalse(operation.IsBusy);
-            StringAssert.Contains("Simulated failure", operation.Status);
+            StringAssert.Contains("Roslyn failed\nUPM failed", operation.Status);
+
+            operation.Run(true, () => { operation.RecordFailure("Roslyn failed"); return null; });
+            StringAssert.Contains("Roslyn failed", operation.Status);
 
             operation.Run(true, () => { starts++; return null; });
             Assert.AreEqual(1, starts);

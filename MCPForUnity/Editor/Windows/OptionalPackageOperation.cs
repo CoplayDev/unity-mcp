@@ -69,13 +69,19 @@ namespace MCPForUnity.Editor.Windows
             Finish(failure);
         }
 
+        internal void RecordFailure(string failure)
+        {
+            if (string.IsNullOrEmpty(failure)) return;
+            error = string.IsNullOrEmpty(error) ? $"Package {verb} failed: {failure}" : $"{error}\n{failure}";
+        }
+
         private void Finish(string failure)
         {
             EditorApplication.update -= Poll;
-            error = failure == null ? null : $"Package {verb} failed: {failure}";
+            RecordFailure(failure);
             request = null;
             verb = null;
-            if (error != null) Debug.LogError($"[MCP] {error}");
+            if (!string.IsNullOrEmpty(failure)) Debug.LogError($"[MCP] {error}");
             Changed?.Invoke();
         }
     }
