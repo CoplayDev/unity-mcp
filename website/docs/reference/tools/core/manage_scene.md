@@ -12,7 +12,7 @@ description: "Performs CRUD operations on Unity scenes."
 
 ## Description
 
-Performs CRUD operations on Unity scenes. Read-only actions: get_hierarchy, get_active, get_build_settings, get_loaded_scenes, scene_view_frame. Modifying actions: create (with optional template), load (with optional additive flag), save, close_scene, set_active_scene, move_to_scene, validate (with optional auto_repair). For build settings management (add/remove/enable scenes), use manage_build(action='scenes'). For screenshots, use manage_camera (screenshot, screenshot_multiview actions).
+Performs CRUD operations on Unity scenes. Read-only actions: get_hierarchy, get_active, get_build_settings, get_loaded_scenes, scene_view_frame. Modifying actions: create (with optional template), load (with optional additive flag), save, close_scene, set_active_scene, move_to_scene, validate (with optional auto_repair). Create and non-additive load refuse to replace scenes with unsaved changes. Check get_loaded_scenes and review dirty scenes with the user before retrying. For build settings management (add/remove/enable scenes), use manage_build(action='scenes'). For screenshots, use manage_camera (screenshot, screenshot_multiview actions).
 
 ## Parameters
 
@@ -45,6 +45,19 @@ A `dict` containing the Unity response. The exact shape depends on the action.
 ## Examples
 
 <!-- examples:start -->
+### Check for unsaved changes before replacing scenes
+
+```json
+{ "action": "get_loaded_scenes" }
+```
+
+Check `isDirty` on every entry in `data.scenes`, including inactive and untitled
+scenes. Creating a scene or loading one in single mode closes all open scenes.
+If any loaded scene is dirty, the operation stops with
+`data.reason = "unsaved_scenes"` and lists the affected scenes in
+`data.dirtyScenes`. Ask the user how to handle those changes before retrying.
+Use additive loading to keep the current scenes open.
+
 ### Load a scene from `Assets/Scenes/`
 
 > Open `Assets/Scenes/MainMenu.unity`.
@@ -101,7 +114,8 @@ Returns up to `page_size` entries plus a `next_cursor` for the remainder. Always
 ```json
 {
   "action": "create",
-  "path": "Scenes/Lab.unity",
+  "name": "Lab",
+  "path": "Assets/Scenes",
   "template": "3d_basic"
 }
 ```

@@ -99,7 +99,9 @@ def active():
 )
 @handle_unity_errors
 def load(scene: str, by_index: bool):
-    """Load a scene.
+    """Load a scene. Unsaved changes in any loaded scene block replacement.
+
+    Use 'scene loaded' to inspect open scenes or 'scene open-additive' to keep them open.
 
     \b
     Examples:
@@ -172,6 +174,8 @@ def save(path: Optional[str]):
 @handle_unity_errors
 def create(name: str, path: Optional[str], template: Optional[str]):
     """Create a new scene, optionally from a template.
+
+    This replaces all open scenes. Check 'scene loaded' for unsaved changes first.
 
     \b
     Templates:
