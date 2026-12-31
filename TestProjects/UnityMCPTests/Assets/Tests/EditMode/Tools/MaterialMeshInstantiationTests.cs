@@ -1,6 +1,9 @@
+using System.Collections;
 using System.Collections.Generic;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.TestTools;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Runtime.Helpers;
 #if UNITY_6000_0_OR_NEWER
@@ -191,53 +194,49 @@ namespace MCPForUnityTests.Editor.Tools
             // Assert - Should handle null shared mesh gracefully
             Assert.IsNotNull(result, "GetComponentData should handle null shared mesh");
         }
- 
+    }
+
+    // Create the renderer after the mode switch so it survives for both reads.
+    public class RendererMaterialSerializationTests
+    {
         [Test]
-        public void GetComponentData_WorksWithMultipleSharedMaterials()
+        public void GetComponentData_PreservesBothSharedMaterials() => AssertMaterialReads();
+
+        [UnityTest, Category("domain_reload"), Explicit("Enters Play Mode in the domain reload job.")]
+        public IEnumerator GetComponentData_PreservesMaterialsInPlayMode()
         {
-            // Arrange - Create MeshRenderer with multiple shared materials
-            var meshRenderer = testGameObject.AddComponent<MeshRenderer>();
-            
-            var material1 = new Material(Shader.Find("Standard"));
-            material1.name = "TestMaterial1";
-            var material2 = new Material(Shader.Find("Standard"));
-            material2.name = "TestMaterial2";
-            
-            meshRenderer.sharedMaterials = new Material[] { material1, material2 };
-            
-            // Act - Get component data
-            var result = GameObjectSerializer.GetComponentData(meshRenderer);
-            
-            // Assert - Should handle multiple shared materials
-            Assert.IsNotNull(result, "GetComponentData should handle multiple shared materials");
-            
-            // Clean up additional materials
-            UnityEngine.Object.DestroyImmediate(material1);
-            UnityEngine.Object.DestroyImmediate(material2);
+            yield return new EnterPlayMode();
+            Assert.IsTrue(Application.isPlaying);
+            AssertMaterialReads();
+            yield return new ExitPlayMode();
         }
- 
-        [Test]
-        public void GetComponentData_EditModeDetectionWorks()
+
+        private static void AssertMaterialReads()
         {
-            // This test verifies that our edit mode detection is working
-            // We can't easily test Application.isPlaying directly, but we can verify
-            // that the behavior is consistent with edit mode expectations
-            
-            // Arrange - Create components that would trigger warnings in edit mode
-            var meshRenderer = testGameObject.AddComponent<MeshRenderer>();
-            var meshFilter = testGameObject.AddComponent<MeshFilter>();
-            
-            meshRenderer.sharedMaterial = testMaterial;
-            meshFilter.sharedMesh = testMesh;
-            
-            // Act - Get component data multiple times
-            var rendererResult = GameObjectSerializer.GetComponentData(meshRenderer);
-            var meshFilterResult = GameObjectSerializer.GetComponentData(meshFilter);
-            
-            // Assert - Both operations should succeed without warnings
-            Assert.IsNotNull(rendererResult, "MeshRenderer serialization should work in edit mode");
-            Assert.IsNotNull(meshFilterResult, "MeshFilter serialization should work in edit mode");
+            var go = new GameObject("RendererMaterialTest");
+            var shader = Shader.Find("UI/Default");
+            var originals = new[] { new Material(shader), new Material(shader) };
+            try
+            {
+                var renderer = go.AddComponent<MeshRenderer>();
+                renderer.sharedMaterials = originals;
+                for (int read = 0; read < 2; read++)
+                {
+                    var properties = JObject.FromObject(GameObjectSerializer.GetComponentData(renderer))["properties"];
+                    CollectionAssert.AreEqual(originals, renderer.sharedMaterials);
+                    Assert.AreEqual(originals[0].GetInstanceIDCompat(), (int)properties["material"]["instanceID"]);
+                    var slots = (JArray)properties["materials"];
+                    Assert.AreEqual(originals.Length, slots.Count);
+                    for (int i = 0; i < originals.Length; i++)
+                        Assert.AreEqual(originals[i].GetInstanceIDCompat(), (int)slots[i]["instanceID"]);
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                foreach (var material in originals)
+                    Object.DestroyImmediate(material);
+            }
         }
-        // Removed low-value property-presence tests; the instanceID tests are the authoritative guardrails.
     }
 }
