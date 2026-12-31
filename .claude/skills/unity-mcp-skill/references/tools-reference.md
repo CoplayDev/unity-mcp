@@ -745,8 +745,9 @@ manage_ui(
 
 1. Create UXML (structure, like HTML) and USS (styling, like CSS) files
 2. Create a PanelSettings asset or let `attach_ui_document` find or create one
-3. Call `attach_ui_document` with the target GameObject and UXML source
-4. Inspect the result with `get_visual_tree`. If the tree is not ready, retry the read on the next frame.
+3. If the target GameObject does not exist, create it with `manage_gameobject(action="create", name="UICanvas")`.
+4. Call `attach_ui_document` with the target GameObject and UXML source.
+5. Inspect the result with `get_visual_tree`. If the tree is not ready, retry the read on the next frame.
 
 **Important:** Always use `<ui:Style>` (with the `ui:` namespace prefix) in UXML files, not bare `<Style>`. UI Builder will fail to open files that use `<Style>` without the prefix.
 

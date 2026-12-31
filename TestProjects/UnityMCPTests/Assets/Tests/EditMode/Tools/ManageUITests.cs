@@ -330,6 +330,7 @@ namespace MCPForUnityTests.Editor.Tools
 
             // Create a test GameObject
             var go = new GameObject("UITestObject_Attach");
+            var customSettings = ScriptableObject.CreateInstance<PanelSettings>();
             try
             {
                 var args = new JObject
@@ -350,12 +351,12 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.IsNotNull(panel);
                 Assert.IsNotNull(panel.visualTreeAsset);
                 Assert.IsNotNull(panel.panelSettings);
-                var settings = panel.panelSettings;
+                panel.panelSettings = customSettings;
                 args.Remove("sort_order");
                 result = ToJObject(ManageUI.HandleCommand(args));
                 Assert.IsTrue(result.Value<bool>("success"), result.ToString());
                 Assert.AreEqual(11, panel.sortingOrder);
-                Assert.AreSame(settings, panel.panelSettings);
+                Assert.AreSame(customSettings, panel.panelSettings);
 #if UNITY_6000_5_OR_NEWER
                 CollectionAssert.AreEqual(new[] { panel }, go.GetComponents<IPanelComponent>());
 #else
@@ -365,6 +366,7 @@ namespace MCPForUnityTests.Editor.Tools
             finally
             {
                 UnityEngine.Object.DestroyImmediate(go);
+                UnityEngine.Object.DestroyImmediate(customSettings);
             }
         }
 

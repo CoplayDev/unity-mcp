@@ -21,7 +21,8 @@ UI Toolkit workflow:
 2. Create a UXML file (structure, like HTML)
 3. Create a USS file (styling, like CSS)
 4. Link stylesheet to UXML via link_stylesheet
-5. Use attach_ui_document with target and source_asset. It reuses the GameObject's PanelRenderer or UIDocument.
+5. Create the target GameObject with manage_gameobject if needed. Use attach_ui_document with target and source_asset.
+   It reuses the GameObject's PanelRenderer or UIDocument.
    New components use PanelRenderer on Unity 6.5+ and UIDocument on earlier versions. Do not add a second component via manage_components.
 6. Use get_visual_tree to inspect the result. If the tree is not ready, retry the read on the next frame.
 7. Use modify_visual_element to change text, classes, or inline styles on live elements
