@@ -85,6 +85,42 @@ namespace MCPForUnityTests.Editor.Clients
             }
         }
 
+        [TestCase(null)]
+        [TestCase(Stdio)]
+        [TestCase("[mcp_servers.unityMCP]\nurl = \"/mcp\"\n")]
+        public void MissingRemoteUrlCannotCreateOrReplaceUserRegistration(string existing)
+        {
+            EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "remote");
+            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+            EditorConfigurationCache.Instance.Refresh();
+            if (existing != null) File.WriteAllText(_user, existing);
+
+            Assert.IsEmpty(HttpEndpointUtility.GetRemoteMcpRpcUrl());
+            if (existing != Stdio) Assert.AreNotEqual(McpStatus.Configured, _client.CheckStatus(false));
+            StringAssert.StartsWith("# error:", _client.GetManualSnippet());
+            var error = Assert.Throws<InvalidOperationException>(() => _client.Configure());
+            StringAssert.Contains("server URL", error.Message);
+            if (existing == null) Assert.IsFalse(File.Exists(_user));
+            else Assert.AreEqual(existing, File.ReadAllText(_user));
+            Assert.IsFalse(File.Exists(_project));
+        }
+
+        [Test]
+        public void ConfiguredRemoteUrlIsNormalizedOnceAndRecognized()
+        {
+            EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "remote");
+            EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, "https://example.org/unity/mcp/");
+            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+            EditorConfigurationCache.Instance.Refresh();
+
+            _client.Configure();
+
+            Assert.IsTrue(CodexConfigHelper.TryParseCodexServer(File.ReadAllText(_user), out _, out _, out var url));
+            Assert.AreEqual("https://example.org/unity/mcp", url);
+            Assert.AreEqual(McpStatus.Configured, _client.CheckStatus(false));
+            Assert.AreEqual(ConfiguredTransport.HttpRemote, _client.ConfiguredTransport);
+        }
+
         [Test]
         public void ProjectHttpWinsWithoutAddingUserStdio()
         {

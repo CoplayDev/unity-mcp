@@ -704,7 +704,7 @@ namespace MCPForUnity.Editor.Clients
                 {
                     client.configuredTransport = UrlsEqual(url, RemoteRpcUrl)
                         ? ConfiguredTransport.HttpRemote : ConfiguredTransport.Http;
-                    client.SetStatus(UrlsEqual(url, RpcUrl)
+                    client.SetStatus(UrlsEqual(url, RemoteScope ? RemoteRpcUrl : RpcUrl)
                         ? McpStatus.Configured : McpStatus.IncorrectPath);
                     return client.status;
                 }

@@ -180,8 +180,18 @@ namespace MCPForUnity.Editor.Helpers
 
             if (useHttpTransport)
             {
-                // HTTP mode: Use url field
-                string httpUrl = context?.RpcUrl ?? HttpEndpointUtility.GetMcpRpcUrl();
+                // Validate before serializing either a manual snippet or a replacement registration.
+                string httpUrl = context == null ? HttpEndpointUtility.GetMcpRpcUrl() : context.RpcUrl;
+                if (!Uri.TryCreate(httpUrl, UriKind.Absolute, out var uri) ||
+                    (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+                    string.IsNullOrEmpty(uri.Host))
+                    throw new InvalidOperationException("Set a valid HTTP or HTTPS server URL before configuring Codex.");
+
+                if ((context?.Remote ?? HttpEndpointUtility.IsRemoteScope()) &&
+                    !HttpEndpointUtility.IsRemoteUrlAllowed(uri,
+                        context?.AllowInsecureRemoteHttp ?? HttpEndpointUtility.AllowInsecureRemoteHttp(), out var error))
+                    throw new InvalidOperationException(error);
+
                 unityMCP["url"] = new TomlString { Value = httpUrl };
             }
             else

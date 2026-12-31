@@ -55,31 +55,22 @@ namespace MCPForUnityTests.Editor.Helpers
             public string GetSystemRoot() => _isWindows ? _systemRoot : null;
         }
 
-        private bool _hadGitOverride;
-        private string _originalGitOverride;
-        private bool _hadHttpTransport;
-        private bool _originalHttpTransport;
-        private bool _hadDevForceRefresh;
-        private bool _originalDevForceRefresh;
+        private readonly Dictionary<string, string> _previousSettings = new();
+        private bool? _originalDevForceRefresh;
         private IPlatformService _originalPlatformService;
-
-        [OneTimeSetUp]
-        public void OneTimeSetUp()
-        {
-            _hadGitOverride = EditorPrefs.HasKey(EditorPrefKeys.GitUrlOverride);
-            _originalGitOverride = EditorPrefs.GetString(EditorPrefKeys.GitUrlOverride, string.Empty);
-            _hadHttpTransport = EditorPrefs.HasKey(EditorPrefKeys.UseHttpTransport);
-            _originalHttpTransport = EditorPrefs.GetBool(EditorPrefKeys.UseHttpTransport, true);
-            _hadDevForceRefresh = EditorPrefs.HasKey(EditorPrefKeys.DevModeForceServerRefresh);
-            _originalDevForceRefresh = EditorPrefs.GetBool(EditorPrefKeys.DevModeForceServerRefresh, false);
-            _originalPlatformService = MCPServiceLocator.Platform;
-        }
 
         [SetUp]
         public void SetUp()
         {
-            // Ensure per-test deterministic Git URL (ignore developer overrides)
-            EditorPrefs.DeleteKey(EditorPrefKeys.GitUrlOverride);
+            _originalPlatformService = MCPServiceLocator.Platform;
+            _originalDevForceRefresh = EditorPrefs.HasKey(EditorPrefKeys.DevModeForceServerRefresh)
+                ? EditorPrefs.GetBool(EditorPrefKeys.DevModeForceServerRefresh) : (bool?)null;
+            foreach (string key in new[] { EditorPrefKeys.GitUrlOverride, EditorPrefKeys.HttpTransportScope,
+                         EditorPrefKeys.HttpBaseUrl, EditorPrefKeys.HttpRemoteBaseUrl })
+            {
+                _previousSettings[key] = EditorPrefs.HasKey(key) ? EditorPrefs.GetString(key) : null;
+                EditorPrefs.DeleteKey(key);
+            }
             // Default to stdio mode for existing tests unless specified otherwise
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, false);
             // Ensure deterministic uvx args ordering for these tests regardless of editor settings
@@ -92,52 +83,18 @@ namespace MCPForUnityTests.Editor.Helpers
         [TearDown]
         public void TearDown()
         {
-            // IMPORTANT:
-            // These tests can be executed while an MCP session is active (e.g., when running tests via MCP).
-            // MCPServiceLocator.Reset() disposes the bridge + transport manager, which can kill the MCP connection
-            // mid-run. Instead, restore only what this fixture mutates.
-            // To avoid leaking global state to other tests/fixtures, restore the original platform service
-            // instance captured before this fixture started running.
-            if (_originalPlatformService != null)
+            // Resetting the whole service locator would dispose an active MCP bridge.
+            MCPServiceLocator.Register<IPlatformService>(_originalPlatformService);
+            foreach (var setting in _previousSettings)
             {
-                MCPServiceLocator.Register<IPlatformService>(_originalPlatformService);
+                if (setting.Value == null) EditorPrefs.DeleteKey(setting.Key);
+                else EditorPrefs.SetString(setting.Key, setting.Value);
             }
+            if (_originalDevForceRefresh.HasValue)
+                EditorPrefs.SetBool(EditorPrefKeys.DevModeForceServerRefresh, _originalDevForceRefresh.Value);
             else
-            {
-                MCPServiceLocator.Register<IPlatformService>(new PlatformService());
-            }
-        }
-
-        [OneTimeTearDown]
-        public void OneTimeTearDown()
-        {
-            if (_hadGitOverride)
-            {
-                EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, _originalGitOverride);
-            }
-            else
-            {
-                EditorPrefs.DeleteKey(EditorPrefKeys.GitUrlOverride);
-            }
-
-            if (_hadHttpTransport)
-            {
-                EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, _originalHttpTransport);
-            }
-            else
-            {
-                EditorPrefs.DeleteKey(EditorPrefKeys.UseHttpTransport);
-            }
-
-            if (_hadDevForceRefresh)
-            {
-                EditorPrefs.SetBool(EditorPrefKeys.DevModeForceServerRefresh, _originalDevForceRefresh);
-            }
-            else
-            {
                 EditorPrefs.DeleteKey(EditorPrefKeys.DevModeForceServerRefresh);
-            }
-
+            // TransportPreferenceTestBase restores the HTTP preference and refreshes the cache.
         }
 
         [Test]
@@ -465,8 +422,8 @@ namespace MCPForUnityTests.Editor.Helpers
         {
             // This test verifies HTTP transport mode generates url field instead of command/args
 
-            // Force HTTP mode
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+            EditorConfigurationCache.Instance.Refresh();
 
             string uvPath = "C:\\Program Files\\uv\\uv.exe";
 
@@ -504,13 +461,34 @@ namespace MCPForUnityTests.Editor.Helpers
             Assert.IsInstanceOf<TomlString>(urlNode, "url should be a string");
 
             var url = (urlNode as TomlString).Value;
-            Assert.IsTrue(url.Contains("http"), "URL should be an HTTP endpoint");
-            Assert.IsTrue(url.Contains("/mcp"), "URL should contain /mcp path");
+            Assert.AreEqual("http://127.0.0.1:8080/mcp", url);
 
             // Verify command and args are NOT present in HTTP mode
             Assert.IsFalse(unityMcp.TryGetNode("command", out _), "HTTP mode should not contain command field");
             Assert.IsFalse(unityMcp.TryGetNode("args", out _), "HTTP mode should not contain args field");
             Assert.IsFalse(unityMcp.TryGetNode("env", out _), "HTTP mode should not contain env field");
+        }
+
+        [TestCase("")]
+        [TestCase("/mcp")]
+        [TestCase("ftp://example.org/mcp")]
+        [TestCase("http://example.org/mcp")]
+        public void CapturedRemoteEndpointMustBeValidAndAllowed(string url)
+        {
+            var context = new WindowRefreshContext { UseHttp = true, Remote = true, RpcUrl = url };
+            Assert.Throws<System.InvalidOperationException>(() => CodexConfigHelper.BuildCodexServerBlock("uvx", context));
+        }
+
+        [Test]
+        public void CapturedRemoteEndpointHonorsExplicitHttpOptIn()
+        {
+            var context = new WindowRefreshContext
+            {
+                UseHttp = true, Remote = true, AllowInsecureRemoteHttp = true, RpcUrl = "http://example.org/mcp"
+            };
+            var snippet = CodexConfigHelper.BuildCodexServerBlock("uvx", context);
+            Assert.IsTrue(CodexConfigHelper.TryParseCodexServer(snippet, out _, out _, out var url));
+            Assert.AreEqual(context.RpcUrl, url);
         }
 
         [Test]
@@ -537,8 +515,8 @@ namespace MCPForUnityTests.Editor.Helpers
         {
             // This test verifies HTTP mode upsert generates url field
 
-            // Force HTTP mode
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+            EditorConfigurationCache.Instance.Refresh();
 
             string existingToml = string.Join("\n", new[]
             {
@@ -585,7 +563,7 @@ namespace MCPForUnityTests.Editor.Helpers
             Assert.IsInstanceOf<TomlString>(urlNode, "url should be a string");
 
             var url = (urlNode as TomlString).Value;
-            Assert.IsTrue(url.Contains("http"), "URL should be an HTTP endpoint");
+            Assert.AreEqual("http://127.0.0.1:8080/mcp", url);
 
             // Verify command and args are NOT present in HTTP mode
             Assert.IsFalse(unityMcp.TryGetNode("command", out _), "HTTP mode should not contain command field");
