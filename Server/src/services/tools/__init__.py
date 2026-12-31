@@ -1,5 +1,6 @@
 """MCP tools package - auto-discovery and Unity routing helpers."""
 
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -94,6 +95,10 @@ def register_all_tools(mcp: FastMCP, *, project_scoped_tools: bool = True):
         )
 
 
+# A startup, reconnect or manual sync can target the same Editor before its ID is known.
+_tool_sync_lock = asyncio.Lock()
+
+
 async def sync_tool_visibility_from_unity(
     instance_id: str | None = None,
     notify: bool = True,
@@ -112,6 +117,16 @@ async def sync_tool_visibility_from_unity(
     Returns:
         dict with sync results (enabled/disabled groups, tool count).
     """
+    from transport.plugin_hub import PluginHub
+
+    async with _tool_sync_lock:
+        result = await _sync_tool_visibility(instance_id)
+    if notify and result.get("synced"):
+        await PluginHub._notify_mcp_tool_list_changed()
+    return result
+
+
+async def _sync_tool_visibility(instance_id: str | None) -> dict:
     from transport.legacy.unity_connection import async_send_command_with_retry
     from transport.plugin_hub import PluginHub
 
@@ -209,9 +224,6 @@ async def sync_tool_visibility_from_unity(
                 "(is_built_in); skipping custom tool registration. "
                 "Update MCPForUnity to enable custom tool sync in stdio mode."
             )
-
-        if notify:
-            await PluginHub._notify_mcp_tool_list_changed()
 
         # Build summary
         from services.registry import get_group_tool_names

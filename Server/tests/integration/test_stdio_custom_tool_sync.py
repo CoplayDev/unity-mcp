@@ -116,6 +116,27 @@ async def test_stdio_sync_distinguishes_invalid_disabled_and_closed_owners(monke
 
 
 @pytest.mark.asyncio
+async def test_overlapping_syncs_keep_the_latest_signature(monkeypatch):
+    from services.custom_tool_service import CustomToolService
+    from services.tools import sync_tool_visibility_from_unity
+
+    service = CustomToolService(MagicMock())
+    replies = iter([{**CUSTOM_TOOL, "parameters": []}, CUSTOM_TOOL])
+
+    async def fetch(*args, **kwargs):
+        tool = next(replies)
+        if not tool["parameters"]:
+            await asyncio.sleep(0)  # Let the newer sync run before the old reply arrives.
+        return _make_unity_response([tool])
+
+    monkeypatch.setattr("transport.legacy.unity_connection.async_send_command_with_retry", fetch)
+    monkeypatch.setattr("transport.plugin_hub.PluginHub._sync_server_tool_visibility", lambda tools: None)
+    results = await asyncio.gather(*(sync_tool_visibility_from_unity(notify=False) for _ in range(2)))
+    assert all(r["custom_tool_count"] == 1 for r in results)
+    assert [p.name for p in service._global_tools["test_ping"].parameters] == ["message"]
+
+
+@pytest.mark.asyncio
 async def test_sync_skips_when_no_extended_metadata():
     """When Unity returns old-format data (no is_built_in), skip custom tool registration."""
     response = _make_unity_response([BUILTIN_TOOL, CUSTOM_TOOL], include_extended=False)
