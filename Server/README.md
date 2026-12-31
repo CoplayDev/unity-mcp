@@ -13,7 +13,7 @@ Model Context Protocol server for Unity Editor integration. Control Unity throug
 
 💬 **Join our community:** [Discord Server](https://discord.gg/y4p8KfzrN4)
 
-**Required:** Install the [Unity MCP Plugin](https://github.com/CoplayDev/unity-mcp?tab=readme-ov-file#-step-1-install-the-unity-package) to connect Unity Editor with this MCP server. You also need `uvx` (requires [uv](https://docs.astral.sh/uv/)) to run the server.
+**Required:** Install the [Unity MCP Plugin](https://coplaydev.github.io/unity-mcp/getting-started/install) to connect Unity Editor with this MCP server. For the PyPI and GitHub examples, install [uv](https://docs.astral.sh/uv/) to get `uvx`. The Docker image includes uv.
 
 ---
 
@@ -83,20 +83,24 @@ Use this to run the latest released version from the repository. Change the vers
 
 ### Option 3: Docker
 
-**Use Pre-built Image:**
+The image starts in stdio mode by default. For local HTTP, bind to all interfaces inside the container and publish the port only on the host's loopback address.
+
+**Pre-built image**
 
 ```bash
-docker run -p 8080:8080 msanatan/mcp-for-unity-server:latest --transport http --http-url http://0.0.0.0:8080
+docker run --rm -p 127.0.0.1:8080:8080 msanatan/mcp-for-unity-server:v10 --transport http --http-url http://0.0.0.0:8080
 ```
 
-**Build Locally:**
+**Build from the repository root**
 
 ```bash
-docker build -t unity-mcp-server .
-docker run -p 8080:8080 unity-mcp-server --transport http --http-url http://0.0.0.0:8080
+docker build -f Server/Dockerfile -t unity-mcp-server .
+docker run --rm -p 127.0.0.1:8080:8080 unity-mcp-server --transport http --http-url http://0.0.0.0:8080
 ```
 
-Configure your MCP client with `"url": "http://localhost:8080/mcp"`.
+Alternatively, run `docker compose up --build` from the repository root. The Compose service supplies the HTTP arguments to the image's existing entry point.
+
+Check `curl -fsS http://127.0.0.1:8080/health` from a second terminal. Configure the Unity bridge to use the running HTTP server and point your MCP client at `http://127.0.0.1:8080/mcp`.
 
 ### Option 4: Local Development
 
@@ -122,7 +126,7 @@ The server connects to Unity Editor automatically when both are running. Most us
 These options apply to the `mcp-for-unity` command (whether run via `uvx`, Docker, or `python src/main.py`).
 
 - `--transport {stdio,http}` - Transport protocol (default: `stdio`)
-- `--http-url URL` - Base URL used to derive host/port defaults (default: `http://localhost:8080`)
+- `--http-url URL` - Base URL used to derive host/port defaults (default: `http://127.0.0.1:8080`)
 - `--http-host HOST` - Override HTTP bind host (overrides URL host)
 - `--http-port PORT` - Override HTTP bind port (overrides URL port)
 - `--http-remote-hosted` - Treat HTTP transport as remotely hosted
@@ -157,8 +161,8 @@ to stop a verified local server, or stop it from the terminal that launched it.
 
 ### Environment variables
 
-- `UNITY_MCP_TRANSPORT` - Transport protocol: `stdio` or `http`
-- `UNITY_MCP_HTTP_URL` - HTTP server URL (default: `http://localhost:8080`)
+- `UNITY_MCP_TRANSPORT` - Selects `stdio` or `http` when `--transport` is omitted. The default is `stdio`.
+- `UNITY_MCP_HTTP_URL` - HTTP server URL (default: `http://127.0.0.1:8080`)
 - `UNITY_MCP_HTTP_HOST` - HTTP bind host (overrides URL host)
 - `UNITY_MCP_HTTP_PORT` - HTTP bind port (overrides URL port)
 - `UNITY_MCP_HTTP_REMOTE_HOSTED` - Enable remote-hosted mode (`true`, `1`, or `yes`)
@@ -196,12 +200,12 @@ uvx --from mcpforunityserver mcp-for-unity --transport stdio
 uvx --from mcpforunityserver mcp-for-unity --transport http --http-host 127.0.0.1 --http-port 8080
 ```
 
-**HTTP (remote-hosted with API key auth):**
+**Remote HTTP behind a local HTTPS reverse proxy with API key authentication**
 
 ```bash
 uvx --from mcpforunityserver mcp-for-unity \
   --transport http \
-  --http-host 0.0.0.0 \
+  --http-host 127.0.0.1 \
   --http-port 8080 \
   --http-remote-hosted \
   --api-key-validation-url https://auth.example.com/api/validate-key \
@@ -218,7 +222,7 @@ DISABLE_TELEMETRY=1 uvx --from mcpforunityserver mcp-for-unity --transport stdio
 
 ## Remote-Hosted Mode
 
-When deploying the server as a shared remote service (e.g. for a team or Asset Store users), enable `--http-remote-hosted` to activate API key authentication and per-user session isolation.
+For a shared remote service, use `--transport http --http-remote-hosted` to activate API key authentication and per-user session isolation. Serve the public endpoint over HTTPS and forward WebSocket upgrades for `/hub/plugin`.
 
 **Requirements:**
 
@@ -239,7 +243,7 @@ When deploying the server as a shared remote service (e.g. for a team or Asset S
 {
   "mcpServers": {
     "UnityMCP": {
-      "url": "http://remote-server:8080/mcp",
+      "url": "https://mcp.example.com/mcp",
       "headers": {
         "X-API-Key": "<your-api-key>"
       }
@@ -248,7 +252,7 @@ When deploying the server as a shared remote service (e.g. for a team or Asset S
 }
 ```
 
-For full details, see [Remote Server Auth Guide](../docs/guides/REMOTE_SERVER_AUTH.md) and [Architecture Reference](../docs/reference/REMOTE_SERVER_AUTH_ARCHITECTURE.md).
+See the [remote server authentication guide](https://coplaydev.github.io/unity-mcp/guides/remote-server-auth) and [architecture reference](https://coplaydev.github.io/unity-mcp/architecture/remote-auth).
 
 ---
 

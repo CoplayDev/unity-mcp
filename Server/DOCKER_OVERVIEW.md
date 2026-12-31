@@ -10,7 +10,7 @@ Model Context Protocol server for Unity Editor integration. Control Unity throug
 
 💬 **Join our community:** [Discord Server](https://discord.gg/y4p8KfzrN4)
 
-**Required:** Install the [Unity MCP Plugin](https://github.com/CoplayDev/unity-mcp?tab=readme-ov-file#-step-1-install-the-unity-package) to connect Unity Editor with this MCP server.
+**Required:** Install the [Unity MCP Plugin](https://coplaydev.github.io/unity-mcp/getting-started/install) to connect Unity Editor with this MCP server.
 
 ---
 
@@ -19,26 +19,29 @@ Model Context Protocol server for Unity Editor integration. Control Unity throug
 ### 1. Pull the image
 
 ```bash
-docker pull msanatan/mcp-for-unity-server:latest
+docker pull msanatan/mcp-for-unity-server:v10
 ```
 
 ### 2. Run the server
 
 ```bash
-docker run -p 8080:8080 msanatan/mcp-for-unity-server:latest
+docker run --rm -p 127.0.0.1:8080:8080 msanatan/mcp-for-unity-server:v10 \
+  --transport http --http-host 0.0.0.0 --http-port 8080
 ```
 
-This starts the MCP server on port 8080.
+The image defaults to stdio. Here the HTTP server listens on all interfaces inside the container, while Docker publishes port 8080 only on the host's loopback address. From another terminal, run `curl -fsS http://127.0.0.1:8080/health` and look for `"status":"healthy"`.
+
+To build and run the checked-out source instead, run `docker compose up --build` at the repository root.
 
 ### 3. Configure your MCP Client
 
-Add the following configuration to your MCP client (e.g., Claude Desktop config, Cursor settings):
+Point the Unity bridge at the running HTTP server. For an HTTP client such as Cursor, use this configuration.
 
 ```json
 {
   "mcpServers": {
     "UnityMCP": {
-      "url": "http://localhost:8080/mcp"
+      "url": "http://127.0.0.1:8080/mcp"
     }
   }
 }
@@ -48,31 +51,23 @@ Add the following configuration to your MCP client (e.g., Claude Desktop config,
 
 ## Configuration
 
-The server connects to the Unity Editor automatically when both are running. No additional configuration is needed.
+The image entry point runs `mcp-for-unity`. Pass server arguments after the image name. An explicit `--transport` takes priority over `UNITY_MCP_TRANSPORT`, which defaults to `stdio`.
 
-**Environment Variables:**
-
-- `DISABLE_TELEMETRY=true` - Opt out of anonymous usage analytics
-- `LOG_LEVEL=DEBUG` - Enable detailed logging (default: INFO)
-
-Example running with environment variables:
-
-```bash
-docker run -p 8080:8080 -e LOG_LEVEL=DEBUG msanatan/mcp-for-unity-server:latest
-```
+To opt out of anonymous telemetry, add `-e DISABLE_TELEMETRY=true` before the image name.
 
 ---
 
 ## Remote-Hosted Mode
 
-To deploy as a shared remote service with API key authentication and per-user session isolation, pass `--http-remote-hosted` along with an API key validation URL:
+For a shared service, run an HTTPS reverse proxy on the host and forward requests to `127.0.0.1:8080`, including WebSocket upgrades for `/hub/plugin`. Enable remote authentication and replace the example validation and login URLs with your own.
 
 ```bash
-docker run -p 8080:8080 \
+docker run --rm -p 127.0.0.1:8080:8080 \
   -e UNITY_MCP_HTTP_REMOTE_HOSTED=true \
   -e UNITY_MCP_API_KEY_VALIDATION_URL=https://auth.example.com/api/validate-key \
   -e UNITY_MCP_API_KEY_LOGIN_URL=https://app.example.com/api-keys \
-  msanatan/mcp-for-unity-server:latest
+  msanatan/mcp-for-unity-server:v10 \
+  --transport http --http-host 0.0.0.0 --http-port 8080
 ```
 
 In this mode:
@@ -98,7 +93,7 @@ In this mode:
 {
   "mcpServers": {
     "UnityMCP": {
-      "url": "http://your-server:8080/mcp",
+      "url": "https://mcp.example.com/mcp",
       "headers": {
         "X-API-Key": "<your-api-key>"
       }
@@ -107,7 +102,7 @@ In this mode:
 }
 ```
 
-For full details, see the [Remote Server Auth Guide](https://github.com/CoplayDev/unity-mcp/blob/main/docs/guides/REMOTE_SERVER_AUTH.md).
+For full details, see the [Remote Server Auth Guide](https://coplaydev.github.io/unity-mcp/guides/remote-server-auth).
 
 ---
 

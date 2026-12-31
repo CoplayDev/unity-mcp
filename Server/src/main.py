@@ -738,16 +738,16 @@ Environment Variables:
 
 Examples:
   # Use specific Unity project as default
-  python -m src.server --default-instance "MyProject"
+  mcp-for-unity --default-instance "MyProject"
 
   # Start with HTTP transport
-  python -m src.server --transport http --http-url http://127.0.0.1:8080
+  mcp-for-unity --transport http --http-url http://127.0.0.1:8080
 
   # Start with stdio transport (default)
-  python -m src.server --transport stdio
+  mcp-for-unity --transport stdio
 
   # Use environment variable for transport
-  UNITY_MCP_TRANSPORT=http UNITY_MCP_HTTP_URL=http://localhost:9000 python -m src.server
+  UNITY_MCP_TRANSPORT=http UNITY_MCP_HTTP_URL=http://localhost:9000 mcp-for-unity
         """
     )
     parser.add_argument(
@@ -757,11 +757,12 @@ Examples:
         help="Default Unity instance to target (project name, hash, or 'Name@hash'). "
              "Overrides UNITY_MCP_DEFAULT_INSTANCE environment variable."
     )
+    transports = ("stdio", "http")
     parser.add_argument(
         "--transport",
         type=str,
-        choices=["stdio", "http"],
-        default="stdio",
+        choices=transports,
+        default=os.environ.get("UNITY_MCP_TRANSPORT", "").strip().lower() or "stdio",
         help="Transport protocol to use: stdio or http (default: stdio). "
              "Overrides UNITY_MCP_TRANSPORT environment variable."
     )
@@ -861,6 +862,9 @@ Examples:
     )
 
     args = parser.parse_args()
+    # argparse checks choices on explicit arguments only, not environment defaults.
+    if args.transport not in transports:
+        parser.error("UNITY_MCP_TRANSPORT must be 'stdio' or 'http'")
 
     # Set environment variables from command line args
     if args.default_instance:
@@ -869,8 +873,7 @@ Examples:
             f"Using default Unity instance from command-line: {args.default_instance}")
 
     # Set transport mode
-    config.transport_mode = args.transport or os.environ.get(
-        "UNITY_MCP_TRANSPORT", "stdio")
+    config.transport_mode = args.transport
     logger.info(f"Transport mode: {config.transport_mode}")
 
     config.http_remote_hosted = (
