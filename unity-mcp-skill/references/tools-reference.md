@@ -138,7 +138,7 @@ debug_request_context()
 
 Scene CRUD operations, hierarchy queries, multi-scene editing, validation, and scene view control. Screenshots are `manage_camera` actions (see [Camera Tools](#camera-tools)); build-settings scenes are `manage_build(action="scenes")`.
 
-Before `create` (with or without a template) or a non-additive `load`, call `manage_scene(action="get_loaded_scenes")`. Check `data.scenes` for any entry with both `isLoaded` and `isDirty` true. These operations replace the open scenes and are blocked when any loaded scene has unsaved changes. If the request returns `data.reason = "unsaved_scenes"`, report `data.dirtyScenes` and ask the user how to proceed. Never save or discard changes automatically.
+Before `create` (with or without a template) or a non-additive `load`, call `manage_scene(action="get_loaded_scenes")`. Check `data.scenes` for any entry with both `isLoaded` and `isDirty` true. If any loaded scene has unsaved changes, stop and ask the user how to proceed. Some editor versions can replace those scenes without a warning. If the editor reports `data.reason = "unsaved_scenes"`, show the user `data.dirtyScenes`. Never save or discard changes automatically.
 
 ```python
 # Get hierarchy (paginated)

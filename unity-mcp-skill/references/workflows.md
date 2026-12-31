@@ -61,7 +61,7 @@ if dirty:
     raise RuntimeError([s["path"] or "(untitled)" for s in dirty])
 ```
 
-If the check finds unsaved changes, stop and ask the user how to proceed. Never save or discard the changes automatically. The editor also checks for dirty scenes at the time of replacement. If the request fails, stop before issuing any edits intended for the new scene.
+If the check finds unsaved changes, stop and ask the user how to proceed. Never save or discard the changes automatically. Check every loaded scene even on editor versions that guard against replacement. If the request fails, stop before issuing any edits intended for the new scene.
 
 ### Wiring Object References Between Components
 
