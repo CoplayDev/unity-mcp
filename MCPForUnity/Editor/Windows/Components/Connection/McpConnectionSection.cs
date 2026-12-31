@@ -43,6 +43,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private Label httpServerCommandHint;
         private TextField httpUrlField;
         private Button startHttpServerButton;
+        private VisualElement serverIndicator;
+        private Label serverStatus;
         private VisualElement unitySocketPortRow;
         private TextField unityPortField;
         private VisualElement statusIndicator;
@@ -111,6 +113,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             httpServerCommandHint = Root.Q<Label>("http-server-command-hint");
             httpUrlField = Root.Q<TextField>("http-url");
             startHttpServerButton = Root.Q<Button>("start-http-server-button");
+            serverIndicator = Root.Q("server-indicator");
+            serverStatus = Root.Q<Label>("server-status");
             unitySocketPortRow = Root.Q<VisualElement>("unity-socket-port-row");
             unityPortField = Root.Q<TextField>("unity-port");
             statusIndicator = Root.Q<VisualElement>("status-indicator");
@@ -263,7 +267,13 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
             if (startHttpServerButton != null)
             {
-                startHttpServerButton.clicked += OnHttpServerToggleClicked;
+                startHttpServerButton.clicked += () =>
+                {
+                    if (!lastLocalServerRunning || EditorUtility.DisplayDialog("Stop Local Server",
+                        "Other projects may also use this server. To disconnect only this project, use Disconnect.",
+                        "Stop Server", "Cancel"))
+                        OnHttpServerToggleClicked();
+                };
             }
 
             if (copyHttpServerCommandButton != null)
@@ -408,14 +418,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
             if (isRunning)
             {
-                // Show instance name (project folder name) for better identification in multi-instance scenarios.
-                // Defensive: handle edge cases where path parsing might return null/empty.
-                string projectDir = System.IO.Path.GetDirectoryName(Application.dataPath);
-                string instanceName = !string.IsNullOrEmpty(projectDir)
-                    ? System.IO.Path.GetFileName(projectDir)
-                    : "Unity";
-                if (string.IsNullOrEmpty(instanceName)) instanceName = "Unity";
-                connectionStatusLabel.text = $"Session Active ({instanceName})";
+                connectionStatusLabel.text = stdioSelected ? "Active" : "Connected";
                 statusIndicator.RemoveFromClassList("disconnected");
                 statusIndicator.AddToClassList("connected");
                 connectionToggleButton.text = stdioSelected ? "End Session" : "Disconnect";
@@ -492,9 +495,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                     : savedPort).ToString();
             }
 
-            // For stdio session toggling, make End Session visually "danger" (red).
-            // (HTTP Local uses the consolidated Start/Stop Server button instead.)
-            connectionToggleButton?.EnableInClassList("server-running", isRunning && stdioSelected);
+            connectionToggleButton?.EnableInClassList("server-running", isRunning);
         }
 
         public void UpdateHttpServerCommandDisplay()
@@ -726,6 +727,10 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             }
             // Note: Server logs may contain transient HTTP 400s on /mcp during startup probing and
             // CancelledError stack traces on shutdown when streaming requests are cancelled; this is expected.
+            bool settled = hasLocalProbeResult && !httpServerToggleInProgress;
+            serverStatus.text = !settled ? string.Empty : localServerRunning ? "Reachable" : "No response";
+            serverIndicator.style.display = settled ? DisplayStyle.Flex : DisplayStyle.None;
+            serverIndicator.EnableInClassList("connected", localServerRunning);
             startHttpServerButton.EnableInClassList("server-running", localServerRunning);
             startHttpServerButton.SetEnabled(
                 !httpServerToggleInProgress && hasLocalProbeResult && (shouldShowStop || canStartLocalServer));
@@ -773,6 +778,10 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             {
                 // Check if a local server is running.
                 bool serverRunning = IsHttpLocalSelected() && MCPServiceLocator.Server.IsLocalHttpServerReachable();
+
+                // A stale Start button must not stop a server that just came online.
+                if (serverRunning != lastLocalServerRunning)
+                    return;
 
                 if (serverRunning)
                 {

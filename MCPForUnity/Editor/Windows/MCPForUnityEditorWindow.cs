@@ -104,7 +104,6 @@ namespace MCPForUnity.Editor.Windows
                 window = GetWindow<MCPForUnityEditorWindow>(ProductInfo.ProductName);
             }
 
-            window.titleContent = new GUIContent(ProductInfo.ProductName);
             window.minSize = new Vector2(500, 340);
 
             if (window.position.width < 100 || window.position.height < 100)
@@ -195,6 +194,17 @@ namespace MCPForUnity.Editor.Windows
                 headerLeft.Insert(0, logo);
             }
 
+            var title = rootVisualElement.Q<Label>("title");
+            title.text = ProjectIdentityUtility.GetProjectName();
+            title.tooltip = title.text;
+
+            var layout = rootVisualElement.Q("root-container");
+            layout.RegisterCallback<GeometryChangedEvent>(evt =>
+            {
+                layout.EnableInClassList("compact", evt.newRect.height < 400);
+                layout.EnableInClassList("wide", evt.newRect.width >= 800);
+            });
+
             // Cache UI elements
             versionLabel = rootVisualElement.Q<Label>("version-label");
             updateNotification = rootVisualElement.Q<VisualElement>("update-notification");
@@ -282,6 +292,7 @@ namespace MCPForUnity.Editor.Windows
             if (clientConfigTree != null)
             {
                 var clientConfigRoot = clientConfigTree.Instantiate();
+                clientConfigRoot.AddToClassList("client-config-group");
                 clientsContainer.Add(clientConfigRoot);
                 clientConfigSection = new McpClientConfigSection(clientConfigRoot);
 
@@ -575,6 +586,8 @@ namespace MCPForUnity.Editor.Windows
 
         private void OnEnable()
         {
+            // Restoring a docked tab after a reload does not call ShowWindow.
+            titleContent = new GUIContent(ProductInfo.ProductName);
             EditorApplication.update += OnEditorUpdate;
             OpenWindows.Add(this);
         }

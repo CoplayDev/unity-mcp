@@ -252,10 +252,26 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
         private void OnConfigureAllClientsClicked()
         {
-            clientRefresh?.Invalidate();
             try
             {
-                var summary = MCPServiceLocator.Client.ConfigureAllDetectedClients();
+                var service = MCPServiceLocator.Client;
+                var detected = service.GetAllClients().Where(client => client.IsInstalled).ToList();
+                if (detected.Count == 0)
+                {
+                    EditorUtility.DisplayDialog("Configure Clients", "No installed clients detected.", "OK");
+                    return;
+                }
+
+                var names = string.Join(", ", detected.Select(client => client.DisplayName));
+                if (!EditorUtility.DisplayDialog("Configure Detected Clients",
+                    $"Update MCP settings for these clients?\n\n{names}", "Configure All", "Cancel"))
+                    return;
+
+                clientRefresh?.Invalidate();
+                // Keep the built-in operation scoped to the list the user confirmed.
+                var summary = service.GetType() == typeof(ClientConfigurationService)
+                    ? ClientConfigurationService.ConfigureDetectedClients(detected, legacyMigration: false)
+                    : service.ConfigureAllDetectedClients();
 
                 string message = summary.GetSummaryMessage() + "\n\n";
                 foreach (var msg in summary.Messages)
@@ -676,6 +692,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 clientStatusLabel.style.color = StyleKeyword.Null;
                 clientStatusIndicator.AddToClassList("warning");
                 configureButton.text = client.GetConfigureActionLabel();
+                configureButton.tooltip = string.Empty;
                 // The previous action may target a different project or transport.
                 configureButton.SetEnabled(false);
                 return;
@@ -724,6 +741,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
             clientStatusLabel.style.color = StyleKeyword.Null;
             configureButton.text = client.GetConfigureActionLabel();
+            configureButton.tooltip = $"{configureButton.text} {client.DisplayName}";
             // A failed lookup clears the details. A reported mismatch still permits repair.
             configureButton.SetEnabled(ReferenceEquals(displayedClient, client));
 

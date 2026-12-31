@@ -747,10 +747,12 @@ namespace MCPForUnityTests.Editor.Windows
             section.UpdateConnectionStatus();
             var button = root.Q<Button>("start-http-server-button");
             yield return EditorAsyncRefreshTests.WaitFor(() => button.text == "Stop Server");
+            Assert.AreEqual("Reachable", root.Q<Label>("server-status").text);
             typeof(McpConnectionSection).GetMethod("OnHttpServerToggleClicked", BindingFlags.Instance | BindingFlags.NonPublic)
                 .Invoke(section, null);
             Assert.IsFalse(server.Running);
             yield return EditorAsyncRefreshTests.WaitFor(() => button.text == "Start Server");
+            Assert.AreEqual("No response", root.Q<Label>("server-status").text);
         }
 
         [UnityTest]
