@@ -8,6 +8,7 @@ import pytest
 
 from models import MCPResponse
 from services.resources.editor_state import EditorStateData
+from services.resources.gameobject import ComponentsResponse, GameObjectResponse, SingleComponentResponse
 from services.tools.run_tests import GetTestJobResponse, RunTestsStartResponse
 
 
@@ -50,6 +51,29 @@ def test_find_gameobjects_example_uses_unity_pagination_keys():
     assert page["hasMore"] == (page["nextCursor"] is not None)
 
 
+def test_gameobject_resource_examples_and_prompt_use_component_wire_fields():
+    uri = "mcpforunity://scene/gameobject/{instance_id}"
+    obj = GameObjectResponse.model_validate(_example("resources-reference.md", uri))
+    page = ComponentsResponse.model_validate(_example("resources-reference.md", uri + "/components"))
+    single = SingleComponentResponse.model_validate(
+        _example("resources-reference.md", uri + "/component/{component_name}")
+    )
+    assert obj.success and page.success and single.success
+    assert obj.data.instanceID == page.data.gameObjectID == single.data.gameObjectID
+    assert page.data.totalCount == len(page.data.components) > 0
+    assert all(isinstance(c["instanceID"], int) and "typeName" in c for c in page.data.components)
+    assert single.data.component in page.data.components
+    assert single.data.component["typeName"] == "UnityEngine.Rigidbody"
+    assert "mass" in single.data.component["properties"]
+
+    prompt = (REFERENCES.parents[1] / ".claude/prompts/nl-gameobject-suite.md").read_text(encoding="utf-8")
+    components = prompt.split("### GO-3.", 1)[1].split("### GO-4.", 1)[0]
+    rigidbody = prompt.split("### GO-7.", 1)[1].split("### GO-8.", 1)[0]
+    assert "data.components" in components and "data.items" not in components
+    assert "data.component.typeName" in rigidbody and single.data.component["typeName"] in rigidbody
+    assert "data.component.properties.mass" in rigidbody
+
+
 def _run_workflow(heading, **tools):
     """Exercise the published example with stubbed MCP tools and no Unity session."""
     path = REFERENCES / "workflows.md"
@@ -90,3 +114,19 @@ def test_workflow_collects_all_pages_before_mutation(ids):
         assert [c["params"]["target"] for c in batch.call_args.kwargs["commands"]] == ids
     else:
         batch.assert_not_called()
+
+
+@pytest.mark.parametrize("count,limit,sizes", [(0, 25, []), (50, None, [25, 25]), (7, 3, [3, 3, 1])])
+def test_cleanup_batches_only_reviewed_ids(count, limit, sizes):
+    ids = list(range(1, count + 1))
+    search = Mock(return_value={"success": True, "data": {"instanceIDs": ids + [999]}})
+    state = Mock(return_value={"success": True, "data": {
+        "advice": {"ready_for_tools": True}, "settings": {"batch_execute_max_commands": limit},
+    }})
+    batch = Mock()
+    env = _run_workflow("Cleanup Pattern", find_gameobjects=search, read_resource=state, batch_execute=batch)
+    batch.assert_not_called()
+    env["delete_reviewed"](ids)
+    batches = [call.kwargs["commands"] for call in batch.call_args_list]
+    assert [len(commands) for commands in batches] == sizes
+    assert [cmd["params"]["target"] for commands in batches for cmd in commands] == ids

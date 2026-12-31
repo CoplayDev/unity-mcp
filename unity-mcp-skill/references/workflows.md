@@ -146,6 +146,8 @@ manage_gameobject(action="modify", target="Main Camera", position=[0, 5, -10],
 manage_camera(action="screenshot")
 ```
 
+Creating the scene saves the template. The later edits remain unsaved. If the user requested a saved scene, verify that `manage_scene(action="get_active")` returns the new scene's path, then call `manage_scene(action="save")` and check `success`. Otherwise ask whether to save or leave the edits unsaved.
+
 ### Populate Scene with Grid of Objects
 
 ```python
@@ -2026,16 +2028,26 @@ batch_execute(commands=commands, parallel=True)
 ### Cleanup Pattern
 
 ```python
-# Review this page of temporary objects before deleting any
-temps = find_gameobjects(search_term="Temp_", search_method="by_name")
+# Search by exact name. Review this page before choosing which IDs to delete.
+temps = find_gameobjects(search_term="TemporaryObject", search_method="by_name")
+if not temps["success"]:
+    raise RuntimeError(temps)
 
-# Delete in batch
-commands = [
-    {"tool": "manage_gameobject", "params": {"action": "delete", "target": id}}
-    for id in temps["data"]["instanceIDs"]
-]
-
-batch_execute(commands=commands, fail_fast=False)
+# Pass only approved IDs from temps["data"]["instanceIDs"] to this function.
+def delete_reviewed(ids):
+    if not ids:
+        return
+    state = read_resource("mcpforunity://editor/state")
+    if not state["success"] or not state["data"]["advice"]["ready_for_tools"]:
+        raise RuntimeError(state)
+    settings = state["data"].get("settings") or {}
+    limit = settings.get("batch_execute_max_commands") or 25
+    for start in range(0, len(ids), limit):
+        commands = [
+            {"tool": "manage_gameobject", "params": {"action": "delete", "target": obj_id}}
+            for obj_id in ids[start:start + limit]
+        ]
+        batch_execute(commands=commands, fail_fast=False)
 ```
 
 ---

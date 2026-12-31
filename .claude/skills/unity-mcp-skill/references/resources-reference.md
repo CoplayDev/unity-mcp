@@ -287,26 +287,30 @@ Check `success` first. Proceed only when `data.advice.ready_for_tools` is true. 
 **Parameters:**
 - `instance_id` (int): GameObject instance ID from `find_gameobjects`
 
-**Returns:**
+**Example response** (selected fields)
+
 ```json
 {
-  "instanceID": 12345,
-  "name": "Player",
-  "tag": "Player",
-  "layer": 8,
-  "layerName": "Player",
-  "active": true,
-  "activeInHierarchy": true,
-  "isStatic": false,
-  "transform": {
-    "position": [0, 1, 0],
-    "rotation": [0, 0, 0],
-    "scale": [1, 1, 1]
-  },
-  "parent": {"instanceID": 0},
-  "children": [{"instanceID": 67890}],
-  "componentTypes": ["Transform", "Rigidbody", "PlayerController"],
-  "path": "/Player"
+  "success": true,
+  "data": {
+    "instanceID": 12345,
+    "name": "Player",
+    "tag": "Player",
+    "layer": 8,
+    "layerName": "Player",
+    "active": true,
+    "activeInHierarchy": true,
+    "isStatic": false,
+    "transform": {
+      "position": {"x": 0, "y": 1, "z": 0},
+      "rotation": {"x": 0, "y": 0, "z": 0},
+      "scale": {"x": 1, "y": 1, "z": 1}
+    },
+    "parent": null,
+    "children": [67890],
+    "componentTypes": ["Transform", "Rigidbody"],
+    "path": "Player"
+  }
 }
 ```
 
@@ -320,31 +324,33 @@ Check `success` first. Proceed only when `data.advice.ready_for_tools` is true. 
 - `cursor` (int): Pagination cursor
 - `include_properties` (bool): Default true, set false for just types
 
-**Returns:**
+**Example response** (selected fields)
+
 ```json
 {
-  "gameObjectID": 12345,
-  "gameObjectName": "Player",
-  "components": [
-    {
-      "type": "Transform",
-      "properties": {
-        "position": {"x": 0, "y": 1, "z": 0},
-        "rotation": {"x": 0, "y": 0, "z": 0, "w": 1}
+  "success": true,
+  "data": {
+    "gameObjectID": 12345,
+    "gameObjectName": "Player",
+    "components": [
+      {
+        "typeName": "UnityEngine.Transform",
+        "instanceID": 12346,
+        "childCount": 1
+      },
+      {
+        "typeName": "UnityEngine.Rigidbody",
+        "instanceID": 12347,
+        "properties": {"mass": 1.0, "useGravity": true}
       }
-    },
-    {
-      "type": "Rigidbody",
-      "properties": {
-        "mass": 1.0,
-        "useGravity": true
-      }
-    }
-  ],
-  "cursor": 0,
-  "pageSize": 25,
-  "nextCursor": null,
-  "hasMore": false
+    ],
+    "cursor": 0,
+    "pageSize": 25,
+    "nextCursor": null,
+    "totalCount": 2,
+    "hasMore": false,
+    "includeProperties": true
+  }
 }
 ```
 
@@ -356,19 +362,18 @@ Check `success` first. Proceed only when `data.advice.ready_for_tools` is true. 
 - `instance_id` (int): GameObject instance ID
 - `component_name` (string): e.g., "Rigidbody", "Camera", "Transform"
 
-**Returns:**
+**Example response** (selected fields)
+
 ```json
 {
-  "gameObjectID": 12345,
-  "gameObjectName": "Player",
-  "component": {
-    "type": "Rigidbody",
-    "properties": {
-      "mass": 1.0,
-      "drag": 0,
-      "angularDrag": 0.05,
-      "useGravity": true,
-      "isKinematic": false
+  "success": true,
+  "data": {
+    "gameObjectID": 12345,
+    "gameObjectName": "Player",
+    "component": {
+      "typeName": "UnityEngine.Rigidbody",
+      "instanceID": 12347,
+      "properties": {"mass": 1.0, "useGravity": true}
     }
   }
 }

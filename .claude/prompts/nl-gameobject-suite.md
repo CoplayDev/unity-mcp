@@ -60,8 +60,8 @@ AllowedTools: Write(reports/**),ReadMcpResourceTool,mcp__unity__manage_editor,mc
 **Actions**:
 - Use the instance ID from GO-1
 - Call `ReadMcpResourceTool(server="unity", uri="mcpforunity://scene/gameobject/{instanceID}/components")` replacing {instanceID} with the actual ID
-- Verify response includes paginated component list in `data.items`
-- Verify at least one component has typeName and instanceID
+- Check `success` and read the page from `data.components`. Verify `data.cursor`, `data.pageSize`, `data.totalCount` and `data.hasMore`.
+- Verify at least one component has a fully qualified `typeName` and an `instanceID`
 - **Pass criteria**: Components list returned with proper pagination
 
 ### GO-4. Manage Components Tool - Add and Set Property
@@ -95,8 +95,8 @@ AllowedTools: Write(reports/**),ReadMcpResourceTool,mcp__unity__manage_editor,mc
 **Actions**:
 - Get instance ID of GO_Test_Object from GO-5
 - Call `ReadMcpResourceTool(server="unity", uri="mcpforunity://scene/gameobject/{instanceID}/component/Rigidbody")` replacing {instanceID}
-- Verify response includes component data with typeName="Rigidbody"
-- Verify mass property is 5.0 (set in GO-4)
+- Check `success` and verify `data.component.typeName` is `"UnityEngine.Rigidbody"`.
+- Verify `data.component.properties.mass` is 5.0 (set in GO-4).
 - **Pass criteria**: Component data returned with correct properties
 
 ### GO-8. Remove Component
