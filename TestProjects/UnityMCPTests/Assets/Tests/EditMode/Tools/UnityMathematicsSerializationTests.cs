@@ -3,10 +3,9 @@ using MCPForUnity.Editor.Helpers;
 using NUnit.Framework;
 using UnityEngine;
 
-// Stand-ins for com.unity.mathematics, which the test project does not reference. The real structs
-// have the same shape: public fields plus public swizzle properties that return new structs, which
-// is what made the default Newtonsoft walk never finish (issue #1415). The converter matches on the
-// namespace, so these behave exactly like the package types.
+#if !UNITY_6000_5_OR_NEWER
+// Unity 6.5 added built-in math types. Earlier Editors need stand-ins with
+// recursive swizzles to reproduce the serialization issue in #1415.
 namespace Unity.Mathematics
 {
     public struct float3
@@ -55,6 +54,7 @@ namespace Unity.Mathematics
         public quaternion(float x, float y, float z, float w) { value = new float4(x, y, z, w); }
     }
 }
+#endif
 
 namespace MCPForUnityTests.Editor.Tools
 {
