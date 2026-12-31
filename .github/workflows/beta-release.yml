@@ -17,12 +17,17 @@ jobs:
     name: Unity tests gate
     if: github.actor != 'github-actions[bot]'
     uses: ./.github/workflows/unity-tests.yml
+    with:
+      ref: ${{ github.sha }}
+      require_execution: true
     secrets: inherit
 
   python_tests:
     name: Python tests gate
     if: github.actor != 'github-actions[bot]'
     uses: ./.github/workflows/python-tests.yml
+    with:
+      ref: ${{ github.sha }}
 
   update_unity_beta_version:
     name: Update Unity package to beta version
@@ -41,7 +46,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-          ref: beta
+          ref: ${{ github.sha }}
 
       - name: Generate beta version for Unity package
         id: version
@@ -124,6 +129,7 @@ jobs:
           git checkout -b "$BRANCH"
           git add MCPForUnity/package.json
           git commit -m "chore: update Unity package to beta version ${BETA_VERSION}"
+          python3 tools/verify_release.py branches "$GITHUB_SHA"
           git push origin "$BRANCH"
 
           # Check if PR already exists
@@ -150,7 +156,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh pr merge "$PR_NUMBER" --merge --delete-branch
+          python3 tools/verify_release.py branches "$GITHUB_SHA"
+          gh pr merge "$PR_NUMBER" --merge --match-head-commit "$(git rev-parse HEAD)" --delete-branch
 
   publish_pypi_prerelease:
     name: Publish beta to PyPI (pre-release)
@@ -168,7 +175,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-          ref: beta
+          ref: ${{ github.sha }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7

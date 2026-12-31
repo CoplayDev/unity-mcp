@@ -9,6 +9,10 @@ on:
         type: string
         required: false
         default: ""
+      require_execution:
+        description: "Fail a release if the licensed Unity matrix was skipped."
+        type: boolean
+        default: false
   push:
     # Release workflows call this workflow directly for beta and main.
     branches-ignore: [beta, main]
@@ -18,6 +22,7 @@ on:
       - MCPForUnity/Runtime/**
       - .github/workflows/unity-tests.yml
       - tools/check_unity_test_results.py
+      - tools/unity-versions.json
   # Same-repo PRs get a unity-tests status check on every open / push via this trigger
   # (mirrors python-tests.yml). Fork PRs ALSO fire this trigger but run in the fork's
   # context without secrets — the `license` gate job writes unity_ok=false and the test
@@ -37,6 +42,7 @@ on:
       - MCPForUnity/Runtime/**
       - .github/workflows/unity-tests.yml
       - tools/check_unity_test_results.py
+      - tools/unity-versions.json
 
 # Keep PR checks independent of push ordering and branches with the same name in forks.
 concurrency:
@@ -253,3 +259,20 @@ jobs:
         with:
           name: Test results for ${{ matrix.testMode }} on Unity ${{ matrix.unityVersion }}
           path: artifacts/
+
+  release_gate:
+    name: Require Unity tests for publication
+    needs: testAllModes
+    # Check a skipped matrix too. Ordinary fork PRs still report their honest skip.
+    if: ${{ !cancelled() && inputs.require_execution }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Verify Unity matrix result
+        env:
+          RESULT: ${{ needs.testAllModes.result }}
+        run: |
+          if [[ "$RESULT" != "success" ]]; then
+            echo "::error::Release requires a successful Unity matrix. Result: $RESULT"
+            exit 1
+          fi
