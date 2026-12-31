@@ -114,7 +114,7 @@ directly.
   `color_attributes` (vertex color) layer — the *data* survives FBX, but URP Lit won't *display* it;
   that needs a vertex-color-reading shader, not `_EmissionColor`.
 - FBX is the default because glTFast is optional in MCP for Unity. If the import errors with
-  "GLB import requires glTFast", re-export as FBX (or install glTFast from the Dependencies tab).
+  "GLB import requires glTFast", re-export as FBX (or install glTFast from the Packages tab).
 - **Format fidelity.** [references/bridge-fidelity.md](references/bridge-fidelity.md) is a tested
   matrix of what each format carries. Summary: **GLB (glTFast)** keeps textures, metallic/roughness,
   emission, transparency, and animation automatically; **FBX** drops metallic + emission, needs

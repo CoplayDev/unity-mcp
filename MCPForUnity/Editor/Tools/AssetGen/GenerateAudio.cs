@@ -11,7 +11,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
     /// Audio generation (SFX / music) via fal.ai. Triggered here (never from the GUI); the C# side
     /// reads the fal key from the secure store and runs the job. Returns a job_id immediately; the
     /// client polls the `status` action. When `model` is omitted it falls back to the model selected
-    /// in the Asset Generation tab, then the catalog default. Status / cancel / list_providers are
+    /// in the Asset Gen tab, then the catalog default. Status / cancel / list_providers are
     /// shared across the generate_* tools via <see cref="AssetGenToolHelpers"/>.
     /// </summary>
     [McpForUnityTool("generate_audio", AutoRegister = false, Group = "asset_gen", RequiresPolling = true, PollAction = "status", MaxPollSeconds = 600)]
