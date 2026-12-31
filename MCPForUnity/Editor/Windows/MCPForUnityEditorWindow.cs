@@ -889,7 +889,9 @@ namespace MCPForUnity.Editor.Windows
                 roslynInstalledLocally
                     ? "Installed via Plugins/Roslyn \u2014 execute_code uses Roslyn"
                     : "Available (loaded from NuGet/external) \u2014 execute_code uses Roslyn",
-                "Not installed \u2014 execute_code falls back to C# 6 (CodeDom)",
+                MCPForUnity.Editor.Tools.ExecuteCode.CodeDomAvailable
+                    ? "Not installed \u2014 execute_code falls back to C# 6 (CodeDom)"
+                    : "Not installed \u2014 execute_code needs Roslyn on this .NET Editor",
                 done => { RoslynInstaller.Install(interactive: true); done?.Invoke(); },
                 roslynInstalledLocally
                     ? (Action<Action>)(done => { UninstallRoslyn(); done?.Invoke(); })

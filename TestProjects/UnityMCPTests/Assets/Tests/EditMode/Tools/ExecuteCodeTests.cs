@@ -1,9 +1,13 @@
 using System;
+#if !NET5_0_OR_GREATER
 using System.CodeDom.Compiler;
+#endif
 using System.IO;
 using System.Linq;
 using System.Reflection;
+#if !NET5_0_OR_GREATER
 using Microsoft.CSharp;
+#endif
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using MCPForUnity.Editor.Tools;
@@ -340,6 +344,36 @@ namespace MCPForUnityTests.Editor.Tools
 
         // ──────────────────── CodeDom backend ────────────────────
 
+        [Test]
+        public void CodeDomAvailable_FollowsRuntime()
+        {
+            // Mono reports 4.x; .NET (Core/5+), which Unity 7000 Editors run on, reports 5 or higher.
+            Assert.AreEqual(Environment.Version.Major < 5, ExecuteCode.CodeDomAvailable);
+        }
+
+        // Regression for CoplayDev/unity-mcp#1527: on .NET, CSharpCodeProvider can't compile,
+        // so asking for CodeDom must return a clear pointer to Roslyn instead of a broken compile.
+        [Test]
+        public void Execute_CodedomBackend_OnDotNet_PointsToRoslyn()
+        {
+            if (ExecuteCode.CodeDomAvailable)
+                Assert.Ignore("CodeDom works on this runtime (Mono); this checks the .NET path.");
+
+            var result = ToJObject(ExecuteCode.HandleCommand(new JObject
+            {
+                ["action"] = "execute",
+                ["code"] = "return 1 + 1;",
+                ["compiler"] = "codedom"
+            }));
+
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("Roslyn", result.Value<string>("error"));
+            Assert.AreEqual("codedom", result["data"]["compiler"].Value<string>());
+        }
+
+#if !NET5_0_OR_GREATER
+        // The tests below drive CSharpCodeProvider, which only works on Mono.
+
         // Regression for CoplayDev/unity-mcp#1144: large projects (~100+ asmdefs) blew past the
         // Windows 32 KB CreateProcess limit because every reference became an inline /r: flag.
         // The fix routes references through a @responsefile, so this just verifies that the
@@ -472,9 +506,11 @@ namespace MCPForUnityTests.Editor.Tools
                 Directory.Delete(tempRoot, true);
             }
         }
+#endif
 
         // ──────────────────── Helpers ────────────────────
 
+#if !NET5_0_OR_GREATER
         private static string CreateTempDirectory()
         {
             var path = Path.Combine(Path.GetTempPath(), "UnityMCPTests", Guid.NewGuid().ToString("N"));
@@ -536,6 +572,7 @@ namespace MCPForUnityTests.Editor.Tools
                 .ToArray();
             Assert.IsFalse(results.Errors.HasErrors, string.Join("\n", errors));
         }
+#endif
 
         private static JObject Execute(string code)
         {
