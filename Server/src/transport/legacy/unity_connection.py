@@ -995,6 +995,11 @@ async def async_send_command_with_retry(
         if _is_reloading_response(result):
             return result
 
+        if command_type == "get_tool_states" and isinstance(result, dict):
+            # Startup may omit the target. Attribute the schema to the same editor
+            # when a reconnect later syncs by its explicit instance ID.
+            result = {**result, "_unity_instance_id": conn.instance_id}
+
         # After a successful command, check if the connection was freshly
         # established (reconnection after domain reload).  If so, re-sync
         # tool visibility and custom tool registration from Unity.

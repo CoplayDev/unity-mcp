@@ -175,6 +175,10 @@ class PluginHub(WebSocketEndpoint):
     def is_configured(cls) -> bool:
         return cls._registry is not None and cls._lock is not None
 
+    @classmethod
+    def has_connection(cls, session_id: str) -> bool:
+        return session_id in cls._connections
+
     async def on_connect(self, websocket: WebSocket) -> None:
         if self._registry is not None and self._registry.stopping:
             await websocket.close(code=1013)
@@ -640,23 +644,12 @@ class PluginHub(WebSocketEndpoint):
             logger.warning("Received register_tools from unknown connection")
             return
 
-        await registry.register_tools_for_session(session_id, payload.tools)
-        logger.info(
-            f"Registered {len(payload.tools)} tools for session {session_id}")
-
-        # Sync server-level FastMCP visibility so new MCP client sessions
-        # (e.g. new Claude Code conversations) see the correct tool set.
-        self._sync_server_tool_visibility(payload.tools)
-
-        # Notify any already-connected MCP clients (e.g. CC over stdio) that
-        # the tool list has changed so they re-fetch.
-        await cls._notify_mcp_tool_list_changed()
-
+        tools = payload.tools
         try:
             from services.custom_tool_service import CustomToolService
 
             service = CustomToolService.get_instance()
-            service.register_global_tools(payload.tools)
+            tools = service.register_hub_tools(session_id, tools)
         except RuntimeError as exc:
             logger.debug(
                 "Skipping global custom tool registration: CustomToolService not initialized yet (%s)",
@@ -668,6 +661,20 @@ class PluginHub(WebSocketEndpoint):
                 "custom tools may not be available globally",
                 exc_info=exc,
             )
+
+        await registry.register_tools_for_session(session_id, tools)
+        if not cls.has_connection(session_id):
+            return
+        logger.info(
+            f"Registered {len(tools)} tools for session {session_id}")
+
+        # Sync server-level FastMCP visibility so new MCP client sessions
+        # (e.g. new Claude Code conversations) see the correct tool set.
+        self._sync_server_tool_visibility(tools)
+
+        # Notify any already-connected MCP clients (e.g. CC over stdio) that
+        # the tool list has changed so they re-fetch.
+        await cls._notify_mcp_tool_list_changed()
 
     @classmethod
     def _sync_server_tool_visibility(cls, registered_tools: list) -> None:
@@ -757,7 +764,8 @@ class PluginHub(WebSocketEndpoint):
             return
         for session in sessions:
             try:
-                await session.send_tool_list_changed()
+                # A stalled client must not block registration or later notifications indefinitely.
+                await asyncio.wait_for(session.send_tool_list_changed(), timeout=5.0)
             except Exception:
                 logger.debug(
                     "Failed to notify MCP session of tool list change",
