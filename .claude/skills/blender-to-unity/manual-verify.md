@@ -10,5 +10,5 @@ Run against a live Blender (BlenderMCP) + Unity (MCP for Unity) pair.
 - [ ] Scale: after the Step 4 measure-bounds-then-`localScale` routine, the placed model's largest
       world dimension ≈ the target size (Blender FBX imports ~100× too large until normalized).
 - [ ] glTF path: with glTFast installed, a `.glb` export imports successfully; without it,
-      the error names glTFast/the Dependencies tab (and FBX still works).
+      the error names glTFast/the Packages tab (and FBX still works).
 - [ ] No API keys or file bytes appear in any bridge payload (handoff is filesystem-only).

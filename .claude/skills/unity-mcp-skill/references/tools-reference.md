@@ -1749,7 +1749,7 @@ manage_scriptable_object(action="modify", target={"path": "Assets/Data/Goblin.as
 
 ## Asset Generation Tools
 
-Group: `asset_gen`. Bring your own key: provider keys are entered in the Unity editor (MCP for Unity window, Generative tab) and never cross the bridge; `list_providers` shows which are configured. Generation and Sketchfab imports are async: `generate`/`import` return a `job_id`, `status` reports progress and then the imported `assetPath`, and `cancel` stops the job.
+Group: `asset_gen`. Bring your own key: provider keys are entered in the Unity editor (MCP for Unity window, Asset Gen tab) and never cross the bridge; `list_providers` shows which are configured. Generation and Sketchfab imports are async: `generate`/`import` return a `job_id`, `status` reports progress and then the imported `assetPath`, and `cancel` stops the job.
 
 ### generate_image
 

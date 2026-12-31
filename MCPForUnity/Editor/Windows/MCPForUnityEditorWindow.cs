@@ -77,7 +77,19 @@ namespace MCPForUnity.Editor.Windows
             }
         }
 
-        public static void ShowWindow()
+        public static void ShowWindow() => ShowAndFocusWindow();
+
+        internal static void ShowBlenderSettings()
+        {
+            var window = ShowAndFocusWindow();
+            window.rootVisualElement.schedule.Execute(() =>
+            {
+                window.SwitchPanel(ActivePanel.AssetGen);
+                window.assetGenSection?.ShowBlenderSettings();
+            });
+        }
+
+        private static MCPForUnityEditorWindow ShowAndFocusWindow()
         {
             var existingWindows = UnityEngine.Resources.FindObjectsOfTypeAll<MCPForUnityEditorWindow>();
             MCPForUnityEditorWindow window = null;
@@ -104,7 +116,6 @@ namespace MCPForUnity.Editor.Windows
                 window = GetWindow<MCPForUnityEditorWindow>(ProductInfo.ProductName);
             }
 
-            window.titleContent = new GUIContent(ProductInfo.ProductName);
             window.minSize = new Vector2(500, 340);
 
             if (window.position.width < 100 || window.position.height < 100)
@@ -115,6 +126,7 @@ namespace MCPForUnity.Editor.Windows
             window.Show();
             window.ShowTab();
             window.Focus();
+            return window;
         }
 
         // Helper to check and manage open windows from other classes
@@ -194,6 +206,18 @@ namespace MCPForUnity.Editor.Windows
                 logo.AddToClassList("header-logo");
                 headerLeft.Insert(0, logo);
             }
+
+            var title = rootVisualElement.Q<Label>("title");
+            title.text = ProjectIdentityUtility.GetProjectName();
+            title.tooltip = title.text;
+
+            var layout = rootVisualElement.Q("root-container");
+            layout.RegisterCallback<GeometryChangedEvent>(evt =>
+            {
+                layout.EnableInClassList("compact", evt.newRect.height < 400);
+                layout.EnableInClassList("wide", evt.newRect.width >= 800);
+                layout.EnableInClassList("text-only-tabs", evt.newRect.width < 430);
+            });
 
             // Cache UI elements
             versionLabel = rootVisualElement.Q<Label>("version-label");
@@ -282,6 +306,7 @@ namespace MCPForUnity.Editor.Windows
             if (clientConfigTree != null)
             {
                 var clientConfigRoot = clientConfigTree.Instantiate();
+                clientConfigRoot.AddToClassList("client-config-group");
                 clientsContainer.Add(clientConfigRoot);
                 clientConfigSection = new McpClientConfigSection(clientConfigRoot);
 
@@ -296,7 +321,7 @@ namespace MCPForUnity.Editor.Windows
                     connectionSection?.UpdateVersionMismatchWarning(clientName, mismatchMessage);
             }
 
-            // Build Dependencies section (replaces old Roslyn + Validation in Deps tab)
+            // Build the Packages tab
             BuildDependenciesSection(depsContainer);
 
             // Load and initialize Advanced section
@@ -332,7 +357,7 @@ namespace MCPForUnity.Editor.Windows
                     advancedSection?.UpdateHealthStatus(isHealthy, statusText));
             }
 
-            // Load Validation section into Advanced tab
+            // Load script validation into Settings
             var validationTree = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(
                 $"{basePath}/Editor/Windows/Components/Validation/McpValidationSection.uxml"
             );
@@ -392,6 +417,7 @@ namespace MCPForUnity.Editor.Windows
                 var assetGenRoot = assetGenTree.Instantiate();
                 assetGenContainer.Add(assetGenRoot);
                 assetGenSection = new McpAssetGenSection(assetGenRoot);
+                assetGenRoot.Q<Button>("open-packages").clicked += () => SwitchPanel(ActivePanel.Deps);
             }
             else
             {
@@ -575,6 +601,8 @@ namespace MCPForUnity.Editor.Windows
 
         private void OnEnable()
         {
+            // Restoring a docked tab after a reload does not call ShowWindow.
+            titleContent = new GUIContent(ProductInfo.ProductName);
             EditorApplication.update += OnEditorUpdate;
             OpenWindows.Add(this);
         }
@@ -636,14 +664,32 @@ namespace MCPForUnity.Editor.Windows
             clientConfigSection?.RefreshSelectedClient();
         }
 
+        private ToolbarToggle SetupTab(string name, ActivePanel panel, string iconName)
+        {
+            var tab = rootVisualElement.Q<ToolbarToggle>(name);
+            if (tab == null) return null;
+
+            var icon = EditorGUIUtility.pixelsPerPoint > 1 ? EditorGUIUtility.FindTexture(iconName + "@2x") : null;
+            icon ??= EditorGUIUtility.FindTexture(iconName);
+            if (icon != null)
+                tab.Insert(0, new Image { image = icon, pickingMode = PickingMode.Ignore });
+
+            tab.RegisterValueChangedCallback(evt =>
+            {
+                if (evt.newValue) SwitchPanel(panel);
+                else tab.SetValueWithoutNotify(true);
+            });
+            return tab;
+        }
+
         private void SetupTabs()
         {
-            clientsTabToggle = rootVisualElement.Q<ToolbarToggle>("clients-tab");
-            depsTabToggle = rootVisualElement.Q<ToolbarToggle>("deps-tab");
-            advancedTabToggle = rootVisualElement.Q<ToolbarToggle>("advanced-tab");
-            toolsTabToggle = rootVisualElement.Q<ToolbarToggle>("tools-tab");
-            resourcesTabToggle = rootVisualElement.Q<ToolbarToggle>("resources-tab");
-            assetGenTabToggle = rootVisualElement.Q<ToolbarToggle>("assetgen-tab");
+            clientsTabToggle = SetupTab("clients-tab", ActivePanel.Clients, "Linked");
+            toolsTabToggle = SetupTab("tools-tab", ActivePanel.Tools, "CustomTool");
+            resourcesTabToggle = SetupTab("resources-tab", ActivePanel.Resources, "Project");
+            assetGenTabToggle = SetupTab("assetgen-tab", ActivePanel.AssetGen, "SceneViewFx");
+            depsTabToggle = SetupTab("deps-tab", ActivePanel.Deps, "Package Manager");
+            advancedTabToggle = SetupTab("advanced-tab", ActivePanel.Advanced, "SettingsIcon");
 
             clientsPanel?.RemoveFromClassList("hidden");
             depsPanel?.RemoveFromClassList("hidden");
@@ -651,54 +697,6 @@ namespace MCPForUnity.Editor.Windows
             toolsPanel?.RemoveFromClassList("hidden");
             resourcesPanel?.RemoveFromClassList("hidden");
             assetGenPanel?.RemoveFromClassList("hidden");
-
-            if (clientsTabToggle != null)
-            {
-                clientsTabToggle.RegisterValueChangedCallback(evt =>
-                {
-                    if (evt.newValue) SwitchPanel(ActivePanel.Clients);
-                });
-            }
-
-            if (depsTabToggle != null)
-            {
-                depsTabToggle.RegisterValueChangedCallback(evt =>
-                {
-                    if (evt.newValue) SwitchPanel(ActivePanel.Deps);
-                });
-            }
-
-            if (advancedTabToggle != null)
-            {
-                advancedTabToggle.RegisterValueChangedCallback(evt =>
-                {
-                    if (evt.newValue) SwitchPanel(ActivePanel.Advanced);
-                });
-            }
-
-            if (toolsTabToggle != null)
-            {
-                toolsTabToggle.RegisterValueChangedCallback(evt =>
-                {
-                    if (evt.newValue) SwitchPanel(ActivePanel.Tools);
-                });
-            }
-
-            if (resourcesTabToggle != null)
-            {
-                resourcesTabToggle.RegisterValueChangedCallback(evt =>
-                {
-                    if (evt.newValue) SwitchPanel(ActivePanel.Resources);
-                });
-            }
-
-            if (assetGenTabToggle != null)
-            {
-                assetGenTabToggle.RegisterValueChangedCallback(evt =>
-                {
-                    if (evt.newValue) SwitchPanel(ActivePanel.AssetGen);
-                });
-            }
 
             var savedPanel = EditorPrefs.GetString(EditorPrefKeys.EditorWindowActivePanel, ActivePanel.Clients.ToString());
             // Migrate old "Validation" saved value to "Deps"
@@ -818,7 +816,7 @@ namespace MCPForUnity.Editor.Windows
             var section = new VisualElement();
             section.AddToClassList("section");
 
-            var title = new Label("Optional Dependencies");
+            var title = new Label("Optional packages");
             title.AddToClassList("section-title");
             section.Add(title);
 

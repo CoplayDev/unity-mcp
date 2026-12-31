@@ -81,7 +81,7 @@ See [Multi-Instance Routing](/guides/multi-instance) for the routing API.
 
 ## Switching transport
 
-In the Unity Editor: **Window → MCP for Unity → Settings**, pick `HTTP` or `stdio`, click **Configure All Detected Clients**. The configurator rewrites each client's MCP config to match.
+Open **Window → MCP for Unity → Toggle MCP Window**. In **Connect**, choose HTTP or stdio under **Transport**, then click **Configure all…**. Review the detected clients before confirming. This can replace custom launch commands.
 
 Claude Desktop is the exception — it's always written as stdio regardless of your selection, because it doesn't support HTTP.
 

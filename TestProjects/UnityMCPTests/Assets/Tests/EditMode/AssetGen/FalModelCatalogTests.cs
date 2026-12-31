@@ -381,17 +381,23 @@ namespace MCPForUnityTests.Editor.AssetGen
         {
             var root = new VisualElement();
             root.Add(new VisualElement { name = "assetgen-providers-container" });
-            new McpAssetGenSection(root);
-            var labels = root.Query<Label>().ToList();
-            VisualElement Row(string name) => labels.Single(label => label.text == name).parent.parent;
+            var section = new McpAssetGenSection(root);
+            Assert.IsFalse(root.Query<Foldout>().ToList().Any(provider => provider.value));
+            VisualElement Row(string name) => root.Query<Foldout>().ToList().Single(provider => provider.text == name).parent;
             // Only the 2D fal row owns credentials. Other providers get independent controls.
             foreach (string name in new[] { "Tripo", "Meshy", "Rodin (cloud)", "Sketchfab", "fal", "OpenRouter", "fal (3D)", "fal (audio)" })
             {
                 var row = Row(name);
+                Assert.IsNotNull(row.Q<Image>()?.image, name);
                 int expected = name == "fal (3D)" || name == "fal (audio)" ? 0 : 1;
                 Assert.AreEqual(expected, row.Query<TextField>().ToList().Count(field => field.isPasswordField), name);
                 Assert.AreEqual(expected, row.Query<Toggle>().ToList().Count(toggle => toggle.label == "Enabled"), name);
             }
+            Row("fal (audio)").Q<Foldout>().value = true;
+            section.Refresh();
+            CollectionAssert.AreEqual(new[] { "fal (audio)" },
+                root.Query<Foldout>().ToList().Where(provider => provider.value).Select(provider => provider.text));
+
             var sketchfab = Row("Sketchfab");
             Assert.IsEmpty(sketchfab.Query<DropdownField>().ToList());
             Assert.IsFalse(sketchfab.Query<Label>().ToList().Any(label => label.text.StartsWith("No models found")));

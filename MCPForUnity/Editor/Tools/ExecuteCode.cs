@@ -42,7 +42,7 @@ namespace MCPForUnity.Editor.Tools
 #endif
         internal const string CodeDomUnavailableMessage =
             "The CodeDom compiler (CSharpCodeProvider) does not work on .NET, which this Unity Editor runs on. " +
-            "execute_code needs Roslyn here: install it from the Deps tab of Window > MCP for Unity " +
+            "execute_code needs Roslyn here: install it from the Packages tab of Window > MCP for Unity " +
             "(or add Microsoft.CodeAnalysis.CSharp to the project), then use compiler='auto' or 'roslyn'.";
 
         private static readonly List<HistoryEntry> _history = new List<HistoryEntry>();

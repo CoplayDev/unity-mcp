@@ -8,7 +8,8 @@ genuine provider keys and an interactive Editor before shipping.
 
 - [ ] A licensed Unity Editor with the package installed and the bridge connected.
 - [ ] Enable the group: `manage_tools` → enable `asset_gen` (it is off by default).
-- [ ] Open **Window → MCP for Unity → Asset Gen** tab to enter provider keys
+- [ ] Open **Window → MCP for Unity → Toggle MCP Window**, then select **Asset Gen**.
+      Expand a provider to enter its key
       (stored in the OS secure store — Keychain / Windows Credential Manager / libsecret).
 
 ## Tripo (default 3D, text→3D)
@@ -21,20 +22,24 @@ genuine provider keys and an interactive Editor before shipping.
 
 ## glTFast / GLB
 
-- [ ] Install **glTFast** from the **Dependencies** tab.
+- [ ] Install **glTFast** from the **Packages** tab.
 - [ ] `generate_model(provider=tripo, mode=text, prompt="...", format=glb)`, poll status.
 - [ ] Confirm the GLB imports correctly (no missing-importer error).
 
 ## Automatic model discovery
 
-- [ ] Open Asset Generation: search live fal image/audio/3D and OpenRouter image choices; catalogs refresh every 24 hours while open.
+- [ ] In **Asset Gen**, expand a fal or OpenRouter row and search for image, audio or 3D models. Catalogs refresh every 24 hours while open.
 - [ ] Run `unity-mcp asset-gen list-models --kind model --provider fal --refresh`; repeat while `catalogs[].refreshing` is true. Use `--search`, `--mode`, `--limit` and `--offset` to browse.
 - [ ] Confirm failed refreshes preserve cached choices, missing models preserve the saved ID, and background refreshes preserve unsaved key input.
 - [ ] Set `MCPFORUNITY_RUN_LIVE_CATALOG=1` and run both catalog fixtures' `LivePublicCatalog*` tests. They check public discovery and compatibility without paid generation.
 
 ## fal.ai (default 2D image)
 
-- [ ] Enter the fal key.
+- [ ] On the fal 3D or audio row, click **Set key** for initial setup or
+      **Edit key** if a key is already configured. Confirm that **2D Images > fal**
+      expands and focuses the API key field. If no key is configured, enter
+      one and click **Save**. Check that the 3D and audio rows both show
+      **Shared key** and **Edit key**.
 - [ ] `generate_image(provider=fal, prompt="a pixel-art coin", transparent=true)`.
 - [ ] Confirm a PNG sprite under `Assets/Generated/Images/` with **alpha** preserved
       and **correct sRGB** color.

@@ -92,7 +92,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                 if (!AssetGenPrefs.IsProviderEnabled(provider))
                     return new ErrorResponse("Enable Rodin in Asset Generation to send prompts to Hyper3D. Personal keys may incur charges. Without a key the limited public trial applies.");
                 if (!ModelImportPipeline.IsGltfastAvailable())
-                    return new ErrorResponse("Install glTFast from the Dependencies tab before generating a Rodin GLB.");
+                    return new ErrorResponse("Install glTFast from the Packages tab before generating a Rodin GLB.");
             }
             if (!AssetGenPaths.NormalizeOutputFolder(req.OutputFolder, out req.OutputFolder, out string outputErr))
                 return new ErrorResponse(outputErr);

@@ -12,7 +12,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
     /// <summary>
     /// Imports a downloaded model file (already under Assets/) into the project and applies
     /// import settings. GLB/glTF require the optional glTFast package (installed from the
-    /// Dependencies tab); FBX/OBJ use Unity's built-in ModelImporter. Optionally normalizes
+    /// Packages tab); FBX/OBJ use Unity's built-in ModelImporter. Optionally normalizes
     /// the model's scale to a target size.
     /// </summary>
     public static class ModelImportPipeline
@@ -57,7 +57,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             if (isGltf && !IsGltfastAvailable())
             {
                 return Fail(job,
-                    "GLB import requires glTFast. Install it from the MCP for Unity → Dependencies tab, or choose FBX output.");
+                    "GLB import requires glTFast. Install it from the MCP for Unity → Packages tab, or choose FBX output.");
             }
 
             AssetDatabase.ImportAsset(rel, ImportAssetOptions.ForceUpdate);
@@ -114,7 +114,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             if (isGltf && !IsGltfastAvailable())
             {
                 return Fail(job,
-                    "This model is glTF (.glb/.gltf), which requires glTFast. Install it from the MCP for Unity → Dependencies tab.");
+                    "This model is glTF (.glb/.gltf), which requires glTFast. Install it from the MCP for Unity → Packages tab.");
             }
 
             AssetDatabase.ImportAsset(modelRel, ImportAssetOptions.ForceUpdate);
