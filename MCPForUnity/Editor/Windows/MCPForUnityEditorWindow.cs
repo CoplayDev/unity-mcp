@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Services.AssetGen.Import;
 using MCPForUnity.Editor.Windows.Components.Advanced;
 using MCPForUnity.Editor.Windows.Components.AssetGen;
 using MCPForUnity.Editor.Windows.Components.Branding;
@@ -605,11 +606,13 @@ namespace MCPForUnity.Editor.Windows
             titleContent = new GUIContent(ProductInfo.ProductName);
             EditorApplication.update += OnEditorUpdate;
             OpenWindows.Add(this);
+            OptionalPackageOperation.instance.Changed += RefreshPackages;
         }
 
         private void OnDisable()
         {
             EditorApplication.update -= OnEditorUpdate;
+            OptionalPackageOperation.instance.Changed -= RefreshPackages;
             OpenWindows.Remove(this);
             guiCreated = false;
             toolsLoaded = false;
@@ -811,6 +814,15 @@ namespace MCPForUnity.Editor.Windows
             };
         }
 
+        private void RefreshPackages()
+        {
+            var container = rootVisualElement.Q("deps-container");
+            if (container == null) return;
+            container.Clear();
+            BuildDependenciesSection(container);
+            ApplySectionLastClasses();
+        }
+
         private static void BuildDependenciesSection(VisualElement container)
         {
             var section = new VisualElement();
@@ -823,8 +835,12 @@ namespace MCPForUnity.Editor.Windows
             var content = new VisualElement();
             content.AddToClassList("section-content");
 
-            var desc = new Label("Some tool groups require optional packages. Install them to unlock additional capabilities.");
+            var operation = OptionalPackageOperation.instance;
+            var desc = new Label(string.IsNullOrEmpty(operation.Status)
+                ? "Some tool groups require optional packages. Install them to unlock additional capabilities."
+                : operation.Status) { name = "package-status", enableRichText = false };
             desc.AddToClassList("validation-description");
+            if (!operation.IsBusy && !string.IsNullOrEmpty(operation.Status)) desc.AddToClassList("warning-banner-text");
             desc.style.marginBottom = 4;
             content.Add(desc);
 
@@ -833,120 +849,98 @@ namespace MCPForUnity.Editor.Windows
             bulkRow.style.flexDirection = FlexDirection.Row;
             bulkRow.style.marginBottom = 8;
 
-            var upmPackages = new[] { "com.unity.probuilder", "com.unity.cinemachine", "com.unity.visualeffectgraph", "com.unity.cloud.gltfast" };
+            var packages = UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages();
+            var missing = new List<string>();
+            var removable = new List<string>();
 
-            Button installAllButton = null;
-            installAllButton = new Button(() =>
+            bool roslynLoaded = Type.GetType("Microsoft.CodeAnalysis.CSharp.CSharpCompilation, Microsoft.CodeAnalysis.CSharp") != null;
+            bool roslynInstalledLocally = RoslynInstaller.IsInstalled();
+            bool hasRoslynFiles = RoslynInstaller.HasLocalFiles;
+            // A partial NuGet download can load the compiler but leave its dependencies missing.
+            bool roslynReady = roslynLoaded && (roslynInstalledLocally || !hasRoslynFiles);
+
+            var installAllButton = new Button(() =>
             {
-                if (!EditorUtility.DisplayDialog("Install All Dependencies",
+                if (EditorUtility.DisplayDialog("Install All Dependencies",
                     "This will install Roslyn DLLs, ProBuilder, Cinemachine, VFX Graph, and glTFast. Continue?",
-                    "Install All", "Cancel")) return;
-                installAllButton.SetEnabled(false);
-                installAllButton.text = "Installing...";
-                if (!RoslynInstaller.IsInstalled()) RoslynInstaller.Install(interactive: false);
-                BatchUpmAdd(upmPackages, () =>
-                {
-                    installAllButton.SetEnabled(true);
-                    installAllButton.text = "Install All";
-                });
-            });
-            installAllButton.text = "Install All";
+                    "Install All", "Cancel"))
+                    ChangePackages(true, missing.ToArray(), includeRoslyn: !roslynReady);
+            }) { text = "Install All" };
             installAllButton.AddToClassList("action-button");
             installAllButton.style.marginRight = 4;
             bulkRow.Add(installAllButton);
 
-            Button uninstallAllButton = null;
-            uninstallAllButton = new Button(() =>
+            var uninstallAllButton = new Button(() =>
             {
-                if (!EditorUtility.DisplayDialog("Uninstall All Dependencies",
+                if (EditorUtility.DisplayDialog("Uninstall All Dependencies",
                     "This will remove Roslyn DLLs, ProBuilder, Cinemachine, VFX Graph, and glTFast. Continue?",
-                    "Uninstall All", "Cancel")) return;
-                uninstallAllButton.SetEnabled(false);
-                uninstallAllButton.text = "Removing...";
-                UninstallRoslyn();
-                BatchUpmRemove(upmPackages, () =>
-                {
-                    uninstallAllButton.SetEnabled(true);
-                    uninstallAllButton.text = "Uninstall All";
-                });
-            });
-            uninstallAllButton.text = "Uninstall All";
+                    "Uninstall All", "Cancel"))
+                    ChangePackages(false, removable.ToArray(), includeRoslyn: hasRoslynFiles);
+            }) { text = "Uninstall All" };
             uninstallAllButton.AddToClassList("action-button");
             bulkRow.Add(uninstallAllButton);
 
             content.Add(bulkRow);
 
-            // Roslyn — for execute_code modern C# support
-            // Check if Roslyn types are actually loaded (covers NuGet, Plugins folder, etc.)
-            bool roslynLoaded = Type.GetType("Microsoft.CodeAnalysis.CSharp.CSharpCompilation, Microsoft.CodeAnalysis.CSharp") != null;
-            bool roslynInstalledLocally = RoslynInstaller.IsInstalled();
             AddDependencyRow(content,
                 "Roslyn (C# 12+ Compiler)",
                 "Enables modern C# syntax in execute_code tool (scripting_ext group).",
-                roslynLoaded,
+                roslynReady,
                 roslynInstalledLocally
                     ? "Installed via Plugins/Roslyn \u2014 execute_code uses Roslyn"
                     : "Available (loaded from NuGet/external) \u2014 execute_code uses Roslyn",
-                MCPForUnity.Editor.Tools.ExecuteCode.CodeDomAvailable
+                roslynInstalledLocally ? "Roslyn has not loaded. Reload scripts or reinstall."
+                : roslynLoaded ? "Incomplete Roslyn installation. Install again to repair."
+                : MCPForUnity.Editor.Tools.ExecuteCode.CodeDomAvailable
                     ? "Not installed \u2014 execute_code falls back to C# 6 (CodeDom)"
                     : "Not installed \u2014 execute_code needs Roslyn on this .NET Editor",
-                done => { RoslynInstaller.Install(interactive: true); done?.Invoke(); },
-                roslynInstalledLocally
-                    ? (Action<Action>)(done => { UninstallRoslyn(); done?.Invoke(); })
-                    : null);
+                () => ChangePackages(true, Array.Empty<string>(), includeRoslyn: true),
+                roslynInstalledLocally ? () => ChangePackages(false, Array.Empty<string>(), includeRoslyn: true) : null);
 
-            // ProBuilder
-            bool hasProBuilder = Type.GetType("UnityEngine.ProBuilder.ProBuilderMesh, Unity.ProBuilder") != null;
-            AddDependencyRow(content,
-                "ProBuilder",
+            void AddUpmRow(string id, string name, string description, string missingText,
+                bool loaded = false, string installedText = "Installed")
+            {
+                var package = packages.FirstOrDefault(p => p.name == id);
+                bool installed = package != null || loaded;
+                bool direct = package?.isDirectDependency == true;
+                if (!installed) missing.Add(id);
+                if (direct) removable.Add(id);
+
+                AddDependencyRow(content, name, description, installed, installedText, missingText,
+                    () => ChangePackages(true, new[] { id }),
+                    direct ? () => ChangePackages(false, new[] { id }) : null);
+            }
+
+            AddUpmRow("com.unity.probuilder", "ProBuilder",
                 "Required for the manage_probuilder tool (probuilder group).",
-                hasProBuilder,
-                "Installed",
                 "Not installed",
-                done => InstallUpmPackage("com.unity.probuilder", done),
-                done => RemoveUpmPackage("com.unity.probuilder", done));
-
-            // Cinemachine
-            bool hasCinemachine = Type.GetType("Unity.Cinemachine.CinemachineCamera, Unity.Cinemachine") != null
-                || Type.GetType("Cinemachine.CinemachineVirtualCamera, Cinemachine") != null;
-            AddDependencyRow(content,
-                "Cinemachine",
+                Type.GetType("UnityEngine.ProBuilder.ProBuilderMesh, Unity.ProBuilder") != null);
+            AddUpmRow("com.unity.cinemachine", "Cinemachine",
                 "Enhances manage_camera with virtual camera support (core group).",
-                hasCinemachine,
-                "Installed",
                 "Not installed \u2014 camera tool works without it",
-                done => InstallUpmPackage("com.unity.cinemachine", done),
-                done => RemoveUpmPackage("com.unity.cinemachine", done));
-
-            // VFX Graph — uses preprocessor symbol, so check via UPM package list
-            bool hasVfxGraph = IsUpmPackageInstalled("com.unity.visualeffectgraph");
-            AddDependencyRow(content,
-                "VFX Graph",
+                Type.GetType("Unity.Cinemachine.CinemachineCamera, Unity.Cinemachine") != null
+                || Type.GetType("Cinemachine.CinemachineVirtualCamera, Cinemachine") != null);
+            AddUpmRow("com.unity.visualeffectgraph", "VFX Graph",
                 "Enables VisualEffect support in manage_vfx tool (vfx group).",
-                hasVfxGraph,
-                "Installed",
-                "Not installed \u2014 VFX tool falls back to ParticleSystem/LineRenderer",
-                done => InstallUpmPackage("com.unity.visualeffectgraph", done),
-                done => RemoveUpmPackage("com.unity.visualeffectgraph", done));
-
-            // glTFast — uses an assembly type, but also check via UPM package list
-            bool hasGltfast = IsUpmPackageInstalled("com.unity.cloud.gltfast") || Type.GetType("GLTFast.GltfImport, glTFast") != null;
-            AddDependencyRow(content,
-                "glTFast (glTF/GLB import)",
+                "Not installed \u2014 VFX tool falls back to ParticleSystem/LineRenderer");
+            AddUpmRow("com.unity.cloud.gltfast", "glTFast (glTF/GLB import)",
                 "Enables .glb/.gltf model import for the AI Asset Generation tools (asset_gen group).",
-                hasGltfast,
-                "Installed — GLB generation/import works",
                 "Not installed — GLB import is unavailable; FBX still works, or install to enable GLB",
-                done => InstallUpmPackage("com.unity.cloud.gltfast", done),
-                done => RemoveUpmPackage("com.unity.cloud.gltfast", done));
+                ModelImportPipeline.IsGltfastAvailable(), "Installed — GLB generation/import works");
 
+            if (operation.IsBusy) content.Query<Button>().ForEach(button => button.SetEnabled(false));
+            else
+            {
+                installAllButton.SetEnabled(missing.Count > 0 || !roslynReady);
+                uninstallAllButton.SetEnabled(removable.Count > 0 || hasRoslynFiles);
+            }
             section.Add(content);
             container.Add(section);
         }
 
         private static void AddDependencyRow(VisualElement parent, string name, string description,
             bool isInstalled, string installedText, string missingText,
-            Action<Action> installAction, Action<Action> uninstallAction)
+            Action installAction, Action uninstallAction)
         {
             var row = new VisualElement();
             row.style.marginBottom = 8;
@@ -985,124 +979,38 @@ namespace MCPForUnity.Editor.Windows
             buttonRow.style.flexDirection = FlexDirection.Row;
             buttonRow.style.marginTop = 4;
 
-            if (!isInstalled && installAction != null)
-            {
-                Button btn = null;
-                btn = new Button(() =>
-                {
-                    btn.SetEnabled(false);
-                    btn.text = "Installing...";
-                    Action restore = () =>
-                    {
-                        btn.SetEnabled(true);
-                        btn.text = "Install";
-                    };
-                    try { installAction(restore); }
-                    catch (Exception e)
-                    {
-                        Debug.LogError($"[MCP] Install failed: {e.Message}");
-                        restore();
-                    }
-                });
-                btn.text = "Install";
-                btn.AddToClassList("action-button");
-                buttonRow.Add(btn);
-            }
-
-            if (isInstalled && uninstallAction != null)
-            {
-                Button btn = null;
-                btn = new Button(() =>
-                {
-                    if (!EditorUtility.DisplayDialog("Remove " + name,
-                        $"Are you sure you want to remove {name}?", "Remove", "Cancel")) return;
-                    btn.SetEnabled(false);
-                    btn.text = "Removing...";
-                    Action restore = () =>
-                    {
-                        btn.SetEnabled(true);
-                        btn.text = "Uninstall";
-                    };
-                    try { uninstallAction(restore); }
-                    catch (Exception e)
-                    {
-                        Debug.LogError($"[MCP] Uninstall failed: {e.Message}");
-                        restore();
-                    }
-                });
-                btn.text = "Uninstall";
-                btn.AddToClassList("action-button");
-                buttonRow.Add(btn);
-            }
-
-            if (buttonRow.childCount > 0)
-                row.Add(buttonRow);
-
             parent.Add(row);
-        }
+            var action = isInstalled ? uninstallAction : installAction;
+            if (action == null) return;
 
-        private static void InstallUpmPackage(string packageId, Action onComplete = null)
-        {
-            BatchUpmAdd(new[] { packageId }, onComplete);
-        }
-
-        private static void RemoveUpmPackage(string packageId, Action onComplete = null)
-        {
-            BatchUpmRemove(new[] { packageId }, onComplete);
-        }
-
-        private static void BatchUpmAdd(string[] packageIds, Action onComplete = null)
-        {
-            var request = UnityEditor.PackageManager.Client.AddAndRemove(packageIds, null);
-            EditorUtility.DisplayProgressBar("Installing Packages", $"Installing {packageIds.Length} package(s)...", 0.5f);
-            PollUpmRequest(request, "install", onComplete);
-        }
-
-        private static void BatchUpmRemove(string[] packageIds, Action onComplete = null)
-        {
-            var request = UnityEditor.PackageManager.Client.AddAndRemove(null, packageIds);
-            EditorUtility.DisplayProgressBar("Removing Packages", $"Removing {packageIds.Length} package(s)...", 0.5f);
-            PollUpmRequest(request, "remove", onComplete);
-        }
-
-        private static void PollUpmRequest(UnityEditor.PackageManager.Requests.AddAndRemoveRequest request, string verb, Action onComplete)
-        {
-            EditorApplication.CallbackFunction pollCallback = null;
-            pollCallback = () =>
+            var button = new Button(() =>
             {
-                if (!request.IsCompleted) return;
-                EditorApplication.update -= pollCallback;
-                EditorUtility.ClearProgressBar();
-                if (request.Status == UnityEditor.PackageManager.StatusCode.Success)
-                    Debug.Log($"[MCP] Package {verb} succeeded.");
-                else
-                    Debug.LogError($"[MCP] Package {verb} failed: {request.Error?.message}");
-                onComplete?.Invoke();
-            };
-            EditorApplication.update += pollCallback;
+                if (!isInstalled || EditorUtility.DisplayDialog("Remove " + name,
+                    $"Are you sure you want to remove {name}?", "Remove", "Cancel"))
+                    action();
+            }) { text = isInstalled ? "Uninstall" : "Install" };
+            button.AddToClassList("action-button");
+            buttonRow.Add(button);
+            row.Add(buttonRow);
         }
 
-        private static void UninstallRoslyn()
+        private static void ChangePackages(bool install, string[] packageIds, bool includeRoslyn = false)
         {
-            string folder = System.IO.Path.Combine(Application.dataPath, "Plugins/Roslyn");
-            if (System.IO.Directory.Exists(folder))
+            var operation = OptionalPackageOperation.instance;
+            operation.Run(install, () =>
             {
-                System.IO.Directory.Delete(folder, true);
-                string metaPath = folder + ".meta";
-                if (System.IO.File.Exists(metaPath))
-                    System.IO.File.Delete(metaPath);
-                AssetDatabase.Refresh();
-                Debug.Log("[MCP] Roslyn DLLs removed from Assets/Plugins/Roslyn/");
-            }
-        }
+                if (includeRoslyn && install)
+                {
+                    RoslynInstaller.Install(packageIds.Length == 0 || RoslynInstaller.IsInstalled(), out var error);
+                    // Continue with independent UPM packages even if the NuGet download failed.
+                    operation.RecordFailure(error);
+                }
+                else if (includeRoslyn)
+                    RoslynInstaller.Uninstall();
 
-        private static bool IsUpmPackageInstalled(string packageId)
-        {
-            // Check manifest.json directly — faster than async UPM API
-            string manifestPath = System.IO.Path.Combine(Application.dataPath, "../Packages/manifest.json");
-            if (!System.IO.File.Exists(manifestPath)) return false;
-            string manifest = System.IO.File.ReadAllText(manifestPath);
-            return manifest.Contains($"\"{packageId}\"");
+                if (packageIds.Length == 0) return null;
+                return UnityEditor.PackageManager.Client.AddAndRemove(install ? packageIds : null, install ? null : packageIds);
+            });
         }
     }
 }

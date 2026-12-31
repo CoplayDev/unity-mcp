@@ -24,6 +24,9 @@ namespace MCPForUnity.Editor.Setup
             ("system.runtime.compilerservices.unsafe","6.0.0",  "lib/netstandard2.0/System.Runtime.CompilerServices.Unsafe.dll",   "System.Runtime.CompilerServices.Unsafe.dll"),
         };
 
+        internal static bool HasLocalFiles => Array.Exists(NuGetEntries,
+            entry => File.Exists(Path.Combine(Application.dataPath, PluginsRelPath, entry.dllName)));
+
         public static bool IsInstalled()
         {
             string folder = Path.Combine(Application.dataPath, PluginsRelPath);
@@ -56,8 +59,31 @@ namespace MCPForUnity.Editor.Setup
             return true;
         }
 
-        public static void Install(bool interactive = true)
+        internal static void Uninstall()
         {
+            if (!HasLocalFiles) return;
+            string folder = Path.Combine(Application.dataPath, PluginsRelPath);
+            // A partial installation may share this folder with unrelated user files.
+            foreach (var entry in NuGetEntries)
+            {
+                string path = Path.Combine(folder, entry.dllName);
+                if (!File.Exists(path)) continue;
+                File.Delete(path);
+                File.Delete(path + ".meta");
+            }
+            if (Directory.GetFileSystemEntries(folder).Length == 0)
+            {
+                Directory.Delete(folder);
+                File.Delete(folder + ".meta");
+            }
+            AssetDatabase.Refresh();
+        }
+
+        public static void Install(bool interactive = true) => Install(interactive, out _);
+
+        internal static void Install(bool interactive, out string error)
+        {
+            error = null;
             if (IsInstalled() && interactive)
             {
                 if (!EditorUtility.DisplayDialog(
@@ -102,10 +128,7 @@ namespace MCPForUnity.Editor.Setup
                         byte[] dllBytes = ExtractFileFromZip(nupkgBytes, dllPathInZip);
 
                         if (dllBytes == null)
-                        {
-                            Debug.LogError($"[MCP] Could not find {dllPathInZip} in {packageId}.{pkgVersion}.nupkg");
-                            continue;
-                        }
+                            throw new InvalidDataException($"Could not find {dllPathInZip} in {packageId}.{pkgVersion}.nupkg");
 
                         string destPath = Path.Combine(destFolder, dllName);
                         File.WriteAllBytes(destPath, dllBytes);
@@ -116,6 +139,8 @@ namespace MCPForUnity.Editor.Setup
                 if (interactive)
                     EditorUtility.DisplayProgressBar("Installing Roslyn", "Refreshing assets...", 0.95f);
 
+                if (!IsInstalled())
+                    throw new InvalidDataException("The downloaded Roslyn DLLs are incomplete or outdated.");
                 AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
 
                 if (interactive)
@@ -133,6 +158,7 @@ namespace MCPForUnity.Editor.Setup
             catch (Exception e)
             {
                 if (interactive) EditorUtility.ClearProgressBar();
+                error = $"Roslyn installation failed: {e.Message}";
                 Debug.LogError($"[MCP] Failed to install Roslyn: {e}");
 
                 if (interactive)
