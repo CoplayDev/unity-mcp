@@ -1,6 +1,6 @@
 # Provider icons
 
-These marks identify the services in the Generative tab. They belong to their respective owners.
+These marks identify the services in the Asset Gen tab. They belong to their respective owners.
 
 - [Tripo](https://www.tripo3d.ai/favicon.ico) uses the embedded 32 px PNG.
 - [Meshy](https://www.meshy.ai/media-kit) uses the [full-color logomark](https://cdn.meshy.ai/ti_w:64,q:100/landing-assets/media-kit/meshy-logo-general.webp) converted to PNG.

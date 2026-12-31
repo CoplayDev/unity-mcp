@@ -1,24 +1,24 @@
 <ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="True">
     <Style src="../Common.uss" />
     <ui:VisualElement name="assetgen-section" class="section">
-        <ui:Label text="AI Asset Generation" class="section-title" />
-        <ui:VisualElement class="section-content">
-            <ui:Label name="assetgen-help" class="validation-description" text="Enter your own provider API keys. Generation is triggered via MCP tools / CLI, not here. Keys are stored in your OS secure store (Keychain / Credential Manager / libsecret), never in the project." />
-            <ui:VisualElement name="gltfast-notice" class="warning-banner">
-                <ui:Label class="warning-banner-text" text="GLB import needs the glTFast package — install it from the Dependencies tab." />
-            </ui:VisualElement>
-            <ui:VisualElement class="setting-row" style="margin-top: 4px;">
-                <ui:Button name="assetgen-refresh" text="Refresh" class="icon-button" />
-                <ui:Label name="assetgen-refresh-status" class="help-text" />
-            </ui:VisualElement>
-            <ui:VisualElement name="assetgen-providers-container" style="margin-top: 8px;" />
-            <ui:VisualElement name="blender-bridge-panel" style="background-color: rgba(0, 0, 0, 0.2); padding: 8px; margin-bottom: 10px; border-radius: 4px;">
+        <ui:VisualElement class="setting-row" name="provider-toolbar">
+            <ui:Label text="Providers" class="section-title" />
+            <ui:Label name="assetgen-refresh-status" class="help-text" />
+            <ui:Button name="assetgen-refresh" text="Refresh models" class="icon-button" />
+        </ui:VisualElement>
+        <ui:Label name="assetgen-help" text="Generate via MCP or CLI. Keys stay in your OS secure store." />
+        <ui:VisualElement name="gltfast-notice" class="warning-banner">
+            <ui:Label class="warning-banner-text" text="GLB import requires glTFast." />
+            <ui:Button name="open-packages" text="Open Packages" />
+        </ui:VisualElement>
+        <ui:VisualElement name="assetgen-providers-container" />
+        <ui:Foldout name="assetgen-blender" text="Blender Bridge" value="false" class="assetgen-options">
+            <ui:VisualElement name="blender-bridge-panel">
                 <ui:VisualElement class="override-row" style="margin-top: 0;">
-                    <ui:Label text="Blender Bridge" class="config-label" style="margin-top: 0;" />
                     <ui:VisualElement name="blender-status-dot" class="status-indicator-small" />
                     <ui:Label name="blender-status-label" class="help-text" style="margin-left: 6px; margin-bottom: 0; flex-grow: 1;" />
                 </ui:VisualElement>
-                <ui:Label class="help-text" style="white-space: normal;" text="Talks directly to the BlenderMCP addon socket in a running Blender (N panel &#8594; Connect to MCP server). Powers the blender_bridge tool and Window &#8594; MCP for Unity &#8594; Blender Bridge. No API keys involved." />
+                <ui:Label class="help-text" style="white-space: normal;" text="In Blender, open the N panel and select Connect to MCP server. No API key is needed." />
                 <ui:VisualElement class="setting-row">
                     <ui:Label text="Addon Socket:" class="setting-label" />
                     <ui:TextField name="blender-host" style="width: 140px;" />
@@ -50,21 +50,22 @@
                 </ui:VisualElement>
                 <ui:Label name="blender-action-status" class="help-text" style="white-space: normal;" />
             </ui:VisualElement>
-            <ui:Label text="Preferences" class="config-label" />
+        </ui:Foldout>
+        <ui:Foldout name="assetgen-output" text="Output settings" value="false" class="assetgen-options">
             <ui:VisualElement class="setting-row">
-                <ui:Label text="Default 3D Format:" class="setting-label" />
+                <ui:Label text="Default 3D format" class="setting-label" />
                 <ui:DropdownField name="assetgen-format-dropdown" class="setting-dropdown-inline" />
             </ui:VisualElement>
             <ui:VisualElement class="override-row" style="margin-top: 8px;">
-                <ui:Label text="Output Root:" class="override-label" />
+                <ui:Label text="Output folder" class="override-label" />
             </ui:VisualElement>
             <ui:VisualElement class="path-override-controls">
                 <ui:TextField name="assetgen-output-root" placeholder-text="Assets/Generated" class="override-field" />
             </ui:VisualElement>
             <ui:VisualElement class="setting-row">
-                <ui:Label text="Auto-Normalize Imported Models:" class="setting-label" />
+                <ui:Label text="Auto-normalize imported models" class="setting-label" />
                 <ui:Toggle name="assetgen-auto-normalize" class="setting-toggle" />
             </ui:VisualElement>
-        </ui:VisualElement>
+        </ui:Foldout>
     </ui:VisualElement>
 </ui:UXML>

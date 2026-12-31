@@ -75,7 +75,7 @@
 .tab-toolbar {
     height: 31px;
     flex-shrink: 0;
-    padding: 0 8px;
+    padding: 0 4px;
     background-color: transparent;
     border-width: 0;
     border-bottom-width: 1px;
@@ -87,7 +87,7 @@
     flex-shrink: 1;
     height: 100%;
     margin: 0;
-    padding: 0 3px;
+    padding: 0 2px;
     justify-content: center;
     border-width: 0;
     border-bottom-width: 2px;
@@ -262,4 +262,131 @@
 
 .unity-theme-dark .update-notification-text {
     color: rgba(150, 255, 150, 1);
+}
+
+/* Keep the provider list readable in a docked window. */
+#assetgen-section {
+    padding: 6px 8px 10px 8px;
+    border-width: 0;
+    background-color: transparent;
+}
+
+#provider-toolbar {
+    flex-wrap: nowrap;
+}
+
+#provider-toolbar .section-title {
+    margin: 0;
+    padding: 0;
+    border-width: 0;
+}
+
+#assetgen-refresh-status {
+    margin: 0 6px;
+    flex-grow: 1;
+    -unity-text-align: middle-right;
+}
+
+#assetgen-help, #assetgen-section .help-text {
+    font-size: 11px;
+    white-space: normal;
+    color: rgba(200, 200, 200, 0.9);
+}
+
+.unity-theme-light #assetgen-help, .unity-theme-light #assetgen-section .help-text {
+    color: rgb(70, 70, 70);
+}
+
+#gltfast-notice {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    margin: 6px 0 0 0;
+    padding: 2px 6px;
+}
+
+#assetgen-section .warning-banner-text {
+    flex-shrink: 1;
+    color: rgb(255, 204, 116);
+}
+
+.unity-theme-light #assetgen-section .warning-banner-text {
+    color: rgb(102, 61, 0);
+}
+
+.provider-category {
+    margin: 10px 0 2px 0;
+    font-size: 11px;
+    -unity-font-style: bold;
+}
+
+.provider-row, .assetgen-options {
+    border-top-width: 1px;
+    border-top-color: rgba(128, 128, 128, 0.27);
+}
+
+.provider-row > Foldout, .assetgen-options {
+    margin: 0;
+}
+
+.provider-row .unity-foldout__toggle, .assetgen-options > .unity-foldout__toggle {
+    height: 29px;
+    margin: 0;
+}
+
+.provider-row .unity-foldout__toggle {
+    margin-right: 82px;
+}
+
+.provider-row .unity-foldout__toggle:hover, .assetgen-options > .unity-foldout__toggle:hover {
+    background-color: rgba(128, 128, 128, 0.12);
+}
+
+.provider-status {
+    font-size: 11px;
+    opacity: 0.8;
+    -unity-text-align: middle-right;
+    flex-shrink: 1;
+}
+
+.provider-status.status-ok {
+    opacity: 1;
+    color: rgb(115, 210, 159);
+}
+
+.unity-theme-light .provider-status.status-ok {
+    color: rgb(23, 105, 70);
+}
+
+Toggle.provider-action {
+    align-items: center;
+}
+
+.provider-action {
+    position: absolute;
+    top: 4px;
+    height: 21px;
+    margin: 0;
+    right: 2px;
+    width: 65px;
+}
+
+.provider-row .unity-foldout__content {
+    margin: 0 0 6px 14px;
+}
+
+.provider-row .setting-label {
+    min-width: 60px;
+}
+
+.provider-row .setting-dropdown-inline {
+    flex-basis: 120px;
+}
+
+#assetgen-providers-container {
+    margin-bottom: 8px;
+}
+
+#blender-bridge-panel .path-override-controls {
+    flex-wrap: wrap;
 }

@@ -14,9 +14,9 @@
             <uie:ToolbarToggle name="clients-tab" tooltip="Connect Unity and configure MCP clients" text="Connect" value="true" />
             <uie:ToolbarToggle name="tools-tab" tooltip="Choose which tools clients can use" text="Tools" />
             <uie:ToolbarToggle name="resources-tab" tooltip="Choose which resources clients can read" text="Resources" />
-            <uie:ToolbarToggle name="assetgen-tab" tooltip="Set up AI asset generation and Blender Bridge" text="Generative" />
-            <uie:ToolbarToggle name="deps-tab" tooltip="Check and install dependencies" text="Deps" />
-            <uie:ToolbarToggle name="advanced-tab" tooltip="Manage server settings, logging and script validation" text="Advanced" />
+            <uie:ToolbarToggle name="assetgen-tab" tooltip="Set up AI asset generation and Blender Bridge" text="Asset Gen" />
+            <uie:ToolbarToggle name="deps-tab" tooltip="Install or remove optional packages and Roslyn" text="Packages" />
+            <uie:ToolbarToggle name="advanced-tab" tooltip="Manage server settings, logging and script validation" text="Settings" />
         </uie:Toolbar>
         <ui:ScrollView name="clients-panel" class="panel-scroll" style="flex-grow: 1;">
             <ui:VisualElement name="clients-container" class="section-stack" />

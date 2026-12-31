@@ -169,7 +169,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             if (refreshButton != null)
             {
                 refreshButton.tooltip =
-                    "Refresh fal image, sound and 3D models, and OpenRouter images.";
+                    "Refresh fal and OpenRouter models. Catalogs update automatically every 24 hours.";
                 refreshButton.clicked += OnRefreshClicked;
             }
         }
@@ -197,7 +197,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
         private async Task RefreshCatalog(bool force)
         {
             refreshButton?.SetEnabled(false);
-            if (refreshStatusLabel != null) SetStatus(refreshStatusLabel, "Checking model catalogs…", true);
+            if (refreshStatusLabel != null) SetStatus(refreshStatusLabel, "Checking models…", true);
             try
             {
                 // A committed refresh raises Changed, which rebuilds only the affected model controls;
@@ -207,7 +207,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
                 string error = FalModelCatalog.LastError("image") ?? FalModelCatalog.LastError("audio") ?? FalModelCatalog.LastError("model") ?? OpenRouterModelCatalog.LastError;
                 string verified = FalModelCatalog.VerifiedAt("audio") ?? FalModelCatalog.VerifiedAt("image");
                 string when = DateTime.TryParse(verified, out var time) ? time.ToLocalTime().ToString("g") : "unknown";
-                string label = error != null ? error : "Catalogs checked " + when + " · refreshed automatically every 24 hours";
+                string label = error ?? (verified == null ? "Using bundled models" : "Checked " + when);
                 if (refreshStatusLabel != null) SetStatus(refreshStatusLabel, label, error == null);
             }
             finally { refreshButton?.SetEnabled(true); }
@@ -242,6 +242,8 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
                 return;
             }
 
+            // Rebuilding after a key change or a tab switch should keep the same rows open.
+            var expanded = providersContainer.Query<Foldout>().ToList().Where(row => row.value).Select(row => row.name).ToList();
             providersContainer.Clear();
             modelEnableToggles.Clear();
             modelControls.Clear();
@@ -266,94 +268,75 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
                 AddProviderRow(imagePanel, provider.Id, provider.Label, "image");
             }
 
-            var audioPanel = AddCategoryPanel("Sound (fal.ai)");
+            var audioPanel = AddCategoryPanel("Audio");
             AddSharedFalRow(audioPanel, "audio", "fal (audio)");
+
+            foreach (string name in expanded)
+                providersContainer.Q<Foldout>(name).value = true;
         }
 
-        /// <summary>
-        /// Creates a darker rounded panel with a title (added to the providers container). Each of the
-        /// three categories (3D / 2D / sound) gets its own panel so they read as distinct blocks.
-        /// </summary>
         private VisualElement AddCategoryPanel(string title)
         {
             var panel = new VisualElement();
-            panel.style.backgroundColor = new Color(0f, 0f, 0f, 0.20f);
-            panel.style.paddingTop = 8;
-            panel.style.paddingBottom = 8;
-            panel.style.paddingLeft = 8;
-            panel.style.paddingRight = 8;
-            panel.style.marginBottom = 10;
-            panel.style.borderTopLeftRadius = 4;
-            panel.style.borderTopRightRadius = 4;
-            panel.style.borderBottomLeftRadius = 4;
-            panel.style.borderBottomRightRadius = 4;
-
-            var label = new Label(title);
-            label.AddToClassList("config-label");
-            label.style.marginTop = 0;
-            panel.Add(label);
-
+            var heading = new Label(title);
+            heading.AddToClassList("provider-category");
+            panel.Add(heading);
             providersContainer.Add(panel);
             return panel;
         }
 
-        private VisualElement CreateProviderRow(string id, string displayName, Label status, Toggle enableToggle = null)
+        private Foldout AddProviderDetails(VisualElement parent, string kind, string id, string displayName,
+            Label status, VisualElement action)
         {
             var row = new VisualElement();
-            row.style.marginBottom = 8;
-            row.style.paddingBottom = 8;
-            row.style.borderBottomWidth = 1;
-            row.style.borderBottomColor = new Color(0.3f, 0.3f, 0.3f, 0.3f);
+            row.AddToClassList("provider-row");
+            parent.Add(row);
 
-            var header = new VisualElement();
-            header.style.flexDirection = FlexDirection.Row;
-            header.style.alignItems = Align.Center;
-            header.style.marginBottom = 2;
+            // Each fal category has its own model selection, even though the key is shared.
+            var details = new Foldout { name = kind + "-" + id, text = displayName, value = false };
+            row.Add(details);
 
+            var header = details.Q<Toggle>();
             var icon = AssetDatabase.LoadAssetAtPath<Texture2D>($"{providerIconPath}/{id}.png");
             if (icon != null)
             {
-                header.Add(new Image
+                // Place the icon between the native disclosure arrow and the provider name.
+                header.Q(className: Toggle.inputUssClassName).Insert(1, new Image
                 {
                     image = icon,
                     pickingMode = PickingMode.Ignore,
-                    style = { width = 16, height = 16, flexShrink = 0, marginRight = 4 }
+                    style = { width = 16, height = 16, alignSelf = Align.Center, flexShrink = 0, marginRight = 6 }
                 });
             }
 
-            var nameLabel = new Label(displayName);
-            nameLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-            nameLabel.style.flexShrink = 0;
-            header.Add(nameLabel);
-
-            status.AddToClassList("help-text");
-            status.style.flexGrow = 1;
-            status.style.marginLeft = 8;
-            status.style.marginBottom = 0;
+            status.AddToClassList("provider-status");
             header.Add(status);
-            if (enableToggle != null)
-                header.Add(enableToggle);
-
-            row.Add(header);
-            return row;
+            // A sibling of the foldout so changing Enabled never opens or closes the row.
+            action.AddToClassList("provider-action");
+            row.Add(action);
+            return details;
         }
 
         private Toggle AddProviderRow(VisualElement parent, string id, string displayName, string kind)
         {
             var statusLabel = new Label();
             var enableToggle = new Toggle("Enabled");
-            // Leave room for the key status when docked in a narrow window.
             enableToggle.labelElement.style.minWidth = 0;
             enableToggle.SetValueWithoutNotify(AssetGenPrefs.IsProviderEnabled(id));
-            enableToggle.tooltip = $"Enable the {displayName} provider for asset generation.";
-            var row = CreateProviderRow(id, displayName, statusLabel, enableToggle);
+            enableToggle.tooltip = id == "rodin"
+                ? "Send prompts to Hyper3D. Personal keys may incur charges."
+                : $"Enable the {displayName} provider for asset generation.";
+            var row = AddProviderDetails(parent, kind, id, displayName, statusLabel, enableToggle);
 
-            // Masked key field + Save / Clear / Test buttons.
+            // Masked key field + Save / Clear / Check buttons.
             var fieldRow = new VisualElement();
             fieldRow.style.flexDirection = FlexDirection.Row;
             fieldRow.style.alignItems = Align.Center;
 
-            var keyField = new TextField();
+            var keyLabel = new Label("API key");
+            keyLabel.AddToClassList("setting-label");
+            fieldRow.Add(keyLabel);
+            var keyField = new TextField { name = "provider-key" };
             keyField.isPasswordField = true;
             keyField.maskChar = '*';
             keyField.style.flexGrow = 1;
@@ -372,7 +355,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             clearButton.AddToClassList("icon-button");
             fieldRow.Add(clearButton);
 
-            var testButton = new Button { text = "Test" };
+            var testButton = new Button { text = "Check", tooltip = "Check for a saved key on this computer. No request is sent." };
             testButton.AddToClassList("icon-button");
             fieldRow.Add(testButton);
 
@@ -393,14 +376,14 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
                 if (id == "rodin")
                 {
                     string mode = RodinAdapter.GetAuthMode();
-                    string label = mode == "personal" ? "personal key (may charge)"
-                        : mode == "public_trial" ? "limited public trial" : "key lookup failed";
+                    string label = mode == "personal" ? "Key · may incur fees"
+                        : mode == "public_trial" ? "Limited trial" : "Key lookup failed";
                     SetStatus(statusLabel, label, mode == "personal");
                     return;
                 }
                 bool present = saved ?? HasKey(id);
-                SetStatus(statusLabel, test ? (present ? "key present ✓" : "no key set")
-                    : (present ? "saved ✓" : "not set"), present);
+                SetStatus(statusLabel, test ? (present ? "Key found" : "No key found")
+                    : (present ? "Key set" : "No key"), present);
             }
 
             // Persist the typed key, then clear the field so the secret is never displayed.
@@ -423,7 +406,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
                 catch (Exception ex)
                 {
                     if (id != "rodin") McpLog.Warn($"Failed to store {id} key: {ex.Message}");
-                    SetStatus(statusLabel, "save failed", false);
+                    SetStatus(statusLabel, "Save failed", false);
                 }
             }
 
@@ -462,7 +445,6 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             // models, e.g. the Sketchfab marketplace).
             AddModelDropdown(row, kind, id);
 
-            parent.Add(row);
             return enableToggle;
         }
 
@@ -624,6 +606,45 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             meta.AddToClassList("warning-banner-text");
         }
 
+        internal void ShowBlenderSettings()
+        {
+            var settings = Root.Q<Foldout>("assetgen-blender");
+            Reveal(settings, settings.Q<Toggle>());
+        }
+
+        private void FocusFalKey()
+        {
+            var owner = providersContainer.Q<Foldout>("image-fal");
+            Reveal(owner, owner.Q<TextField>("provider-key"));
+        }
+
+        private static void Reveal(Foldout row, VisualElement target)
+        {
+            if (row.value && row.layout.height > 0)
+                ScrollAndFocus();
+            else
+            {
+                // Wait for the opened row to have valid bounds before scrolling.
+                row.RegisterCallback<GeometryChangedEvent>(OnExpanded);
+                row.value = true;
+            }
+
+            void OnExpanded(GeometryChangedEvent evt)
+            {
+                row.UnregisterCallback<GeometryChangedEvent>(OnExpanded);
+                row.schedule.Execute(ScrollAndFocus);
+            }
+
+            void ScrollAndFocus()
+            {
+                // A tall section can exceed the viewport. Keep its header in view.
+                var scroll = row.GetFirstAncestorOfType<ScrollView>();
+                if (scroll != null)
+                    scroll.scrollOffset = new Vector2(0, row.ChangeCoordinatesTo(scroll.contentContainer, Vector2.zero).y);
+                target.Focus();
+            }
+        }
+
         /// <summary>
         /// fal audio / 3D row: no enable toggle and no key field — these kinds reuse the single fal
         /// key owned by the Image "fal" row. Surfaces that key's presence and a model dropdown.
@@ -631,13 +652,15 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
         private void AddSharedFalRow(VisualElement parent, string kind, string displayName)
         {
             bool hasFal = HasKey("fal");
-            var status = new Label(hasFal ? "key present ✓ (shared with 2D fal)" : "no fal key — set it in 2D Images");
-            status.style.color = hasFal ? new Color(0.4f, 0.8f, 0.4f) : new Color(0.7f, 0.7f, 0.7f);
-            var row = CreateProviderRow("fal", displayName, status);
-
+            var status = new Label();
+            SetStatus(status, hasFal ? "Shared key" : "No key", hasFal);
+            var editKey = new Button(FocusFalKey)
+            {
+                text = hasFal ? "Edit key" : "Set key",
+                tooltip = "All fal models use the key and enable switch under 2D Images."
+            };
+            var row = AddProviderDetails(parent, kind, "fal", displayName, status, editKey);
             AddModelDropdown(row, kind, "fal");
-
-            parent.Add(row);
         }
 
         /// <summary>
@@ -679,7 +702,7 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             label.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
         }
 
-        private static void SetStatus(Label label, string text, bool ok)
+        private void SetStatus(Label label, string text, bool ok)
         {
             if (label == null)
             {
@@ -687,9 +710,8 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             }
 
             label.text = text;
-            label.style.color = ok
-                ? new Color(0.4f, 0.8f, 0.4f)
-                : new Color(0.7f, 0.7f, 0.7f);
+            label.EnableInClassList("status-ok", ok);
+            if (label == refreshStatusLabel) label.EnableInClassList("warning-banner-text", !ok);
         }
 
         private static bool HasKey(string id)

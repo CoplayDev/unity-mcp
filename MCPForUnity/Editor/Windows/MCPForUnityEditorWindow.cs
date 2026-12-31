@@ -77,7 +77,19 @@ namespace MCPForUnity.Editor.Windows
             }
         }
 
-        public static void ShowWindow()
+        public static void ShowWindow() => ShowAndFocusWindow();
+
+        internal static void ShowBlenderSettings()
+        {
+            var window = ShowAndFocusWindow();
+            window.rootVisualElement.schedule.Execute(() =>
+            {
+                window.SwitchPanel(ActivePanel.AssetGen);
+                window.assetGenSection?.ShowBlenderSettings();
+            });
+        }
+
+        private static MCPForUnityEditorWindow ShowAndFocusWindow()
         {
             var existingWindows = UnityEngine.Resources.FindObjectsOfTypeAll<MCPForUnityEditorWindow>();
             MCPForUnityEditorWindow window = null;
@@ -114,6 +126,7 @@ namespace MCPForUnity.Editor.Windows
             window.Show();
             window.ShowTab();
             window.Focus();
+            return window;
         }
 
         // Helper to check and manage open windows from other classes
@@ -308,7 +321,7 @@ namespace MCPForUnity.Editor.Windows
                     connectionSection?.UpdateVersionMismatchWarning(clientName, mismatchMessage);
             }
 
-            // Build Dependencies section (replaces old Roslyn + Validation in Deps tab)
+            // Build the Packages tab
             BuildDependenciesSection(depsContainer);
 
             // Load and initialize Advanced section
@@ -344,7 +357,7 @@ namespace MCPForUnity.Editor.Windows
                     advancedSection?.UpdateHealthStatus(isHealthy, statusText));
             }
 
-            // Load Validation section into Advanced tab
+            // Load script validation into Settings
             var validationTree = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(
                 $"{basePath}/Editor/Windows/Components/Validation/McpValidationSection.uxml"
             );
@@ -404,6 +417,7 @@ namespace MCPForUnity.Editor.Windows
                 var assetGenRoot = assetGenTree.Instantiate();
                 assetGenContainer.Add(assetGenRoot);
                 assetGenSection = new McpAssetGenSection(assetGenRoot);
+                assetGenRoot.Q<Button>("open-packages").clicked += () => SwitchPanel(ActivePanel.Deps);
             }
             else
             {
@@ -663,6 +677,7 @@ namespace MCPForUnity.Editor.Windows
             tab.RegisterValueChangedCallback(evt =>
             {
                 if (evt.newValue) SwitchPanel(panel);
+                else tab.SetValueWithoutNotify(true);
             });
             return tab;
         }
@@ -801,7 +816,7 @@ namespace MCPForUnity.Editor.Windows
             var section = new VisualElement();
             section.AddToClassList("section");
 
-            var title = new Label("Optional Dependencies");
+            var title = new Label("Optional packages");
             title.AddToClassList("section-title");
             section.Add(title);
 
