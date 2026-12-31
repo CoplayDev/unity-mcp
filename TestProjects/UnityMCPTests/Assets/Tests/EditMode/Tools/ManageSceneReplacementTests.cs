@@ -114,6 +114,40 @@ namespace MCPForUnity.Tests.EditMode.Tools
             Assert.IsFalse(Directory.Exists(_folder + "/NewFolder"));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Create_NestedName_CreatesParentBeforeReplacingScene(bool useTemplate)
+        {
+            // Only exercise a successful single-mode replacement in our own batch scenes.
+            if (!Application.isBatchMode || _restoreRunnerScene || SceneManager.sceneCount != 2)
+                Assert.Ignore("Requires an isolated batch test project.");
+            Assert.IsTrue(EditorSceneManager.CloseScene(_dirty, removeScene: true));
+            var request = new JObject { ["action"] = "create", ["path"] = _folder, ["name"] = "Nested/Lab" };
+            if (useTemplate)
+                request["template"] = "empty";
+
+            var reply = Execute(request);
+            _clean = SceneManager.GetActiveScene();
+            Assert.IsTrue(reply.Value<bool>("success"), reply.ToString());
+            Assert.AreEqual(_folder + "/Nested/Lab.unity", _clean.path);
+            Assert.IsTrue(File.Exists(_clean.path));
+        }
+
+        [Test]
+        public void Create_RejectsParentSegmentsBeforeCreatingFolders()
+        {
+            if (!Application.isBatchMode || _restoreRunnerScene || SceneManager.sceneCount != 2)
+                Assert.Ignore("Requires an isolated batch test project.");
+            Assert.IsTrue(EditorSceneManager.CloseScene(_dirty, removeScene: true));
+            var reply = Execute(new JObject
+            {
+                ["action"] = "create", ["path"] = _folder + "/Sub", ["name"] = "../Lab"
+            });
+            Assert.IsFalse(reply.Value<bool>("success"), reply.ToString());
+            Assert.AreEqual(_clean, SceneManager.GetActiveScene());
+            Assert.IsFalse(Directory.Exists(_folder + "/Sub"));
+        }
+
         [Test]
         public void Create_ReportsAllDirtyScenes()
         {

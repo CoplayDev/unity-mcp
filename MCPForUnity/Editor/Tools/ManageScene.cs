@@ -236,13 +236,18 @@ namespace MCPForUnity.Editor.Tools
                         );
                     if (GetSceneReplacementError() is ErrorResponse createError)
                         return createError;
+                    if (Path.IsPathRooted(relativePath) || !IsProjectRooted(relativePath) ||
+                        relativePath.Split('/').Contains(".."))
+                        return new ErrorResponse("Scene creation requires a path under Assets or Packages.");
                     try
                     {
-                        Directory.CreateDirectory(fullPathDir);
+                        // A nested name contributes to the destination directory too.
+                        fullPath = AssetPathUtility.NormalizeSeparators(fullPath);
+                        Directory.CreateDirectory(Path.GetDirectoryName(fullPath));
                     }
                     catch (Exception e)
                     {
-                        return new ErrorResponse($"Failed to create directory '{fullPathDir}': {e.Message}");
+                        return new ErrorResponse($"Failed to prepare scene path '{relativePath}': {e.Message}");
                     }
                     if (!string.IsNullOrEmpty(cmd.template))
                         return CreateSceneFromTemplate(fullPath, relativePath, cmd.template);
