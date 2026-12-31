@@ -182,19 +182,11 @@ async def sync_tool_visibility_from_unity(
                 t for t in enabled_tools if not t.get("is_built_in", True)
             ]
             try:
-                from models.models import ToolDefinitionModel
                 from services.custom_tool_service import CustomToolService
-
-                custom_tool_models = []
-                for td in custom_tool_dicts:
-                    try:
-                        custom_tool_models.append(ToolDefinitionModel.model_validate(td))
-                    except ValueError:
-                        logger.warning("Invalid custom tool definition for '%s'", td.get("name"))
 
                 service = CustomToolService.get_instance()
                 source = response.get("_unity_instance_id") or instance_id or ""
-                registered = service.register_global_tools(custom_tool_models, owner=("stdio", source))
+                registered = await service.register_stdio_tools(source, custom_tool_dicts)
                 custom_tool_count = len(registered)
                 logger.info(
                     "Registered %d custom tool(s) from Unity via stdio sync",

@@ -86,12 +86,13 @@ def test_conflicting_project_keeps_its_local_schema_without_claiming_a_global_up
     assert service._project_tools["A"]["echo"] == changed
     assert service._global_tools["echo"] == _tool()
 
-    # The optional hash may be absent on a subsequent request.
-    assert service._register_project_tools("B", [changed]) == (["echo"], ["echo"])
-    assert service._global_tools["echo"] == changed
+    # A rejected duplicate must not undo a successful update in the same request.
+    assert service._register_project_tools("B", [changed, _tool("ctx")]) == (["echo"], ["echo"])
+    assert service._global_tools["echo"] == service._project_tools["B"]["echo"] == changed
     # A now shares the served schema, so B cannot replace it unilaterally.
     assert service._register_project_tools("B", [_tool()], "bbb") == ([], [])
     assert service._global_tools["echo"] == changed
+    assert service._project_tools["B"]["echo"] == _tool()
 
 
 @pytest.mark.asyncio

@@ -15,6 +15,7 @@ from models.models import MCPResponse, ToolDefinitionModel, ToolParameterModel
 from core.logging_decorator import log_execution
 from core.telemetry_decorator import telemetry_tool
 from transport.unity_transport import send_with_unity_instance
+from transport.legacy.port_discovery import PortDiscovery
 from transport.legacy.unity_connection import (
     async_send_command_with_retry,
     get_unity_connection_pool,
@@ -357,8 +358,23 @@ class CustomToolService:
         valid = self._declarations.get(owner, {})
         return [valid.get(tool.name, tool) for tool in tools]
 
+    async def register_stdio_tools(self, instance_id: str, tools: list[dict]) -> list[str]:
+        owner = ("stdio", instance_id)
+        others = {
+            key: value for key, value in self._declarations.items()
+            if key[0] == "stdio" and key != owner
+        }
+        if others:
+            # Use normal discovery (including the reload grace period) off the event loop.
+            instances = await asyncio.to_thread(PortDiscovery.discover_all_unity_instances)
+            live = {instance.id for instance in instances}
+            for key, snapshot in others.items():
+                if instance_id in live and key[1] not in live and self._declarations.get(key) is snapshot:
+                    del self._declarations[key]
+        return self.register_global_tools(tools, owner=owner)
+
     def register_global_tools(
-        self, tools: list[ToolDefinitionModel], *, owner: tuple[str, str] = ("stdio", "")
+        self, tools: list[ToolDefinitionModel] | list[dict], *, owner: tuple[str, str] = ("stdio", "")
     ) -> list[str]:
         """Record valid declarations and return names served with the requested schema."""
         # Hub session IDs are unique across projects and users, including reconnects.
@@ -369,24 +385,25 @@ class CustomToolService:
         previous = self._declarations.pop(owner, {})
         # REST updates individual tools by project ID. Hub and stdio send snapshots.
         declared = previous.copy() if owner[0] == "route" else {}
-        registered = []
+        accepted = {}
         builtin_names = self._get_builtin_tool_names()
-        for tool in tools:
-            if tool.name in builtin_names:
+        for item in tools:
+            name = item.get("name") if isinstance(item, dict) else item.name
+            if not isinstance(name, str) or name in builtin_names:
                 continue
             try:
+                tool = ToolDefinitionModel.model_validate(item)
                 self._register_global_tool(tool)
             except Exception as exc:
-                logger.warning("Failed to register custom tool '%s': %s", tool.name, exc)
-                if tool.name in previous:
-                    declared[tool.name] = previous[tool.name]
+                logger.warning("Failed to register custom tool '%s': %s", name,
+                               "invalid metadata" if isinstance(exc, ValidationError) else exc)
+                if name in previous:
+                    declared.setdefault(name, previous[name])
                 continue
-            declared[tool.name] = tool
-            if self._global_tools.get(tool.name) == tool:
-                registered.append(tool.name)
+            declared[name] = accepted[name] = tool
         if declared:
             self._declarations[owner] = declared
-        return registered
+        return [name for name, tool in accepted.items() if self._global_tools.get(name) == tool]
 
     def _get_builtin_tool_names(self) -> set[str]:
         return {tool["name"] for tool in get_registered_tools()}
