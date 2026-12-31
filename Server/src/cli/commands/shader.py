@@ -1,5 +1,6 @@
 """Shader CLI commands for managing Unity shaders."""
 
+import codecs
 import sys
 import click
 from typing import Optional
@@ -8,6 +9,21 @@ from cli.utils.config import get_config
 from cli.utils.output import format_output, print_read_output, print_error, print_success
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.confirmation import confirm_destructive_action
+
+
+def _read_source(file_path: str) -> str:
+    """Read shader code as UTF-8, or as UTF-16 after a BOM, which is what PowerShell's ">" writes.
+
+    The default is the locale's encoding, an ANSI code page on Windows. It garbles such files silently.
+    """
+    try:
+        with open(file_path, "rb") as f:
+            is_utf16 = f.read(2) in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+        with open(file_path, encoding="utf-16" if is_utf16 else "utf-8-sig") as f:
+            return f.read()
+    except UnicodeError as e:
+        print_error(f"{file_path} is not UTF-8: {e}")
+        sys.exit(1)
 
 
 @click.group()
@@ -75,8 +91,7 @@ def create_shader(name: str, path: str, contents: Optional[str], file_path: Opti
 
     # Get contents from file, option, or stdin
     if file_path:
-        with open(file_path, 'r') as f:
-            shader_contents = f.read()
+        shader_contents = _read_source(file_path)
     elif contents:
         shader_contents = contents
     else:
@@ -164,8 +179,7 @@ def update_shader(path: str, contents: Optional[str], file_path: Optional[str]):
 
     # Get contents from file, option, or stdin
     if file_path:
-        with open(file_path, 'r') as f:
-            shader_contents = f.read()
+        shader_contents = _read_source(file_path)
     elif contents:
         shader_contents = contents
     else:

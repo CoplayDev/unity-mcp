@@ -44,9 +44,10 @@ def batch_run(file: str, parallel: bool, fail_fast: bool):
     config = get_config()
 
     try:
-        with open(file, 'r') as f:
+        # Bytes, so that json detects the encoding: PowerShell's ">" writes UTF-16 or a BOM
+        with open(file, 'rb') as f:
             commands = json.load(f)
-    except json.JSONDecodeError as e:
+    except ValueError as e:
         print_error(f"Invalid JSON in file: {e}")
         sys.exit(1)
     except IOError as e:
