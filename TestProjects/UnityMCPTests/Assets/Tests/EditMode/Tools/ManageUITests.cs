@@ -332,19 +332,35 @@ namespace MCPForUnityTests.Editor.Tools
             var go = new GameObject("UITestObject_Attach");
             try
             {
-                var result = ToJObject(ManageUI.HandleCommand(new JObject
+                var args = new JObject
                 {
                     ["action"] = "attach_ui_document",
                     ["target"] = go.name,
                     ["source_asset"] = uxmlPath,
-                }));
-
+                    ["sort_order"] = 11,
+                };
+                var result = ToJObject(ManageUI.HandleCommand(args));
                 Assert.IsTrue(result.Value<bool>("success"), result.ToString());
 
-                var uiDoc = go.GetComponent<UIDocument>();
-                Assert.IsNotNull(uiDoc, "UIDocument component should be attached");
-                Assert.IsNotNull(uiDoc.visualTreeAsset, "VisualTreeAsset should be assigned");
-                Assert.IsNotNull(uiDoc.panelSettings, "PanelSettings should be assigned (auto-created)");
+#if UNITY_6000_5_OR_NEWER
+                var panel = go.GetComponent<PanelRenderer>();
+#else
+                var panel = go.GetComponent<UIDocument>();
+#endif
+                Assert.IsNotNull(panel);
+                Assert.IsNotNull(panel.visualTreeAsset);
+                Assert.IsNotNull(panel.panelSettings);
+                var settings = panel.panelSettings;
+                args.Remove("sort_order");
+                result = ToJObject(ManageUI.HandleCommand(args));
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                Assert.AreEqual(11, panel.sortingOrder);
+                Assert.AreSame(settings, panel.panelSettings);
+#if UNITY_6000_5_OR_NEWER
+                CollectionAssert.AreEqual(new[] { panel }, go.GetComponents<IPanelComponent>());
+#else
+                CollectionAssert.AreEqual(new[] { panel }, go.GetComponents<UIDocument>());
+#endif
             }
             finally
             {
@@ -540,13 +556,15 @@ namespace MCPForUnityTests.Editor.Tools
             var go = new GameObject("UITestObject_Detach");
             try
             {
-                ManageUI.HandleCommand(new JObject
+                var legacy = go.AddComponent<UIDocument>();
+                var attached = ToJObject(ManageUI.HandleCommand(new JObject
                 {
                     ["action"] = "attach_ui_document",
                     ["target"] = go.name,
                     ["source_asset"] = uxmlPath,
-                });
-                Assert.IsNotNull(go.GetComponent<UIDocument>(), "UIDocument should be attached");
+                }));
+                Assert.IsTrue(attached.Value<bool>("success"), attached.ToString());
+                Assert.IsNotNull(legacy.visualTreeAsset, "Re-use existing UIDocument on upgraded scenes");
 
                 var result = ToJObject(ManageUI.HandleCommand(new JObject
                 {

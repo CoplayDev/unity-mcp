@@ -16,7 +16,7 @@ MCP for Unity ships 50 tools, but exposing all of them to the LLM at once balloo
 |---|---|---|
 | `core` | enabled | Essential scene, script, asset, and editor tools — always on. |
 | `animation` | off | Animator control, AnimationClip creation, 2D sprite-sheet animation. |
-| `ui` | off | UI Toolkit — UXML, USS, UIDocument. |
+| `ui` | off | UI Toolkit — UXML, USS, PanelRenderer, UIDocument. |
 | `vfx` | off | VFX Graph, shaders, procedural textures. |
 | `scripting_ext` | off | ScriptableObject management. |
 | `testing` | off | Test runner and async test jobs. |

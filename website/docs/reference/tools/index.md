@@ -83,8 +83,8 @@ Test runner & async test jobs
 - **[`run_tests`](./testing/run_tests.md)** — Starts a Unity test run asynchronously and returns a job_id immediately.
 
 ## `ui` &nbsp; (1 tool)
-UI Toolkit (UXML, USS, UIDocument)
-- **[`manage_ui`](./ui/manage_ui.md)** — Manages Unity UI Toolkit elements (UXML documents, USS stylesheets, UIDocument components).
+UI Toolkit (UXML, USS, PanelRenderer, UIDocument)
+- **[`manage_ui`](./ui/manage_ui.md)** — Manages Unity UI Toolkit assets and components (UXML, USS, PanelRenderer, UIDocument).
 
 ## `vfx` &nbsp; (3 tools)
 Visual effects – VFX Graph, shaders, procedural textures

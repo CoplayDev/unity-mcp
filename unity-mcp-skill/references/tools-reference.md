@@ -52,7 +52,7 @@ Read `mcpforunity://project/info` to detect project capabilities before making a
 | `packages.ugui` | bool | `com.unity.ugui` installed (Canvas, Image, Button, etc.) |
 | `packages.textmeshpro` | bool | `com.unity.textmeshpro` installed (TMP_Text, TMP_InputField) |
 | `packages.inputsystem` | bool | `com.unity.inputsystem` installed (InputAction, PlayerInput) |
-| `packages.uiToolkit` | bool | Always `true` for Unity 2021.3+ (UIDocument, VisualElement, UXML/USS) |
+| `packages.uiToolkit` | bool | Always `true` for Unity 2021.3+ (VisualElement, UXML/USS) |
 | `packages.screenCapture` | bool | `com.unity.modules.screencapture` enabled (ScreenCapture API for screenshots) |
 
 **Key decision points:**
@@ -682,7 +682,9 @@ manage_shader(action="create", name="UnlitTint", path="Assets/Shaders",
 
 ### manage_ui
 
-Manage Unity UI Toolkit elements: UXML documents, USS stylesheets, UIDocument components, and visual tree inspection. Group: `ui`.
+Manage UXML, USS and runtime UI Toolkit panels in the `ui` group.
+
+`attach_ui_document` reuses an existing `PanelRenderer` or `UIDocument`. On a new GameObject it adds `PanelRenderer` in Unity 6.5+ and `UIDocument` in earlier versions. Do not add a second component with `manage_components`.
 
 ```python
 # Create a UXML file
@@ -713,12 +715,12 @@ manage_ui(
     contents=".title { font-size: 48px; color: yellow; -unity-font-style: bold; }"
 )
 
-# Attach UIDocument to a GameObject
+# Attach the UXML asset to a GameObject
 manage_ui(
     action="attach_ui_document",
     target="UICanvas",                    # GameObject name or path
     source_asset="Assets/UI/MainMenu.uxml",
-    panel_settings="Assets/UI/Panel.asset",  # optional, auto-creates if omitted
+    panel_settings="Assets/UI/Panel.asset",  # optional, uses or creates defaults
     sort_order=0                          # optional, default 0
 )
 
@@ -730,10 +732,10 @@ manage_ui(
     reference_resolution={"width": 1920, "height": 1080}  # optional, for ScaleWithScreenSize
 )
 
-# Inspect the visual tree of a UIDocument
+# Inspect the current visual tree
 manage_ui(
     action="get_visual_tree",
-    target="UICanvas",                    # GameObject with UIDocument
+    target="UICanvas",                    # GameObject with the UI component
     max_depth=10                          # optional, default 10
 )
 # Returns: hierarchy of VisualElements with type, name, classes, styles, text, children
@@ -742,9 +744,9 @@ manage_ui(
 **UI Toolkit workflow:**
 
 1. Create UXML (structure, like HTML) and USS (styling, like CSS) files
-2. Create a PanelSettings asset (or let `attach_ui_document` auto-create one)
-3. Create an empty GameObject and attach UIDocument with the UXML source
-4. Use `get_visual_tree` to inspect the result
+2. Create a PanelSettings asset or let `attach_ui_document` find or create one
+3. Call `attach_ui_document` with the target GameObject and UXML source
+4. Inspect the result with `get_visual_tree`. If the tree is not ready, retry the read on the next frame.
 
 **Important:** Always use `<ui:Style>` (with the `ui:` namespace prefix) in UXML files, not bare `<Style>`. UI Builder will fail to open files that use `<Style>` without the prefix.
 

@@ -11,6 +11,13 @@ using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
+#if UNITY_6000_5_OR_NEWER
+using UIPanel = UnityEngine.UIElements.IPanelComponent;
+using DefaultPanel = UnityEngine.UIElements.PanelRenderer;
+#else
+using UIPanel = UnityEngine.UIElements.UIDocument;
+using DefaultPanel = UnityEngine.UIElements.UIDocument;
+#endif
 
 namespace MCPForUnity.Editor.Tools
 {
@@ -297,6 +304,57 @@ namespace MCPForUnity.Editor.Tools
                 new { path });
         }
 
+        private static ErrorResponse ResolvePanel(string target, out GameObject go, out UIPanel panel, bool allowMissing = false)
+        {
+            panel = null;
+            go = ObjectResolver.Resolve(new JObject { ["find"] = target }, typeof(GameObject)) as GameObject;
+            if (go == null)
+                return new ErrorResponse($"Could not find target GameObject: {target}");
+
+            panel = go.GetComponent<UIDocument>();
+#if UNITY_6000_5_OR_NEWER
+            if (go.TryGetComponent<PanelRenderer>(out var renderer))
+            {
+                if (panel != null)
+                    return new ErrorResponse($"GameObject '{go.name}' has both PanelRenderer and UIDocument. Remove the unintended component before retrying.");
+                panel = renderer;
+            }
+#endif
+            if (panel == null && !allowMissing)
+            {
+#if UNITY_6000_5_OR_NEWER
+                return new ErrorResponse($"GameObject '{go.name}' has no PanelRenderer or UIDocument component.");
+#else
+                return new ErrorResponse($"GameObject '{go.name}' has no UIDocument component.");
+#endif
+            }
+            return null;
+        }
+
+        private static VisualElement GetPanelRoot(UIPanel panel)
+        {
+#if UNITY_6000_5_OR_NEWER
+            if (panel is PanelRenderer renderer)
+            {
+                // Registration immediately supplies the current root if Unity has built the tree.
+                VisualElement root = null;
+                void Capture(PanelRenderer _, VisualElement element, int version) => root = element;
+                try
+                {
+                    renderer.RegisterUIReloadCallback(Capture);
+                    // A rebind can expose the old tree until the next Editor update.
+                    return root is TemplateContainer tree && tree.templateSource != renderer.visualTreeAsset
+                        ? null : root;
+                }
+                finally
+                {
+                    renderer.UnregisterUIReloadCallback(Capture);
+                }
+            }
+#endif
+            return ((UIDocument)panel).rootVisualElement;
+        }
+
         private static object AttachUIDocument(JObject @params)
         {
             var p = new ToolParams(@params);
@@ -315,13 +373,8 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse("Invalid source_asset path.");
             }
 
-            // Find the GameObject
-            var goInstruction = new JObject { ["find"] = target };
-            GameObject go = ObjectResolver.Resolve(goInstruction, typeof(GameObject)) as GameObject;
-            if (go == null)
-            {
-                return new ErrorResponse($"Could not find target GameObject: {target}");
-            }
+            var error = ResolvePanel(target, out var go, out var panel, allowMissing: true);
+            if (error != null) return error;
 
             // Load the VisualTreeAsset
             var vta = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(sourceAssetPath);
@@ -331,22 +384,21 @@ namespace MCPForUnity.Editor.Tools
             }
 
             // Load or create PanelSettings
-            string panelSettingsPath = p.Get("panel_settings") ?? p.Get("panelSettings");
-            PanelSettings panelSettings = null;
+            string panelSettingsPath = p.Get("panel_settings");
+            PanelSettings panelSettings = panel?.panelSettings;
 
             if (!string.IsNullOrEmpty(panelSettingsPath))
             {
                 panelSettingsPath = AssetPathUtility.SanitizeAssetPath(panelSettingsPath);
-                if (panelSettingsPath != null)
-                {
-                    panelSettings = AssetDatabase.LoadAssetAtPath<PanelSettings>(panelSettingsPath);
-                }
+                panelSettings = panelSettingsPath != null
+                    ? AssetDatabase.LoadAssetAtPath<PanelSettings>(panelSettingsPath)
+                    : null;
                 if (panelSettings == null)
                 {
                     return new ErrorResponse($"Could not load PanelSettings at: {panelSettingsPath}");
                 }
             }
-            else
+            else if (panelSettings == null)
             {
                 // Find existing or create default PanelSettings
                 string[] guids = AssetDatabase.FindAssets("t:PanelSettings");
@@ -366,30 +418,35 @@ namespace MCPForUnity.Editor.Tools
                 }
             }
 
-            Undo.RecordObject(go, "Attach UIDocument");
+            if (panel == null)
+                panel = Undo.AddComponent<DefaultPanel>(go);
+            else
+                Undo.RecordObject((Component)panel, "Update UI Toolkit panel");
 
-            // Add or get UIDocument component
-            var uiDoc = go.GetComponent<UIDocument>();
-            if (uiDoc == null)
+            if (panel == null)
+                return new ErrorResponse($"Could not attach {typeof(DefaultPanel).Name} to {go.name}.");
+
+            panel.panelSettings = panelSettings;
+            panel.visualTreeAsset = vta;
+            if (p.GetInt("sort_order") is int order)
             {
-                uiDoc = Undo.AddComponent<UIDocument>(go);
+#if UNITY_6000_5_OR_NEWER
+                if (panel is PanelRenderer renderer)
+                    renderer.sortingOrder = order;
+                else
+#endif
+                    ((UIDocument)panel).sortingOrder = order;
             }
-
-            uiDoc.visualTreeAsset = vta;
-            uiDoc.panelSettings = panelSettings;
-
-            int sortOrder = p.GetInt("sort_order") ?? 0;
-            uiDoc.sortingOrder = sortOrder;
 
             EditorUtility.SetDirty(go);
 
-            return new SuccessResponse($"Attached UIDocument to {go.name}",
+            return new SuccessResponse($"Attached {panel.GetType().Name} to {go.name}",
                 new
                 {
                     gameObject = go.name,
                     sourceAsset = sourceAssetPath,
                     panelSettings = AssetDatabase.GetAssetPath(panelSettings),
-                    sortOrder
+                    sortOrder = panel.sortingOrder
                 });
         }
 
@@ -715,44 +772,19 @@ namespace MCPForUnity.Editor.Tools
 
             int maxDepth = p.GetInt("max_depth") ?? 10;
 
-            var goInstruction = new JObject { ["find"] = target };
-            GameObject go = ObjectResolver.Resolve(goInstruction, typeof(GameObject)) as GameObject;
-            if (go == null)
+            var error = ResolvePanel(target, out var go, out var panel);
+            if (error != null) return error;
+
+            var root = GetPanelRoot(panel);
+            string message = root == null
+                ? $"{panel.GetType().Name} on {go.name} has no visual tree yet. Retry on the next frame."
+                : $"Visual tree for {panel.GetType().Name} on {go.name}";
+            return new SuccessResponse(message, new
             {
-                return new ErrorResponse($"Could not find target GameObject: {target}");
-            }
-
-            var uiDoc = go.GetComponent<UIDocument>();
-            if (uiDoc == null)
-            {
-                return new ErrorResponse($"GameObject {go.name} has no UIDocument component.");
-            }
-
-            var root = uiDoc.rootVisualElement;
-            if (root == null)
-            {
-                return new SuccessResponse($"UIDocument on {go.name} has no visual tree (not yet built).",
-                    new
-                    {
-                        gameObject = go.name,
-                        sourceAsset = uiDoc.visualTreeAsset != null
-                            ? AssetDatabase.GetAssetPath(uiDoc.visualTreeAsset)
-                            : null,
-                        tree = (object)null
-                    });
-            }
-
-            var tree = SerializeVisualElement(root, 0, maxDepth);
-
-            return new SuccessResponse($"Visual tree for UIDocument on {go.name}",
-                new
-                {
-                    gameObject = go.name,
-                    sourceAsset = uiDoc.visualTreeAsset != null
-                        ? AssetDatabase.GetAssetPath(uiDoc.visualTreeAsset)
-                        : null,
-                    tree
-                });
+                gameObject = go.name,
+                sourceAsset = panel.visualTreeAsset != null ? AssetDatabase.GetAssetPath(panel.visualTreeAsset) : null,
+                tree = root == null ? null : SerializeVisualElement(root, 0, maxDepth)
+            });
         }
 
         private static object SerializeVisualElement(VisualElement element, int depth, int maxDepth)
@@ -832,7 +864,7 @@ namespace MCPForUnity.Editor.Tools
 
             if (string.IsNullOrEmpty(target) && string.IsNullOrEmpty(uxmlPath))
             {
-                return new ErrorResponse("Either 'target' (GameObject with UIDocument) or 'path' (UXML asset path) is required.");
+                return new ErrorResponse("Either 'target' (GameObject with a UI Toolkit panel) or 'path' (UXML asset path) is required.");
             }
 
             string resolvedFolderSpec = ScreenshotPreferences.Resolve(outputFolderOverride);
@@ -966,8 +998,7 @@ namespace MCPForUnity.Editor.Tools
             }
             // ── End play-mode branch ────────────────────────────────────────────────
 
-            // Resolve UIDocument
-            UIDocument uiDoc = null;
+            UIPanel panel;
             GameObject tempGo = null;
             PanelSettings tempPs = null;
 
@@ -975,14 +1006,8 @@ namespace MCPForUnity.Editor.Tools
             {
                 if (!string.IsNullOrEmpty(target))
                 {
-                    var goInstruction = new JObject { ["find"] = target };
-                    GameObject go = ObjectResolver.Resolve(goInstruction, typeof(GameObject)) as GameObject;
-                    if (go == null)
-                        return new ErrorResponse($"Could not find target GameObject: {target}");
-
-                    uiDoc = go.GetComponent<UIDocument>();
-                    if (uiDoc == null)
-                        return new ErrorResponse($"GameObject '{go.name}' has no UIDocument component.");
+                    var error = ResolvePanel(target, out _, out panel);
+                    if (error != null) return error;
                 }
                 else
                 {
@@ -996,7 +1021,8 @@ namespace MCPForUnity.Editor.Tools
 
                     tempGo = new GameObject("__MCP_UI_Render_Temp__");
                     tempGo.hideFlags = HideFlags.HideAndDontSave;
-                    uiDoc = tempGo.AddComponent<UIDocument>();
+                    // Path-only previews destroy this object before a deferred PanelRenderer can load.
+                    panel = tempGo.AddComponent<UIDocument>();
 
                     string[] guids = AssetDatabase.FindAssets("t:PanelSettings");
                     PanelSettings ps = null;
@@ -1008,14 +1034,14 @@ namespace MCPForUnity.Editor.Tools
                         tempPs = ps;
                     }
 
-                    uiDoc.panelSettings = ps;
-                    uiDoc.visualTreeAsset = vta;
+                    panel.panelSettings = ps;
+                    panel.visualTreeAsset = vta;
                 }
 
-                if (uiDoc.panelSettings == null)
-                    return new ErrorResponse("UIDocument has no PanelSettings assigned.");
+                if (panel.panelSettings == null)
+                    return new ErrorResponse($"{panel.GetType().Name} has no PanelSettings assigned.");
 
-                var panelSettings = uiDoc.panelSettings;
+                var panelSettings = panel.panelSettings;
                 int psId = panelSettings.GetInstanceIDCompat();
 
                 // Check if we already have a persistent RT assigned to this PanelSettings.
@@ -1038,7 +1064,7 @@ namespace MCPForUnity.Editor.Tools
                             panelSettings.targetTexture = rt;
                             rtJustAssigned = true;
 
-                            uiDoc.rootVisualElement?.MarkDirtyRepaint();
+                            GetPanelRoot(panel)?.MarkDirtyRepaint();
                             EditorUtility.SetDirty(panelSettings);
                             UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
                             Canvas.ForceUpdateCanvases();
@@ -1077,7 +1103,7 @@ namespace MCPForUnity.Editor.Tools
                     rtJustAssigned = true;
 
                     // Mark dirty and force editor repaint so the panel renders into the RT
-                    uiDoc.rootVisualElement?.MarkDirtyRepaint();
+                    GetPanelRoot(panel)?.MarkDirtyRepaint();
                     EditorUtility.SetDirty(panelSettings);
                     UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
 
@@ -1393,7 +1419,7 @@ namespace MCPForUnity.Editor.Tools
                 });
         }
 
-        // ---- Detach UIDocument ----
+        // ---- Detach UI Toolkit panel ----
 
         private static object DetachUIDocument(JObject @params)
         {
@@ -1403,27 +1429,18 @@ namespace MCPForUnity.Editor.Tools
             var targetError = targetResult.GetOrError(out string target);
             if (targetError != null) return targetError;
 
-            var goInstruction = new JObject { ["find"] = target };
-            GameObject go = ObjectResolver.Resolve(goInstruction, typeof(GameObject)) as GameObject;
-            if (go == null)
-            {
-                return new ErrorResponse($"Could not find target GameObject: {target}");
-            }
+            var error = ResolvePanel(target, out var go, out var panel);
+            if (error != null) return error;
 
-            var uiDoc = go.GetComponent<UIDocument>();
-            if (uiDoc == null)
-            {
-                return new ErrorResponse($"GameObject '{go.name}' has no UIDocument component.");
-            }
-
-            string sourceAsset = uiDoc.visualTreeAsset != null
-                ? AssetDatabase.GetAssetPath(uiDoc.visualTreeAsset)
+            string sourceAsset = panel.visualTreeAsset != null
+                ? AssetDatabase.GetAssetPath(panel.visualTreeAsset)
                 : null;
 
-            Undo.DestroyObjectImmediate(uiDoc);
+            string componentName = panel.GetType().Name;
+            Undo.DestroyObjectImmediate((Component)panel);
             EditorUtility.SetDirty(go);
 
-            return new SuccessResponse($"Removed UIDocument from {go.name}",
+            return new SuccessResponse($"Removed {componentName} from {go.name}",
                 new
                 {
                     gameObject = go.name,
@@ -1447,23 +1464,13 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse("'element_name' parameter is required.");
             }
 
-            var goInstruction = new JObject { ["find"] = target };
-            GameObject go = ObjectResolver.Resolve(goInstruction, typeof(GameObject)) as GameObject;
-            if (go == null)
-            {
-                return new ErrorResponse($"Could not find target GameObject: {target}");
-            }
+            var error = ResolvePanel(target, out var go, out var panel);
+            if (error != null) return error;
 
-            var uiDoc = go.GetComponent<UIDocument>();
-            if (uiDoc == null)
-            {
-                return new ErrorResponse($"GameObject '{go.name}' has no UIDocument component.");
-            }
-
-            var root = uiDoc.rootVisualElement;
+            var root = GetPanelRoot(panel);
             if (root == null)
             {
-                return new ErrorResponse($"UIDocument on {go.name} has no visual tree (not yet built).");
+                return new ErrorResponse($"{panel.GetType().Name} on {go.name} has no visual tree yet. Retry on the next frame.");
             }
 
             // Find the target element by name
