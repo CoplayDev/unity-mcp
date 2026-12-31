@@ -35,9 +35,11 @@ genuine provider keys and an interactive Editor before shipping.
 
 ## fal.ai (default 2D image)
 
-- [ ] Click **Set key** on the fal 3D or audio row. Confirm that **2D Images > fal**
-      expands and focuses the API key field. Save the key and check that both
-      other rows show **Shared key**.
+- [ ] On the fal 3D or audio row, click **Set key** for initial setup or
+      **Edit key** if a key is already configured. Confirm that **2D Images > fal**
+      expands and focuses the API key field. If no key is configured, enter
+      one and click **Save**. Check that the 3D and audio rows both show
+      **Shared key** and **Edit key**.
 - [ ] `generate_image(provider=fal, prompt="a pixel-art coin", transparent=true)`.
 - [ ] Confirm a PNG sprite under `Assets/Generated/Images/` with **alpha** preserved
       and **correct sRGB** color.
