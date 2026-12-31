@@ -1053,7 +1053,11 @@ namespace MCPForUnity.Editor.Tools
                 bool rtJustAssigned = false;
                 RenderTexture rt = null;
 
-                if (s_panelRTs.TryGetValue(psId, out var cachedRt) && cachedRt != null)
+                s_panelRTs.TryGetValue(psId, out var cachedRt);
+                if (panelSettings.targetTexture != null && panelSettings.targetTexture != cachedRt)
+                    return new ErrorResponse("PanelSettings already has a custom target texture. Use Play Mode to capture the game view.");
+
+                if (cachedRt != null)
                 {
                     if (cachedRt.width == width && cachedRt.height == height)
                     {
@@ -1094,7 +1098,7 @@ namespace MCPForUnity.Editor.Tools
                     string rtFolder = "Assets/UI";
                     if (!AssetDatabase.IsValidFolder(rtFolder))
                         AssetDatabase.CreateFolder("Assets", "UI");
-                    string rtAssetPath = $"{rtFolder}/RT_MCP_UI_Render_{psId}.renderTexture";
+                    string rtAssetPath = AssetDatabase.GenerateUniqueAssetPath($"{rtFolder}/RT_MCP_UI_Render_{psId}.renderTexture");
                     AssetDatabase.CreateAsset(rt, rtAssetPath);
                     AssetDatabase.SaveAssets();
 

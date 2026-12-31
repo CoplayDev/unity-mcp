@@ -28,7 +28,7 @@ UI Toolkit workflow:
 8. Use render_ui to capture a visual preview for self-evaluation
    - In play mode: first call queues a WaitForEndOfFrame screen capture and returns pending=true;
      call render_ui a second time to retrieve the saved PNG (hasContent will be true).
-   - In editor mode: assigns a RenderTexture to PanelSettings (best-effort; may stay blank).
+   - In editor mode: assigns a temporary RenderTexture only if no custom target is set. The preview may be blank.
 9. Use detach_ui_document to remove the UI Toolkit component from the GameObject
 10. Use delete to remove .uxml/.uss files
 

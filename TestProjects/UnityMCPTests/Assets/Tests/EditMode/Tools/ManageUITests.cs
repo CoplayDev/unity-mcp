@@ -426,6 +426,38 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [Test]
+        public void RenderUI_PreservesCustomTargetTexture()
+        {
+            var go = new GameObject("UITestObject_CustomTarget");
+            var settings = ScriptableObject.CreateInstance<PanelSettings>();
+            var texture = new RenderTexture(32, 32, 0);
+            try
+            {
+                settings.targetTexture = texture;
+#if UNITY_6000_5_OR_NEWER
+                go.AddComponent<PanelRenderer>().panelSettings = settings;
+#else
+                go.AddComponent<UIDocument>().panelSettings = settings;
+#endif
+                var result = ToJObject(ManageUI.HandleCommand(new JObject
+                {
+                    ["action"] = "render_ui",
+                    ["target"] = go.name,
+                }));
+
+                Assert.IsFalse(result.Value<bool>("success"));
+                Assert.That(result.Value<string>("error"), Does.Contain("custom target texture"));
+                Assert.AreSame(texture, settings.targetTexture);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+                UnityEngine.Object.DestroyImmediate(settings);
+                UnityEngine.Object.DestroyImmediate(texture);
+            }
+        }
+
         // ---- Delete file ----
 
         [Test]
