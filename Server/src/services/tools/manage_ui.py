@@ -1,8 +1,8 @@
 """
 Defines the manage_ui tool for creating and managing Unity UI Toolkit elements.
 
-Supports creating UXML documents and USS stylesheets, attaching UIDocument
-components to GameObjects, and inspecting visual trees.
+Supports creating UXML documents and USS stylesheets, attaching UXML
+to GameObjects, and inspecting visual trees.
 """
 import base64
 import os
@@ -24,7 +24,7 @@ _VALID_EXTENSIONS = {".uxml", ".uss"}
 @mcp_for_unity_tool(
     group="ui",
     description=(
-        "Manages Unity UI Toolkit elements (UXML documents, USS stylesheets, UIDocument components). "
+        "Manages Unity UI Toolkit assets and components (UXML, USS, PanelRenderer, UIDocument). "
         "Read-only actions: ping, read, get_visual_tree, list. "
         "Modifying actions: create, update, delete, attach_ui_document, detach_ui_document, create_panel_settings, update_panel_settings, modify_visual_element.\n"
         "Visual actions: render_ui (captures UI panel to a PNG screenshot for self-evaluation).\n"
@@ -34,14 +34,17 @@ _VALID_EXTENSIONS = {".uxml", ".uss"}
         "2. Create a UXML file (structure, like HTML)\n"
         "3. Create a USS file (styling, like CSS)\n"
         "4. Link stylesheet to UXML via link_stylesheet\n"
-        "5. Attach UIDocument to a GameObject with the UXML source\n"
-        "6. Use get_visual_tree to inspect the result\n"
+        "5. Create the target GameObject with manage_gameobject if needed. Use attach_ui_document with target and source_asset.\n"
+        "   It reuses the GameObject's PanelRenderer or UIDocument.\n"
+        "   New components use PanelRenderer on Unity 6.5+ and UIDocument on earlier versions. "
+        "Do not add a second component via manage_components.\n"
+        "6. Use get_visual_tree to inspect the result. If the tree is not ready, retry the read on the next frame.\n"
         "7. Use modify_visual_element to change text, classes, or inline styles on live elements\n"
         "8. Use render_ui to capture a visual preview for self-evaluation\n"
         "   - In play mode: first call queues a WaitForEndOfFrame screen capture and returns pending=true;\n"
         "     call render_ui a second time to retrieve the saved PNG (hasContent will be true).\n"
-        "   - In editor mode: assigns a RenderTexture to PanelSettings (best-effort; may stay blank).\n"
-        "9. Use detach_ui_document to remove UIDocument from a GameObject\n"
+        "   - In editor mode: assigns a temporary RenderTexture only if no custom target is set. The preview may be blank.\n"
+        "9. Use detach_ui_document to remove the UI Toolkit component from the GameObject\n"
         "10. Use delete to remove .uxml/.uss files\n\n"
         "Important: Always use <ui:Style> (with the ui: namespace prefix) in UXML, not bare <Style>. "
         "UI Builder will fail to open files that use <Style> without the prefix."
@@ -83,9 +86,9 @@ async def manage_ui(
     source_asset: Annotated[str,
                              "Path to UXML VisualTreeAsset (e.g., 'Assets/UI/MainMenu.uxml')."] | None = None,
     panel_settings: Annotated[str,
-                               "Path to PanelSettings asset. Auto-creates default if omitted."] | None = None,
+                               "Path to a PanelSettings asset. New components use an existing asset or create a default if omitted."] | None = None,
     sort_order: Annotated[int,
-                           "UIDocument sort order (default 0)."] | None = None,
+                           "UI sort order (default 0 for new components)."] | None = None,
 
     # create_panel_settings
     scale_mode: Annotated[Literal[

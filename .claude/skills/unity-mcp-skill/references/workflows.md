@@ -691,16 +691,16 @@ manage_ui(
 }'''
 )
 
-# 3. Create a GameObject and attach UIDocument
+# 3. Attach UXML to a new GameObject (PanelRenderer on Unity 6.5+, UIDocument on earlier versions)
 manage_gameobject(action="create", name="UIRoot")
 manage_ui(
     action="attach_ui_document",
     target="UIRoot",
     source_asset="Assets/UI/MainMenu.uxml"
-    # panel_settings auto-created if omitted
+    # Omit panel_settings to find or create a PanelSettings asset.
 )
 
-# 4. Verify the visual tree
+# 4. Inspect the visual tree. If it is not ready, retry the read on the next frame.
 manage_ui(action="get_visual_tree", target="UIRoot", max_depth=5)
 ```
 
@@ -728,7 +728,7 @@ manage_ui(
     reference_resolution={"width": 1920, "height": 1080}
 )
 
-# Attach UIDocument with custom PanelSettings
+# Reuse the existing UI component and assign custom PanelSettings
 manage_ui(
     action="attach_ui_document",
     target="UIRoot",
