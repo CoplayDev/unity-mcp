@@ -178,7 +178,11 @@ namespace MCPForUnity.Editor.Tools
             if (!string.IsNullOrEmpty(relativeDir))
             {
                 relativeDir = AssetPathUtility.NormalizeSeparators(relativeDir).Trim('/');
-                if (relativeDir.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
+                if (relativeDir.Equals("Assets", StringComparison.OrdinalIgnoreCase))
+                {
+                    relativeDir = string.Empty;
+                }
+                else if (relativeDir.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
                 {
                     relativeDir = relativeDir.Substring("Assets/".Length).TrimStart('/');
                 }

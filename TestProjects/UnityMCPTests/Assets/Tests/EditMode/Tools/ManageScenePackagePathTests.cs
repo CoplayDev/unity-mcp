@@ -28,6 +28,17 @@ namespace MCPForUnity.Tests.EditMode.Tools
             Assert.AreEqual(expected, ManageScene.IsProjectRooted(path));
         }
 
+        [TestCase("Assets")]
+        [TestCase("assets/")]
+        public void Load_ByNameAtAssetsRoot_DoesNotRepeatRoot(string root)
+        {
+            string name = "Missing_" + System.Guid.NewGuid().ToString("N");
+            var request = new JObject { ["action"] = "load", ["path"] = root, ["name"] = name };
+            var reply = JObject.FromObject(ManageScene.HandleCommand(request));
+            Assert.IsFalse(reply.Value<bool>("success"));
+            StringAssert.Contains($"'Assets/{name}.unity'", reply.Value<string>("error"));
+        }
+
         [Test]
         public void Load_MissingPackageScene_ReportsThePackagePath_NotAnAssetsRewrite()
         {
