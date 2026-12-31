@@ -21,7 +21,7 @@ Covered surfaces (mapped to the harness task):
 
 Run from the repo root::
 
-    python -m pytest tools/tests/test_local_harness.py -v
+    uv run --project Server --locked --extra dev python -m pytest tools/tests/test_local_harness.py -v
 """
 
 from __future__ import annotations
@@ -647,6 +647,14 @@ class TestBuildArgParser:
         assert ns.playmode_init_timeout == lh.DEFAULT_PLAYMODE_INIT_TIMEOUT_MS
         assert ns.editor_args == []
 
+    def test_unimplemented_native_editmode_flag_is_rejected(self, capsys):
+        parser = build_arg_parser()
+        assert "--native-editmode" not in parser.format_help()
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(["--native-editmode"])
+        assert exc.value.code == 2
+        assert "--native-editmode" in capsys.readouterr().err
+
     def test_legs_and_project_override(self):
         parser = build_arg_parser()
         ns = parser.parse_args(["--legs", "smoke", "--project-path", "/tmp/MyProj"])
@@ -665,8 +673,7 @@ class TestBuildArgParser:
     def test_editor_arg_is_repeatable(self):
         parser = build_arg_parser()
         # Dash-prefixed editor args must use the --opt=value form so argparse
-        # does not mistake the value for another option (this is how the
-        # harness docstring's -manualLicenseFile example must be passed).
+        # does not mistake the value for another option.
         ns = parser.parse_args(
             ["--editor-arg=-manualLicenseFile", "--editor-arg", "/root/Unity_lic.ulf"]
         )
@@ -888,14 +895,20 @@ class TestEditorDiagnostics:
         monkeypatch.setitem(sys.modules, "transport.legacy.unity_connection",
                             SimpleNamespace(send_command_with_retry=lambda *_a, **_k: None))
         monkeypatch.setattr(lh, "_ensure_src_on_path", lambda: None)
-        monkeypatch.setattr(lh, "_ensure_clean_editmode", lambda *_a: None)
+        monkeypatch.setattr(lh, "_ensure_clean_editmode", lambda *_a: True)
         monkeypatch.setattr(lh, "_start_utf", lambda *_a: ("job", {}))
         monkeypatch.setattr(lh.time, "sleep", lambda *_a: None)
         events = []
         attempts = iter([lh.LegOutcome("playmode", "fail", False, "wedge", 1),
                          lh.LegOutcome("playmode", "pass", False, "completed", 0)])
         monkeypatch.setattr(lh, "_outcome_from_terminal", lambda *_a: next(attempts))
-        monkeypatch.setattr(lh, "_poll_utf", lambda *_a: events.append("poll"))
+        deadlines = []
+
+        def poll(_send, _job, _instance, deadline, *_args):
+            events.append("poll")
+            deadlines.append(deadline)
+
+        monkeypatch.setattr(lh, "_poll_utf", poll)
 
         def relaunch():
             events.append("teardown-and-relaunch")
@@ -906,6 +919,7 @@ class TestEditorDiagnostics:
             relaunch=relaunch, before_retry=lambda: events.append("snapshot"))
         assert outcome.status == "pass"
         assert events == ["poll", "snapshot", "teardown-and-relaunch", "poll"]
+        assert deadlines[0] < deadlines[1]
 
 
 class TestTerminalJUnit:
@@ -988,3 +1002,107 @@ class TestTerminalJUnit:
 
         result = lh._poll_utf(send, "job", "instance", lh.time.time() + 10, 1, 10)
         assert lh._dig(result, "status") == "succeeded"
+
+
+class TestHarnessReports:
+    @pytest.mark.parametrize("legs", ["smoke", "playmode", "smoke,editmode,playmode"])
+    def test_compile_failure_is_blocking_and_skips_each_requested_leg(self, tmp_path, monkeypatch, legs):
+        from unittest.mock import Mock
+
+        monkeypatch.setattr(lh, "_ready_for_project", lambda *_: lh.ReadyInfo(6400, "inst", "status.json"))
+        monkeypatch.setattr(lh.signal, "signal", Mock())
+        monkeypatch.setenv("UNITY_MCP_STATUS_DIR", "original")
+        monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", "original")
+        monkeypatch.setattr(lh, "compile_probe", lambda *_: False)
+        monkeypatch.setattr(lh, "run_smoke_leg", Mock(side_effect=AssertionError("must not run smoke")))
+        rc = lh.main(["--reuse", "--legs", legs, "--reports", str(tmp_path),
+                      "--junit", str(tmp_path / "smoke.xml")])
+        assert rc == 3
+        report = ET.parse(tmp_path / "junit-all.xml").getroot()
+        assert report.get("failures") == "1"
+        assert report.get("skipped") == str(len(legs.split(",")))
+        assert report.find(".//testcase[@name='setup.compile']/failure") is not None
+
+    @pytest.mark.parametrize("rc", [0, 1, 2])
+    def test_aggregate_includes_smoke_results_and_setup_errors(self, tmp_path, monkeypatch, rc):
+        from types import SimpleNamespace
+
+        def run(argv, **_):
+            if rc in (0, 1):
+                report = Path(argv[argv.index("--junit") + 1])
+                smoke = JUnitSuite("bridge", [JUnitCase(str(i)) for i in range(7)])
+                if rc:
+                    smoke.cases[0].failure = "assertion detail"
+                merge_junit([smoke]).write(report)
+            return SimpleNamespace(returncode=rc)
+
+        monkeypatch.setattr(lh.subprocess, "run", run)
+        smoke_path = tmp_path / "standalone" / "smoke.xml"
+        outcome = lh.run_smoke_leg("instance", smoke_path, 1, 10)
+        assert outcome.exit_code == rc
+        outcomes = [outcome]
+        for leg, count in [("editmode", 1), ("playmode", 3)]:
+            cases = [JUnitCase(str(i)) for i in range(count)]
+            outcomes.append(LegOutcome(leg, "pass", True, junit_suite=JUnitSuite(leg, cases)))
+        lh.write_reports(smoke_path, tmp_path, outcomes)
+        root = ET.parse(tmp_path / "junit-all.xml").getroot()
+        assert root.get("tests") == ("5" if rc == 2 else "11")
+        assert root.get("failures") == ("1" if rc else "0")
+        assert ET.parse(smoke_path).getroot().get("failures") == root.get("failures")
+        if rc == 1:
+            assert root.find(".//failure").text == "assertion detail"
+
+    def test_previous_smoke_report_is_not_reused_after_subprocess_failure(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+
+        stale = tmp_path / "junit.xml"
+        merge_junit([JUnitSuite("stale", [JUnitCase("pass")])]).write(stale)
+        monkeypatch.setattr(lh.subprocess, "run", lambda *_a, **_kw: SimpleNamespace(returncode=0))
+        outcome = lh.run_smoke_leg("instance", stale, 1, 10)
+        assert outcome.exit_code == 2
+        assert "missing" in outcome.junit_suite.cases[0].failure
+
+
+def test_exhausted_transport_errors_keep_their_cause(monkeypatch):
+    monkeypatch.setattr(lh.time, "sleep", lambda *_: None)
+
+    def send(*args, **kwargs):
+        raise TimeoutError("bridge unavailable")
+
+    job_id, result = lh._start_utf(send, "EditMode", "inst", None, 1, 50)
+    assert job_id is None
+    assert "TimeoutError: bridge unavailable" in result["error"]
+    assert "tests_running" not in result["error"]
+
+
+def test_wait_for_idle_uses_editor_state_and_requires_explicitly_idle(monkeypatch):
+    monkeypatch.setattr(lh.time, "sleep", lambda *_: None)
+    states = iter([{"success": False}, {"success": True, "data": {"tests": {"is_running": True}}},
+                   {"success": True, "data": {"tests": {"is_running": False},
+                                              "editor": {"play_mode": {"is_playing": False, "is_changing": False}}}}])
+    calls = []
+
+    def send(cmd, params, **kwargs):
+        calls.append((cmd, params))
+        return next(states)
+
+    assert lh._ensure_clean_editmode(send, "instance", 1, 10, lh.time.time() + 10)
+    assert calls == [("get_editor_state", {})] * 3
+
+
+def test_terminal_poll_error_is_reported_without_waiting_for_the_watchdog():
+    def send(*args, **kwargs):
+        return {"success": False, "error": "Unknown job_id."}
+
+    terminal = lh._poll_utf(send, "gone", "instance", lh.time.time() + 1, 1, 10)
+    assert terminal == {"status": "failed", "error": "Unknown job_id."}
+
+
+def test_uncertain_start_outcome_is_not_replayed():
+    from unittest.mock import Mock
+
+    send = Mock(side_effect=ConnectionError("run_tests outcome unknown. Check the project state before retrying."))
+    job_id, result = lh._start_utf(send, "EditMode", "inst", None, 1, 50)
+    assert job_id is None
+    assert "outcome unknown" in result["error"]
+    send.assert_called_once()

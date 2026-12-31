@@ -37,9 +37,9 @@ For server work, use the same setup path as CI:
 
 ```bash
 cd Server
-uv sync
-uv pip install -e ".[dev]"
-uv run pytest tests/ -v --tb=short
+uv sync --locked --extra dev
+uv run --locked --extra dev python -m pytest tests/ -v --tb=short
+uv run --locked --extra dev python -m pytest ../tools/tests/ -v --tb=short
 ```
 
 Most Python unit tests do not need Unity running. Integration tests that talk to the Editor require a Unity instance with the bridge connected.
@@ -174,15 +174,15 @@ Located in `Server/tests/`:
 
 ```bash
 cd Server
-uv run pytest tests/ -v
+uv run --locked --extra dev python -m pytest tests/ -v
 ```
 
 Useful narrower runs:
 
 ```bash
-uv run pytest tests/test_manage_camera.py -v
-uv run pytest tests/integration/test_run_tests_async.py -v
-uv run pytest tests/ -v --tb=short
+uv run --locked --extra dev python -m pytest tests/test_manage_camera.py -v
+uv run --locked --extra dev python -m pytest tests/integration/test_run_tests_async.py -v
+uv run --locked --extra dev python -m pytest tests/ -v --tb=short
 ```
 
 ### Unity C# Tests
@@ -220,13 +220,19 @@ get_test_job(job_id="<id>", wait_timeout=60)
 
 ### Local headless test harness
 
-`python tools/local_harness.py` boots a headless Editor and runs the smoke + EditMode + PlayMode legs over the bridge — the same entrypoint CI uses. See [Testing → Local headless test harness](./testing.md#local-headless-test-harness) for the flags and exit-code contract.
+From the repository root, close `TestProjects/UnityMCPTests` and run the following command with a Hub-activated Editor installed.
+
+```bash
+uv run --project Server --locked --extra dev python tools/local_harness.py --strict-playmode
+```
+
+This runs smoke, EditMode and PlayMode over the bridge and writes `reports/junit-all.xml`. The harness creates a temporary scene only when it starts and closes this checkout's test project for a Unity test leg. It skips scene preparation for other projects, `--reuse` and `--keep-alive`. Smoke still changes the active scene, so use a disposable project. See [Testing](./testing.md#local-headless-test-harness) for editor selection, reuse and exit codes.
 
 ### Code Coverage
 
 ```bash
 cd Server
-uv run pytest tests/ --cov --cov-report=html
+uv run --locked --extra dev python -m pytest tests/ --cov --cov-report=html
 open htmlcov/index.html
 ```
 

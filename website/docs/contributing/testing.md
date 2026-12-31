@@ -8,21 +8,21 @@ description: How to run Python and Unity tests locally, what CI runs, and how to
 
 # Testing
 
-Three test suites cover MCP for Unity: Python unit tests, Unity EditMode/PlayMode tests, and a multi-version Unity compile matrix. CI runs all three; you should run the two relevant to your change locally before pushing.
+Choose checks for the code you changed. The harness unit tests can run offline after dependency installation. The live bridge harness requires an activated Unity Editor.
 
 ## Python tests
 
-Location: `Server/tests/`
+Run from the repository root. The `dev` extra includes pytest and its plugins. The `--locked` flag checks the environment against `Server/uv.lock`.
 
 ```bash
-# All tests
-cd Server && uv run pytest tests/ -v
+# Server tests
+uv run --project Server --locked --extra dev python -m pytest Server/tests/ -v
+
+# Harness, CI and release tooling tests
+uv run --project Server --locked --extra dev python -m pytest tools/tests/ -v
 
 # Single file
-cd Server && uv run pytest tests/test_manage_material.py -v
-
-# Single test by name pattern
-cd Server && uv run pytest tests/ -k "test_create_material" -v
+uv run --project Server --locked --extra dev python -m pytest Server/tests/test_manage_material.py -v
 ```
 
 CI workflow: `.github/workflows/python-tests.yml`. It runs the tests on Python 3.10 and 3.14; coverage is uploaded to Codecov from the 3.10 job.
@@ -40,29 +40,44 @@ Location: `TestProjects/UnityMCPTests/Assets/Tests/`
 
 To run locally, open `TestProjects/UnityMCPTests` in Unity, then **Window → General → Test Runner**.
 
-CI runs both modes across a multi-Unity matrix via `.github/workflows/unity-tests.yml`.
+The Unity matrix in `.github/workflows/unity-tests.yml` runs EditMode and a separate domain reload pass. The bridge workflow in `.github/workflows/e2e-bridge.yml` runs smoke, EditMode and PlayMode on its pinned Editor. Both workflows require Unity license secrets.
 
 ### Local headless test harness
 
-One command boots a headless Hub-licensed Editor against `TestProjects/UnityMCPTests` and runs the smoke + EditMode + PlayMode legs over the bridge, then tears down:
+Close `TestProjects/UnityMCPTests` before launching a new Editor. Run from the repository root with a Hub-activated Editor installed. The harness uses the locked server dependencies for bridge communication.
 
 ```bash
-python tools/local_harness.py
+# Run all three legs and treat PlayMode failures as blocking.
+uv run --project Server --locked --extra dev python tools/local_harness.py --strict-playmode
+
+# Run a subset without the initial warm-up import.
+uv run --project Server --locked --extra dev python tools/local_harness.py --legs smoke,editmode --no-warmup
 ```
 
-This is the same entrypoint CI uses — `.github/workflows/e2e-bridge.yml` collapses its boot/wait/discover/run-smoke shell into this invocation.
+By default, the harness opens `TestProjects/UnityMCPTests` in a headless Editor with an isolated stdio registry and closes it after the run. Use `--project-path` to select a different project by absolute path or by path relative to the repository root. It checks the project path, a fresh ready heartbeat and the live Editor's project root before dispatching tests.
 
-Key flags:
+**Protect your scenes.** Smoke creates and deletes GameObjects, and tests can change project state. Use a disposable checkout. When the harness starts and closes the default test project for EditMode or PlayMode, it checks that every open scene is clean. It then creates a named scratch scene and removes its scene file and metadata after teardown. If it cannot verify a clean scene set, setup fails.
 
-- `--legs smoke,editmode,playmode` — subset of legs to run.
-- `--project-path TestProjects/UnityMCPTests` — Unity project to boot (repo-relative or absolute).
-- `--reuse` — attach to an already-resident bridge instead of booting one.
-- `--keep-alive` — leave the Editor running after the legs (no teardown).
-- `--no-warmup` — skip the warm-up import phase.
+**Reuse an Editor.** To attach to an existing stdio bridge, use `--reuse`. The default registry for reuse is `~/.unity-mcp`. If you started the Editor with `--keep-alive`, use the printed `--status-dir` and the same `--project-path`. The harness leaves the Editor running in either case. Custom projects and both of these modes skip automatic scene preparation. Start with a clean, saved scene before running smoke and Unity tests together.
 
-Exit-code contract: `0` all blocking legs passed, `1` a blocking-leg regression, `2` bridge unreachable / setup failure, `3` project does not compile, `4` no Unity license / Hub seat, `5` Editor binary/version not found.
+```bash
+# Existing bridge for the default test project
+uv run --project Server --locked --extra dev python tools/local_harness.py --reuse --legs smoke
 
-It needs a Hub-activated Editor locally (no ULF/serial); none of the CI license staging applies.
+# Inspect flags and defaults without starting Unity
+uv run --project Server --locked --extra dev python tools/local_harness.py --help
+```
+
+**Read the results.** Each completed leg updates `reports/junit-all.xml`. Smoke writes to `reports/junit-e2e-bridge.xml` by default. Set `--junit` for a different smoke file. Other reports and diagnostic logs go beside it unless you set `--reports`. PlayMode failures appear in the XML even when the default exit code is zero.
+
+| Exit | Meaning |
+|---|---|
+| `0` | All blocking legs passed. PlayMode only blocks with `--strict-playmode`. |
+| `1` | A blocking test leg failed. |
+| `2` | Setup failed, the bridge was unavailable or the overall timeout expired. |
+| `3` | The project failed to compile, including on a PlayMode-only run. |
+| `4` | Unity reported a license or Hub seat failure. |
+| `5` | No matching Editor was found. |
 
 ### Adding a Unity test
 
@@ -108,8 +123,9 @@ These are not part of CI; run them when you change transport, middleware, or hot
 
 | Workflow | Trigger | Duration | What it asserts |
 |---|---|---|---|
-| `python-tests.yml` | `Server/**` changes | ~2 min | `pytest` clean, coverage uploaded |
-| `unity-tests.yml` | `MCPForUnity/**` / `TestProjects/**` changes | ~15 min × N versions | EditMode + PlayMode tests clean across the matrix |
+| `python-tests.yml` | Server, tools, manifest, skills or workflow changes | ~2 min | Server and tooling tests pass, coverage uploaded |
+| `unity-tests.yml` | Unity package or test project changes | ~15 min × N versions | EditMode and explicit domain reload tests on selected versions |
+| `e2e-bridge.yml` | Bridge, server or harness changes | 40 min job timeout | Smoke and EditMode block on failure. PlayMode is reported separately. |
 | `docs-deploy.yml` | `website/**`, `docs/**`, tool/resource registry changes | ~1 min (build) | Docusaurus build succeeds; on push to `beta`, deploys to GitHub Pages |
 | `docs-generate.yml` | same triggers as docs-deploy | ~1 min | Reference docs are not stale; decorator count matches MD count |
 

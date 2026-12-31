@@ -151,14 +151,13 @@ When you touch a shim or anything else gated by `#if UNITY_*_OR_NEWER`, run `too
 
 ### Running Tests
 ```bash
-# Python (all tests)
-cd Server && uv run pytest tests/ -v
+# Run from the repository root using Server/uv.lock.
+uv run --project Server --locked --extra dev python -m pytest Server/tests/ -v
+uv run --project Server --locked --extra dev python -m pytest tools/tests/ -v
 
-# Python (single test file)
-cd Server && uv run pytest tests/test_manage_material.py -v
-
-# Python (single test by name)
-cd Server && uv run pytest tests/ -k "test_create_material" -v
+# Narrow the run to a file or a test name.
+uv run --project Server --locked --extra dev python -m pytest Server/tests/test_manage_material.py -v
+uv run --project Server --locked --extra dev python -m pytest Server/tests/ -k "test_rgb_in_0_255_range_without_alpha_is_opaque" -v
 
 # Unity - open TestProjects/UnityMCPTests in Unity, use Test Runner window
 
@@ -174,15 +173,18 @@ UNITY_DATA=/path/to/Editor/Data UNITY_VERSION=2021.3.45f2 EXTRA_REFS=/path/to/re
 ```
 
 #### Local headless test harness
-One command boots a headless Hub-licensed Editor against `TestProjects/UnityMCPTests` and runs the smoke + EditMode + PlayMode legs over the bridge — the same entrypoint CI uses (`.github/workflows/e2e-bridge.yml`):
+
+Run from the repository root with a Hub-activated Editor. Close the test project first.
 
 ```bash
-python tools/local_harness.py
+uv run --project Server --locked --extra dev python tools/local_harness.py --strict-playmode
 ```
 
-Key flags: `--legs smoke,editmode,playmode` (subset to run), `--project-path` (target project, default `TestProjects/UnityMCPTests`), `--reuse` (attach to an already-resident bridge instead of booting one), `--keep-alive` (leave the Editor running after the legs), `--no-warmup` (skip the warm-up import phase).
+The default legs are smoke, EditMode and PlayMode. Use `--legs smoke,editmode` to select a subset. PlayMode failures only block with `--strict-playmode`. Inspect `reports/junit-all.xml` for all results, including skipped legs.
 
-Exit codes: `0` pass, `1` blocking-leg regression, `2` bridge unreachable / setup failure, `3` project does not compile, `4` no Unity license / Hub seat, `5` Editor binary/version not found. Requires a Hub-activated Editor locally (no ULF/serial).
+The harness verifies the selected project against a fresh stdio heartbeat and the live Editor. Only a run that starts and closes this checkout's `TestProjects/UnityMCPTests` with a Unity test leg creates a scratch scene. Dirty or unverifiable scenes block that setup. Custom projects, `--reuse` and `--keep-alive` skip scene preparation. Smoke still creates and deletes GameObjects. Use disposable projects and save work first.
+
+Use `--reuse` to attach to the selected project's existing stdio bridge, or `--keep-alive` to leave a new Editor running. Reuse a retained Editor with the printed `--status-dir` and the same `--project-path`. See [Testing](website/docs/contributing/testing.md#local-headless-test-harness) for report paths and exit codes.
 
 ### Local Development
 1. Set **Server Source Override** in MCP for Unity Advanced Settings to your local `Server/` path

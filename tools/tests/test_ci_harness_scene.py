@@ -8,30 +8,50 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import local_harness as lh
 
 
-@pytest.mark.parametrize("argv", [[], ["--reuse"], ["--ci", "--reuse"]])
-def test_scene_preparation_does_not_save_user_editors(argv):
+@pytest.mark.parametrize("argv", [
+    ["--project-path", "consumer"], ["--ci", "--project-path", "consumer"],
+    ["--reuse"], ["--ci", "--reuse"], ["--keep-alive"],
+])
+def test_scene_preparation_does_not_touch_user_editors(argv):
     def unexpected(*args, **kwargs):
-        pytest.fail("must not save local or reused scenes")
+        pytest.fail("must not save or replace existing project scenes")
 
-    assert lh.prepare_ci_scene(lh.build_arg_parser().parse_args(argv), "inst@hash", send=unexpected)
+    assert lh.prepare_harness_scene(lh.build_arg_parser().parse_args(argv), "inst@hash", [], send=unexpected)
 
 
-def test_ci_saves_unique_scene_through_the_selected_bridge():
+@pytest.mark.parametrize("argv", [[], ["--ci"]])
+def test_owned_test_project_creates_unique_scene_through_the_selected_bridge(argv):
     calls = []
 
     def send(command, params, **kwargs):
         calls.append((command, params, kwargs))
+        if params["action"] == "get_loaded_scenes":
+            return {"success": True, "data": {"scenes": [{"isDirty": False}]}}
         return {"success": True}
 
-    args = lh.build_arg_parser().parse_args(["--ci"])
-    assert lh.prepare_ci_scene(args, "inst@hash", send=send)
-    assert lh.prepare_ci_scene(args, "inst@hash", send=send)
-    assert calls[0][1]["name"] != calls[1][1]["name"]
+    args = lh.build_arg_parser().parse_args(argv)
+    scratch = []
+    for _ in range(2):
+        assert lh.prepare_harness_scene(args, "inst@hash", scratch, send=send)
+    assert len(set(scratch)) == 2
     for command, params, kwargs in calls:
         assert command == "manage_scene"
-        assert params["action"] == "save"
-        assert params["path"] == "Assets/__MCPHarness"
         assert kwargs["instance_id"] == "inst@hash"
+        assert params["action"] in ("get_loaded_scenes", "create")
+        if params["action"] == "create":
+            assert params["path"] == "Assets/Scenes"
+            assert params["name"] in [path.stem for path in scratch]
+
+
+@pytest.mark.parametrize("scenes", [[], [{}], [{"isDirty": False}, {"isDirty": True}]])
+def test_dirty_or_unknown_loaded_scenes_cannot_be_replaced(scenes):
+    def send(command, params, **kwargs):
+        assert params["action"] == "get_loaded_scenes"
+        return {"success": True, "data": {"scenes": scenes}}
+
+    scratch = []
+    assert not lh.prepare_harness_scene(lh.build_arg_parser().parse_args([]), "inst", scratch, send=send)
+    assert not scratch
 
 
 @pytest.mark.parametrize("raises", [False, True])
@@ -41,7 +61,7 @@ def test_ci_scene_failure_cannot_be_treated_as_ready(raises, capsys):
             raise RuntimeError("sensitive transport output")
         return {"success": False, "message": "save failed"}
 
-    assert not lh.prepare_ci_scene(lh.build_arg_parser().parse_args(["--ci"]), "inst@hash", send=send)
+    assert not lh.prepare_harness_scene(lh.build_arg_parser().parse_args(["--ci"]), "inst@hash", [], send=send)
     output = capsys.readouterr().out
     assert "tests were not started" in output
     assert "sensitive transport output" not in output
@@ -70,7 +90,7 @@ def test_setup_failure_preserves_results_before_editor_teardown(tmp_path, monkey
     monkeypatch.setenv("UNITY_MCP_STATUS_DIR", "test-original-status")
     monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", "test-original-instance")
     preparations = iter([True, False] if fail_on_relaunch else [False])
-    monkeypatch.setattr(lh, "prepare_ci_scene", lambda *_: next(preparations))
+    monkeypatch.setattr(lh, "prepare_harness_scene", lambda *_: next(preparations))
 
     def passed_leg(name):
         return lh.LegOutcome(name, "pass", True, "passed", 0,
@@ -86,6 +106,145 @@ def test_setup_failure_preserves_results_before_editor_teardown(tmp_path, monkey
     assert result == 2
     root = ET.parse(reports / "junit-all.xml").getroot()
     assert root.get("failures") == "1"
-    assert root.get("tests") == ("3" if fail_on_relaunch else "1")
+    assert root.get("tests") == "4"
+    assert root.get("skipped") == ("1" if fail_on_relaunch else "3")
     assert root.find(".//testcase[@name='setup.scene']/failure") is not None
     assert snapshots[-1], "reports must exist before the failing Editor is removed"
+
+
+def test_teardown_only_removes_scratch_assets_after_owned_editor_exits(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(lh, "REPO_ROOT", tmp_path)
+    scenes = tmp_path / lh.DEFAULT_PROJECT_PATH / "Assets/Scenes"
+    scenes.mkdir(parents=True)
+    user_scene = scenes / "Existing.unity"
+    user_scene.write_text("existing project scene")
+    created = []
+
+    def send(cmd, params, **kwargs):
+        if params["action"] == "get_loaded_scenes":
+            return {"success": True, "data": {"scenes": [{"isDirty": False}]}}
+        assert params["action"] == "create"
+        scene = scenes / (params["name"] + ".unity")
+        created.extend([scene, scene.with_suffix(".unity.meta")])
+        for asset in created:
+            asset.write_text("scratch")
+        return {"success": True}
+
+    monkeypatch.setitem(sys.modules, "transport.legacy.unity_connection",
+                        SimpleNamespace(send_command_with_retry=send))
+    launcher = Mock()
+    launcher.resolve_editor.return_value = lh.EditorSpec("editor", "2021")
+    at_teardown = []
+    launcher.teardown.side_effect = lambda *_: at_teardown.extend(asset.exists() for asset in created)
+    monkeypatch.setattr(lh, "make_launcher", lambda *_: launcher)
+    monkeypatch.setattr(lh, "wait_for_ready", lambda *_: lh.ReadyInfo(6401, "instance", "status.json"))
+    monkeypatch.setattr(lh, "compile_probe", lambda *_: True)
+    monkeypatch.setattr(lh.signal, "signal", Mock())
+    monkeypatch.setenv("UNITY_MCP_STATUS_DIR", "original")
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", "original")
+    monkeypatch.setattr(lh, "run_utf_leg", Mock(return_value=lh.LegOutcome("editmode", "pass", True)))
+    assert lh.main(["--no-warmup", "--legs", "editmode"]) == 0
+    assert at_teardown == [True, True]
+    assert list(scenes.iterdir()) == [user_scene]
+    assert user_scene.read_text() == "existing project scene"
+
+
+@pytest.mark.parametrize("after_smoke", [False, True])
+def test_watchdog_replaces_stale_reports_and_keeps_completed_legs(tmp_path, monkeypatch, after_smoke):
+    import xml.etree.ElementTree as ET
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    report = tmp_path / "junit-all.xml"
+    lh.merge_junit([lh.JUnitSuite("stale", [lh.JUnitCase("old.pass")])]).write(report)
+
+    # Fire the actual watchdog at a deterministic point without starting a thread
+    # or terminating the test process. Observe the report before editor teardown.
+    watchdogs = []
+    monkeypatch.setattr(lh.threading, "Thread", lambda *, target, **_:
+                        SimpleNamespace(start=lambda: watchdogs.append(target)))
+    exit_process = Mock(side_effect=SystemExit(2))
+    monkeypatch.setattr(lh.os, "_exit", exit_process)
+    monkeypatch.setattr(lh.signal, "signal", Mock())
+    monkeypatch.setenv("UNITY_MCP_STATUS_DIR", "original")
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", "original")
+    snapshots = []
+    launcher = Mock()
+    launcher.teardown.side_effect = lambda *_: snapshots.append(ET.parse(report).getroot())
+    monkeypatch.setattr(lh, "make_launcher", lambda *_: launcher)
+
+    def timeout(*args, **kwargs):
+        watchdogs[0]()
+
+    monkeypatch.setattr(lh, "wait_for_ready", Mock(return_value=lh.ReadyInfo(6401, "id", "file"))
+                        if after_smoke else timeout)
+    monkeypatch.setattr(lh, "compile_probe", Mock(return_value=True))
+    monkeypatch.setattr(lh, "prepare_harness_scene", Mock(return_value=True))
+    smoke = lh.JUnitSuite("smoke", [lh.JUnitCase("smoke.pass")])
+    monkeypatch.setattr(lh, "run_smoke_leg", Mock(return_value=lh.LegOutcome("smoke", "pass", True, junit_suite=smoke)))
+    monkeypatch.setattr(lh, "run_utf_leg", timeout)
+
+    assert lh.main(["--no-warmup", "--overall-timeout", "0", "--legs", "smoke,editmode",
+                    "--junit", str(tmp_path / "smoke.xml")]) == 2
+    exit_process.assert_called_once_with(2)
+    launcher.tail_log.assert_not_called()
+    assert len(snapshots) == 1
+    root = snapshots[0]
+    assert root.get("tests") == "3" and root.get("failures") == "1"
+    assert root.get("skipped") == ("1" if after_smoke else "2")
+    assert root.find(".//testcase[@name='setup.timeout']/failure") is not None
+    assert root.find(".//testcase[@name='old.pass']") is None
+    assert (root.find(".//testcase[@name='smoke.pass']") is not None) is after_smoke
+    assert root.find(".//testcase[@name='editmode.skipped']/skipped") is not None
+
+
+@pytest.mark.parametrize("failure", ["nonzero", "timeout"])
+def test_docker_cleanup_failure_preserves_scenes_and_blocks_relaunch(tmp_path, monkeypatch, failure):
+    import subprocess
+    import xml.etree.ElementTree as ET
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("UNITY_IMAGE", "test-image")
+    monkeypatch.setenv("UNITY_MCP_STATUS_DIR", "original")
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", "original")
+    monkeypatch.setattr(lh.signal, "signal", Mock())
+    monkeypatch.setattr(lh, "_ready_for_project", Mock(return_value=lh.ReadyInfo(6401, "id", "file")))
+    monkeypatch.setattr(lh, "compile_probe", Mock(return_value=True))
+    monkeypatch.setattr(lh, "preserve_editor_diagnostics", Mock())
+    commands = []
+
+    def docker(argv, **kwargs):
+        commands.append(argv)
+        if argv[1] == "run":
+            return SimpleNamespace(returncode=0)
+        if argv[1] == "inspect":
+            return SimpleNamespace(stdout="running")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(lh.subprocess, "run", docker)
+    scene = tmp_path / "owned.unity"
+    meta = scene.with_suffix(".unity.meta")
+
+    def prepare(args, instance, scratch):
+        scene.write_text("still open")
+        meta.write_text("guid")
+        scratch.append(scene)
+        return True
+
+    monkeypatch.setattr(lh, "prepare_harness_scene", prepare)
+    monkeypatch.setattr(lh, "run_playmode_with_retry", lambda *args, **kwargs: kwargs["relaunch"]())
+    assert lh.main(["--ci", "--legs", "playmode", "--status-dir", str(tmp_path),
+                    "--reports", str(tmp_path)]) == 2
+    launched = [cmd[cmd.index("--name") + 1] for cmd in commands if cmd[1] == "run"]
+    assert len(launched) == 1
+    assert ["docker", "rm", "-f", launched[0]] in commands
+    assert all("chmod" not in cmd for cmd in commands)
+    assert scene.read_text() == "still open" and meta.read_text() == "guid"
+    root = ET.parse(tmp_path / "junit-all.xml").getroot()
+    assert root.find(".//testcase[@name='setup.teardown']/failure") is not None
