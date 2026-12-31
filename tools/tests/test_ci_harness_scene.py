@@ -112,7 +112,31 @@ def test_setup_failure_preserves_results_before_editor_teardown(tmp_path, monkey
     assert snapshots[-1], "reports must exist before the failing Editor is removed"
 
 
-def test_teardown_only_removes_scratch_assets_after_owned_editor_exits(tmp_path, monkeypatch):
+@pytest.mark.parametrize("suffix", [".unity", ".unity.meta"])
+def test_scene_preparation_never_claims_existing_files(tmp_path, monkeypatch, suffix):
+    from uuid import UUID
+
+    monkeypatch.setattr(lh, "REPO_ROOT", tmp_path)
+    fixed = UUID(int=1)
+    monkeypatch.setattr(lh.uuid, "uuid4", lambda: fixed)
+    scenes = tmp_path / lh.DEFAULT_PROJECT_PATH / "Assets/Scenes"
+    scenes.mkdir(parents=True)
+    existing = scenes / f"__MCPHarness_{fixed.hex}{suffix}"
+    existing.write_text("existing")
+
+    def send(command, params, **kwargs):
+        if params["action"] != "get_loaded_scenes":
+            pytest.fail("must not dispatch a create for an existing path")
+        return {"success": True, "data": {"scenes": [{"isDirty": False}]}}
+
+    scratch = []
+    assert not lh.prepare_harness_scene(lh.build_arg_parser().parse_args([]), "inst", scratch, send=send)
+    assert not scratch
+    assert existing.read_text() == "existing"
+
+
+@pytest.mark.parametrize("lost_reply", [False, True])
+def test_teardown_only_removes_scratch_assets_after_owned_editor_exits(tmp_path, monkeypatch, lost_reply):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -131,11 +155,14 @@ def test_teardown_only_removes_scratch_assets_after_owned_editor_exits(tmp_path,
         created.extend([scene, scene.with_suffix(".unity.meta")])
         for asset in created:
             asset.write_text("scratch")
+        if lost_reply:
+            raise TimeoutError("reply lost after creating the scene")
         return {"success": True}
 
     monkeypatch.setitem(sys.modules, "transport.legacy.unity_connection",
                         SimpleNamespace(send_command_with_retry=send))
     launcher = Mock()
+    launcher.tail_log.return_value = ""
     launcher.resolve_editor.return_value = lh.EditorSpec("editor", "2021")
     at_teardown = []
     launcher.teardown.side_effect = lambda *_: at_teardown.extend(asset.exists() for asset in created)
@@ -146,7 +173,7 @@ def test_teardown_only_removes_scratch_assets_after_owned_editor_exits(tmp_path,
     monkeypatch.setenv("UNITY_MCP_STATUS_DIR", "original")
     monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", "original")
     monkeypatch.setattr(lh, "run_utf_leg", Mock(return_value=lh.LegOutcome("editmode", "pass", True)))
-    assert lh.main(["--no-warmup", "--legs", "editmode"]) == 0
+    assert lh.main(["--no-warmup", "--legs", "editmode"]) == (2 if lost_reply else 0)
     assert at_teardown == [True, True]
     assert list(scenes.iterdir()) == [user_scene]
     assert user_scene.read_text() == "existing project scene"

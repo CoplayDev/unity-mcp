@@ -1199,10 +1199,15 @@ def prepare_harness_scene(args: argparse.Namespace, instance_id: str,
             print("::error:: Cannot verify all open scenes are clean. UTF tests were not started.")
             return False
         name = f"__MCPHarness_{uuid.uuid4().hex}"
+        scene = project / "Assets" / "Scenes" / f"{name}.unity"
+        if os.path.lexists(scene) or os.path.lexists(scene.with_suffix(".unity.meta")):
+            print("::error:: Disposable scene path is already in use. UTF tests were not started.")
+            return False
+        # Unity may save both files before the bridge loses its reply.
+        scratch_scenes.append(scene)
         response = send("manage_scene", {"action": "create", "path": "Assets/Scenes", "name": name},
                         **options)
         if _ok(response):
-            scratch_scenes.append(project / "Assets" / "Scenes" / f"{name}.unity")
             return True
     except Exception:
         pass
