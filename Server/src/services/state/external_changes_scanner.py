@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-import os
+import asyncio
 import json
+import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
@@ -28,9 +29,7 @@ class ExternalChangesState:
     dirty_since_unix_ms: int | None = None
     external_changes_last_seen_unix_ms: int | None = None
     last_cleared_unix_ms: int | None = None
-    # Cached package roots referenced by Packages/manifest.json "file:" dependencies
-    extra_roots: list[str] | None = None
-    manifest_last_mtime_ns: int | None = None
+    scan_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
 
 class ExternalChangesScanner:
@@ -48,12 +47,14 @@ class ExternalChangesScanner:
         self._max_entries = int(max_entries)
 
     def _get_state(self, instance_id: str) -> ExternalChangesState:
-        return self._states.setdefault(instance_id, ExternalChangesState())
+        if instance_id not in self._states:
+            self._states[instance_id] = ExternalChangesState()
+        return self._states[instance_id]
 
     def set_project_root(self, instance_id: str, project_root: str | None) -> None:
-        st = self._get_state(instance_id)
-        if project_root:
-            st.project_root = project_root
+        st = self._states.get(instance_id)
+        if project_root and (st is None or st.project_root != project_root):
+            self._states[instance_id] = ExternalChangesState(project_root=project_root)
 
     def pending_change(self, instance_id: str | None) -> ExternalChangesState | None:
         state = self._states.get(instance_id) if instance_id else None
@@ -66,183 +67,76 @@ class ExternalChangesScanner:
         st.pending_refreshes = 0
         st.dirty_since_unix_ms = None
         st.last_cleared_unix_ms = _now_unix_ms()
-        # Reset baseline to “now” on next scan.
-        st.last_seen_mtime_ns = None
+        # Preserve last_seen_mtime_ns so the next poll can detect intervening edits.
 
-    def _scan_paths_max_mtime_ns(self, roots: Iterable[Path]) -> int | None:
-        newest: int | None = None
+    def _newest_in(self, roots: Iterable[Path], log_dir: Path) -> int:
+        newest = 0
         entries = 0
-
         for root in roots:
-            if not root.exists():
-                continue
-
-            # Walk the tree; skip common massive/irrelevant dirs (Library/Temp/Logs).
-            for dirpath, dirnames, filenames in os.walk(str(root)):
+            for directory, dirs, files in os.walk(root):
                 entries += 1
                 if entries > self._max_entries:
                     return newest
-
-                dp = Path(dirpath)
-                name = dp.name.lower()
-                if name in {"library", "temp", "logs", "obj", ".git", "node_modules"}:
-                    dirnames[:] = []
-                    continue
-
-                # Allow skipping hidden directories quickly
-                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
-
-                for fn in filenames:
-                    if fn.startswith("."):
+                parent = Path(directory)
+                dirs[:] = [d for d in dirs if not d.startswith(".")
+                           and d.lower() not in {"library", "temp", "logs", "obj", "node_modules"}
+                           and parent / d != log_dir]
+                for name in files:
+                    if name.startswith(".") or (name.startswith("~UnityDirMonSyncFile~") and name.endswith("~")):
+                        continue
+                    if name == "Log.meta" and parent == log_dir.parent:
                         continue
                     entries += 1
                     if entries > self._max_entries:
                         return newest
-                    p = dp / fn
                     try:
-                        stat = p.stat()
+                        newest = max(newest, os.stat(os.path.join(directory, name)).st_mtime_ns)
                     except OSError:
                         continue
-                    m = getattr(stat, "st_mtime_ns", None)
-                    if m is None:
-                        # Fallback when st_mtime_ns is unavailable
-                        m = int(stat.st_mtime * 1_000_000_000)
-                    newest = m if newest is None else max(newest, int(m))
-
         return newest
 
-    def _resolve_manifest_extra_roots(self, project_root: Path, st: ExternalChangesState) -> list[Path]:
-        """
-        Parse Packages/manifest.json for local file: dependencies and resolve them to absolute paths.
-        Returns a list of Paths that exist and are directories.
-        """
-        manifest_path = project_root / "Packages" / "manifest.json"
+    @staticmethod
+    def _local_packages(packages: Path) -> Iterable[Path]:
         try:
-            stat = manifest_path.stat()
-        except OSError:
-            st.extra_roots = []
-            st.manifest_last_mtime_ns = None
-            return []
+            manifest = json.loads((packages / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        deps = manifest.get("dependencies") if isinstance(manifest, dict) else None
+        if isinstance(deps, dict):
+            for version in deps.values():
+                if isinstance(version, str) and version.strip().startswith("file:"):
+                    path = version.strip().removeprefix("file:").strip()
+                    if path and "\x00" not in path:
+                        yield packages / path
 
-        mtime_ns = getattr(stat, "st_mtime_ns", int(
-            stat.st_mtime * 1_000_000_000))
-        if st.extra_roots is not None and st.manifest_last_mtime_ns == mtime_ns:
-            return [Path(p) for p in st.extra_roots if p]
+    def _scan_paths_max_mtime_ns(self, root: Path) -> int:
+        # Bound each group separately so large Assets trees cannot starve the rest.
+        # All local dependencies share one budget.
+        assets, packages = root / "Assets", root / "Packages"
+        groups = ([assets], [root / "ProjectSettings"], [packages], self._local_packages(packages))
+        log_dir = assets / "UnityMCP" / "Log"
+        return max(self._newest_in(group, log_dir) for group in groups)
 
-        try:
-            raw = manifest_path.read_text(encoding="utf-8")
-            doc = json.loads(raw)
-        except Exception:
-            st.extra_roots = []
-            st.manifest_last_mtime_ns = mtime_ns
-            return []
-
-        deps = doc.get("dependencies") if isinstance(doc, dict) else None
-        if not isinstance(deps, dict):
-            st.extra_roots = []
-            st.manifest_last_mtime_ns = mtime_ns
-            return []
-
-        roots: list[str] = []
-        base_dir = manifest_path.parent
-
-        for _, ver in deps.items():
-            if not isinstance(ver, str):
-                continue
-            v = ver.strip()
-            if not v.startswith("file:"):
-                continue
-            suffix = v[len("file:"):].strip()
-            # Handle file:///abs/path or file:/abs/path
-            if suffix.startswith("///"):
-                candidate = Path("/" + suffix.lstrip("/"))
-            elif suffix.startswith("/"):
-                candidate = Path(suffix)
-            else:
-                candidate = (base_dir / suffix).resolve()
-            try:
-                if candidate.exists() and candidate.is_dir():
-                    roots.append(str(candidate))
-            except OSError:
-                continue
-
-        # De-dupe, preserve order
-        deduped: list[str] = []
-        seen = set()
-        for r in roots:
-            if r not in seen:
-                seen.add(r)
-                deduped.append(r)
-
-        st.extra_roots = deduped
-        st.manifest_last_mtime_ns = mtime_ns
-        return [Path(p) for p in deduped if p]
-
-    def update_and_get(self, instance_id: str) -> dict[str, int | bool | None]:
-        """
-        Returns a small dict suitable for embedding in editor_state_v2.assets:
-          - external_changes_dirty
-          - external_changes_last_seen_unix_ms
-          - dirty_since_unix_ms
-          - last_cleared_unix_ms
-        """
+    async def update_and_get(self, instance_id: str) -> dict[str, int | bool | None]:
         st = self._get_state(instance_id)
+        # Concurrent preflights need the same fresh result. Only filesystem work
+        # leaves the event loop, never refresh bookkeeping or editor state.
+        async with st.scan_lock:
+            last = st.last_scan_unix_ms
+            due = last is None or _now_unix_ms() - last >= self._scan_interval_ms
+            if due and st.project_root and not _in_pytest():
+                newest = await asyncio.to_thread(self._scan_paths_max_mtime_ns, Path(st.project_root))
+                st.last_scan_unix_ms = _now_unix_ms()
+                if st.last_seen_mtime_ns is not None and newest > st.last_seen_mtime_ns:
+                    st.external_changes_last_seen_unix_ms = st.last_scan_unix_ms
+                    st.revision += 1
+                    st.pending_refreshes = 0
+                    if not st.dirty:
+                        st.dirty = True
+                        st.dirty_since_unix_ms = st.last_scan_unix_ms
+                st.last_seen_mtime_ns = newest
 
-        if _in_pytest():
-            return {
-                "external_changes_dirty": st.dirty,
-                "external_changes_last_seen_unix_ms": st.external_changes_last_seen_unix_ms,
-                "dirty_since_unix_ms": st.dirty_since_unix_ms,
-                "last_cleared_unix_ms": st.last_cleared_unix_ms,
-            }
-
-        now = _now_unix_ms()
-        if st.last_scan_unix_ms is not None and (now - st.last_scan_unix_ms) < self._scan_interval_ms:
-            return {
-                "external_changes_dirty": st.dirty,
-                "external_changes_last_seen_unix_ms": st.external_changes_last_seen_unix_ms,
-                "dirty_since_unix_ms": st.dirty_since_unix_ms,
-                "last_cleared_unix_ms": st.last_cleared_unix_ms,
-            }
-
-        st.last_scan_unix_ms = now
-
-        project_root = st.project_root
-        if not project_root:
-            return {
-                "external_changes_dirty": st.dirty,
-                "external_changes_last_seen_unix_ms": st.external_changes_last_seen_unix_ms,
-                "dirty_since_unix_ms": st.dirty_since_unix_ms,
-                "last_cleared_unix_ms": st.last_cleared_unix_ms,
-            }
-
-        root = Path(project_root)
-        paths = [root / "Assets", root / "ProjectSettings", root / "Packages"]
-        # Include any local package roots referenced by file: deps in Packages/manifest.json
-        try:
-            paths.extend(self._resolve_manifest_extra_roots(root, st))
-        except Exception:
-            pass
-        newest = self._scan_paths_max_mtime_ns(paths)
-        if newest is None:
-            return {
-                "external_changes_dirty": st.dirty,
-                "external_changes_last_seen_unix_ms": st.external_changes_last_seen_unix_ms,
-                "dirty_since_unix_ms": st.dirty_since_unix_ms,
-                "last_cleared_unix_ms": st.last_cleared_unix_ms,
-            }
-
-        if st.last_seen_mtime_ns is None:
-            st.last_seen_mtime_ns = newest
-        elif newest > st.last_seen_mtime_ns:
-            st.last_seen_mtime_ns = newest
-            st.external_changes_last_seen_unix_ms = now
-            st.revision += 1
-            st.pending_refreshes = 0
-            if not st.dirty:
-                st.dirty = True
-                st.dirty_since_unix_ms = now
-
+        st = self._states[instance_id]
         return {
             "external_changes_dirty": st.dirty,
             "external_changes_last_seen_unix_ms": st.external_changes_last_seen_unix_ms,
@@ -251,5 +145,4 @@ class ExternalChangesScanner:
         }
 
 
-# Global singleton (simple, process-local)
 external_changes_scanner = ExternalChangesScanner()

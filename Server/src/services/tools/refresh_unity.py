@@ -193,7 +193,8 @@ async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait
     # Reuse the authenticated request identity before claiming an edit.
     user_id = await get_user_id_from_context(ctx)
     target = unity_instance or automatic_for
-    change = external_changes_scanner.pending_change(target)
+    # Scripts-only requests never import assets, even if the compile reply gets lost.
+    change = external_changes_scanner.pending_change(target) if scope in ("all", "assets") else None
     # Claim an edit before sending. Manual requests always proceed.
     if automatic_for and (target != automatic_for or not change or change.pending_refreshes):
         return
@@ -226,8 +227,8 @@ async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait
         raise
 
     response_dict = response if isinstance(response, dict) else (response.model_dump() if hasattr(response, "model_dump") else response.__dict__)
+    details = response_dict.get("data")
     if not response_dict.get("success", True):
-        details = response_dict.get("data")
         reason = details.get("reason") if isinstance(details, dict) else None
         if reason in ("response_timeout", "session_disconnected"):
             unconfirmed_reason = reason
@@ -243,6 +244,9 @@ async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait
         if compile != "request" and not (wait_for_ready and unity_instance):
             return MCPResponse(**response_dict)
         recovered_from_disconnect = True
+    elif isinstance(details, dict) and details.get("refresh_triggered") is False:
+        release_request()
+        change = None
 
     # Optional server-side wait loop (defensive): if Unity tool doesn't wait or returns quickly,
     # poll the canonical editor_state resource until ready or timeout.
@@ -280,7 +284,8 @@ async def _refresh_unity(ctx: Context, mode: str, scope: str, compile: str, wait
         )
 
     # A newer edit observed during the wait needs its own refresh.
-    if change and change.revision == revision and (not recovered_from_disconnect or ready_confirmed):
+    if (change and change.revision == revision and (not recovered_from_disconnect or ready_confirmed)
+            and external_changes_scanner.pending_change(target) is change):
         external_changes_scanner.clear_dirty(target)
 
     if not wait_for_ready and not recovered_from_disconnect:

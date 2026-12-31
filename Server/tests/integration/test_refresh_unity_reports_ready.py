@@ -177,6 +177,22 @@ async def test_preflight_retries_only_a_failed_dispatch(target, transport, dirty
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scope, reply", [
+    ("scripts", {"success": False, "data": {"reason": "response_timeout"}}),
+    ("scripts", {"success": True, "data": {"compile_requested": True}}),
+    ("all", {"success": True, "data": {"refresh_triggered": False}}),
+])
+async def test_skipped_import_leaves_assets_for_next_preflight(target, transport, dirty_edit, scope, reply):
+    send, _ = transport
+    send.side_effect = [reply, COMPILE_START]
+    await mod.refresh_unity(target, scope=scope, compile="request", wait_for_ready=False)
+    assert dirty_edit.dirty and dirty_edit.pending_refreshes == 0
+
+    await preflight(target, refresh_if_dirty=True)
+    assert send.await_count == 2 and not dirty_edit.dirty
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("manual_first", [True, False])
 @pytest.mark.parametrize("manual_reason, attempts", [("session_disconnected", 2), ("dispatch_failed", 3)])
 async def test_overlapping_refreshes_release_only_their_own_request(
@@ -222,8 +238,8 @@ async def test_late_refresh_cannot_touch_a_new_edit_with_the_same_mtime(
     async def delayed_reply(*args, **kwargs):
         send.side_effect = None
         await mod.refresh_unity(target, compile="request")
-        scanner.update_and_get("Game@aaaa")  # Lower baseline after the manual refresh.
-        scanner.update_and_get("Game@aaaa")  # Restored file has the original mtime.
+        await scanner.update_and_get("Game@aaaa")  # Lower baseline after the manual refresh.
+        await scanner.update_and_get("Game@aaaa")  # Restored file has the original mtime.
         return late_reply
 
     send.side_effect = delayed_reply

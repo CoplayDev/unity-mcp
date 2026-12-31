@@ -263,7 +263,9 @@ async def get_editor_state(ctx: Context) -> MCPResponse:
     # External change detection (server-side): compute per instance based on project root path.
     try:
         instance_id = unity_section.get("instance_id")
-        if isinstance(instance_id, str) and instance_id.strip():
+        # A remote editor's project path is not a path on this server.
+        remote = config.transport_mode == "http" and config.http_remote_hosted
+        if not remote and isinstance(instance_id, str) and instance_id.strip():
             from services.resources.project_info import get_project_info
 
             proj_resp = await get_project_info(ctx)
@@ -276,7 +278,7 @@ async def get_editor_state(ctx: Context) -> MCPResponse:
                 external_changes_scanner.set_project_root(
                     instance_id, project_root)
 
-            ext = external_changes_scanner.update_and_get(instance_id)
+            ext = await external_changes_scanner.update_and_get(instance_id)
 
             assets = state_v2.get("assets")
             if not isinstance(assets, dict):
