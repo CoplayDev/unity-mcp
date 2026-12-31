@@ -26,10 +26,14 @@ def test_shader_file_reaches_unity_unchanged(tmp_path, args, encoding):
     assert mock_run.call_args[0][1]["contents"] == SHADER
 
 
-@pytest.mark.parametrize("encoding", ["cp1252", "utf-32"])
-def test_shader_file_that_is_not_utf8_is_refused(tmp_path, encoding):
+@pytest.mark.parametrize(
+    "data",
+    ["// ü\n".encode("cp1252"), "// ü\n".encode("utf-32"), b"\xef", b"\xef\xbb"],
+    ids=["cp1252", "utf-32", "bom-1-byte", "bom-2-bytes"],
+)
+def test_shader_file_that_is_not_utf8_is_refused(tmp_path, data):
     source = tmp_path / "Glow.shader"
-    source.write_bytes("// ü\n".encode(encoding))
+    source.write_bytes(data)
     with patch("cli.commands.shader.run_command") as mock_run:
         result = CliRunner().invoke(cli, ["shader", "create", "Glow", "--file", str(source)])
     assert result.exit_code == 1

@@ -20,8 +20,12 @@ def _read_source(file_path: str) -> str:
         with open(file_path, "rb") as f:
             start = f.read(4)
         # A UTF-32 BOM starts with the bytes of the UTF-16 one
-        is_utf16 = start != codecs.BOM_UTF32_LE and start[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
-        with open(file_path, encoding="utf-16" if is_utf16 else "utf-8-sig") as f:
+        if start != codecs.BOM_UTF32_LE and start[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
+            encoding = "utf-16"
+        else:
+            # "utf-8-sig" reads a file that ends inside the BOM as empty
+            encoding = "utf-8-sig" if start.startswith(codecs.BOM_UTF8) else "utf-8"
+        with open(file_path, encoding=encoding) as f:
             return f.read()
     except UnicodeError as e:
         print_error(f"{file_path} is not UTF-8: {e}")
