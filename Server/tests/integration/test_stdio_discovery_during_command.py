@@ -239,6 +239,18 @@ def test_scan_sees_connection_opened_after_discovery_started(bridge, monkeypatch
     assert connection.is_connected()
 
 
+def test_unbound_editor_cannot_claim_another_editors_port(bridge: SingleClientBridge, tmp_path: Path) -> None:
+    other = tmp_path / "unity-mcp-status-def456.json"
+    for reason in ("starting", "port_busy", "start_failed", "stopped"):
+        other.write_text(json.dumps({
+            "unity_port": bridge.port, "project_path": "C:/Other/Assets",
+            "reason": reason, "reloading": reason == "port_busy",
+            "last_heartbeat": "2099-01-01T00:00:00Z",
+        }))
+        assert [i.id for i in PortDiscovery.discover_all_unity_instances()] == ["Demo@abc123"]
+        assert StdioPortRegistry().get_instance("Other@def456") is None
+
+
 def test_handshake_rechecks_port_owner_even_if_old_status_remains(bridge, tmp_path, monkeypatch):
     pool = UnityConnectionPool()
     pool.discover_all_instances()

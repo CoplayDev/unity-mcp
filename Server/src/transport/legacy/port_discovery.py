@@ -293,6 +293,9 @@ class PortDiscovery:
                 port = data.get('unity_port')
                 if not isinstance(port, int) or not 0 < port <= 65535:
                     continue
+                # These heartbeats report a preferred port, not an active listener.
+                if data.get("reason") in ("starting", "port_busy", "start_failed", "stopped"):
+                    continue
                 is_reloading = data.get('reloading', False)
 
                 # Parse last_heartbeat
