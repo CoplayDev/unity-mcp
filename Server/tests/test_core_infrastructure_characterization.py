@@ -81,6 +81,18 @@ def mock_telemetry_config(temp_telemetry_data):
 
 
 @pytest.fixture
+def make_collector(mock_telemetry_config, request):
+    """Directly constructed collectors are not owned by reset_telemetry()."""
+    def create():
+        collector = TelemetryCollector()
+        request.addfinalizer(collector.shutdown)
+        return collector
+
+    with patch.object(TelemetryCollector, "_send_telemetry"):
+        yield create
+
+
+@pytest.fixture
 def reset_telemetry():
     """Reset global telemetry instance between tests, properly shutting down worker."""
     import core.telemetry
@@ -904,10 +916,8 @@ class TestTelemetryCollection:
 
     """Tests for TelemetryCollector basic functionality."""
 
-    def test_telemetry_collector_initialization(self, mock_telemetry_config, temp_telemetry_data):
+    def test_telemetry_collector_initialization(self, make_collector, temp_telemetry_data):
         """Verify TelemetryCollector initializes with config."""
-        # Explicitly reference fixture to suppress unused parameter warning
-        _ = mock_telemetry_config
         # Create minimal path files to avoid file I/O errors
         data_path = Path(temp_telemetry_data)
         (data_path / "customer_uuid.txt").write_text("test-uuid")
@@ -919,16 +929,14 @@ class TestTelemetryCollection:
             mock_config.milestones_file = data_path / "milestones.json"
             mock_config_cls.return_value = mock_config
 
-            collector = TelemetryCollector()
+            collector = make_collector()
 
             assert collector.config is not None
             assert collector._customer_uuid is not None
             assert isinstance(collector._milestones, dict)
 
-    def test_telemetry_collector_has_worker_thread(self, mock_telemetry_config, temp_telemetry_data):
+    def test_telemetry_collector_has_worker_thread(self, make_collector, temp_telemetry_data):
         """Verify TelemetryCollector starts background worker thread."""
-        # Explicitly reference fixture to suppress unused parameter warning
-        _ = mock_telemetry_config
         data_path = Path(temp_telemetry_data)
         (data_path / "customer_uuid.txt").write_text("test-uuid")
         (data_path / "milestones.json").write_text("{}")
@@ -939,16 +947,14 @@ class TestTelemetryCollection:
             mock_config.milestones_file = data_path / "milestones.json"
             mock_config_cls.return_value = mock_config
 
-            collector = TelemetryCollector()
+            collector = make_collector()
 
             assert collector._worker is not None
             assert isinstance(collector._worker, threading.Thread)
             assert collector._worker.daemon is True
 
-    def test_telemetry_collector_records_event(self, mock_telemetry_config, temp_telemetry_data):
+    def test_telemetry_collector_records_event(self, make_collector, temp_telemetry_data):
         """Verify TelemetryCollector.record queues events."""
-        # Explicitly reference fixture to suppress unused parameter warning
-        _ = mock_telemetry_config
         data_path = Path(temp_telemetry_data)
         (data_path / "customer_uuid.txt").write_text("test-uuid")
         (data_path / "milestones.json").write_text("{}")
@@ -965,14 +971,14 @@ class TestTelemetryCollection:
                 mock_thread = MagicMock()
                 mock_thread_cls.return_value = mock_thread
 
-                collector = TelemetryCollector()
+                collector = make_collector()
 
                 collector.record(RecordType.USAGE, {"tool": "test"})
 
                 # Event should be queued (won't be consumed since worker thread is mocked)
                 assert not collector._queue.empty()
 
-    def test_telemetry_collector_queue_full_drops_events(self, mock_telemetry_config, caplog_fixture, temp_telemetry_data):
+    def test_telemetry_collector_queue_full_drops_events(self, make_collector, caplog_fixture, temp_telemetry_data):
         """Verify TelemetryCollector drops events when queue is full."""
         caplog_fixture.clear()
 
@@ -987,8 +993,9 @@ class TestTelemetryCollection:
             mock_config.enabled = True
             mock_config_cls.return_value = mock_config
 
-            collector = TelemetryCollector()
-            # Queue has maxsize=1000
+            # Stop the worker from draining the queue while we exercise its capacity.
+            with patch("core.telemetry.threading.Thread"):
+                collector = make_collector()
 
             # Fill queue beyond capacity
             for _ in range(1500):
@@ -1126,7 +1133,7 @@ class TestTelemetryMilestones:
 
     """Tests for milestone tracking in telemetry."""
 
-    def test_record_milestone_first_occurrence(self, mock_telemetry_config, temp_telemetry_data):
+    def test_record_milestone_first_occurrence(self, make_collector, temp_telemetry_data):
         """Verify record_milestone returns True on first occurrence."""
         data_path = Path(temp_telemetry_data)
         (data_path / "customer_uuid.txt").write_text("test-uuid")
@@ -1139,7 +1146,7 @@ class TestTelemetryMilestones:
             mock_config.enabled = True
             mock_config_cls.return_value = mock_config
 
-            collector = TelemetryCollector()
+            collector = make_collector()
 
             result = collector.record_milestone(MilestoneType.FIRST_STARTUP)
 
@@ -1147,7 +1154,7 @@ class TestTelemetryMilestones:
             # Should be recorded
             assert MilestoneType.FIRST_STARTUP.value in collector._milestones
 
-    def test_record_milestone_duplicate_ignored(self, mock_telemetry_config, temp_telemetry_data):
+    def test_record_milestone_duplicate_ignored(self, make_collector, temp_telemetry_data):
         """Verify record_milestone returns False on duplicate."""
         data_path = Path(temp_telemetry_data)
         (data_path / "customer_uuid.txt").write_text("test-uuid")
@@ -1160,7 +1167,7 @@ class TestTelemetryMilestones:
             mock_config.enabled = True
             mock_config_cls.return_value = mock_config
 
-            collector = TelemetryCollector()
+            collector = make_collector()
 
             # First call
             result1 = collector.record_milestone(MilestoneType.FIRST_STARTUP)
@@ -1170,7 +1177,7 @@ class TestTelemetryMilestones:
             result2 = collector.record_milestone(MilestoneType.FIRST_STARTUP)
             assert result2 is False
 
-    def test_record_milestone_sends_telemetry_event(self, mock_telemetry_config, temp_telemetry_data):
+    def test_record_milestone_sends_telemetry_event(self, make_collector, temp_telemetry_data):
         """Verify record_milestone sends telemetry event."""
         data_path = Path(temp_telemetry_data)
         (data_path / "customer_uuid.txt").write_text("test-uuid")
@@ -1183,7 +1190,7 @@ class TestTelemetryMilestones:
             mock_config.enabled = True
             mock_config_cls.return_value = mock_config
 
-            collector = TelemetryCollector()
+            collector = make_collector()
 
             with patch.object(collector, "record") as mock_record:
                 collector.record_milestone(MilestoneType.FIRST_TOOL_USAGE, {"extra": "data"})
@@ -1197,7 +1204,7 @@ class TestTelemetryMilestones:
                 assert call_kwargs["data"]["milestone"] == "first_tool_usage"
                 assert call_kwargs["data"]["extra"] == "data"
 
-    def test_record_milestone_persists_to_disk(self, mock_telemetry_config, temp_telemetry_data):
+    def test_record_milestone_persists_to_disk(self, make_collector, temp_telemetry_data):
         """Verify record_milestone saves milestones to disk."""
         data_path = Path(temp_telemetry_data)
         (data_path / "customer_uuid.txt").write_text("test-uuid")
@@ -1210,7 +1217,7 @@ class TestTelemetryMilestones:
             mock_config.enabled = True
             mock_config_cls.return_value = mock_config
 
-            collector = TelemetryCollector()
+            collector = make_collector()
 
             with patch.object(collector, "_save_milestones") as mock_save:
                 collector.record_milestone(MilestoneType.FIRST_STARTUP)
@@ -1221,7 +1228,7 @@ class TestTelemetryMilestones:
 class TestTelemetryDisabled:
     """Tests for telemetry when disabled."""
 
-    def test_telemetry_disabled_skips_collection(self, mock_telemetry_config, temp_telemetry_data):
+    def test_telemetry_disabled_skips_collection(self, make_collector, temp_telemetry_data):
         """Verify disabled telemetry doesn't queue events."""
         data_path = Path(temp_telemetry_data)
         (data_path / "customer_uuid.txt").write_text("test-uuid")
@@ -1234,7 +1241,7 @@ class TestTelemetryDisabled:
             mock_config.milestones_file = data_path / "milestones.json"
             mock_config_class.return_value = mock_config
 
-            collector = TelemetryCollector()
+            collector = make_collector()
             collector.record(RecordType.USAGE, {"data": "test"})
 
             # Queue should be empty (early return)

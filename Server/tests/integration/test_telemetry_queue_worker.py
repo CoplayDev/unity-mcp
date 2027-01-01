@@ -1,5 +1,4 @@
 import logging
-import types
 import threading
 import time
 import queue as q
@@ -12,13 +11,19 @@ def test_telemetry_queue_backpressure_and_single_worker(monkeypatch, caplog):
     # earlier tests calling logging.basicConfig() can't steal the records
     # via a root handler before caplog sees them.
     tel_logger = logging.getLogger("unity-mcp-telemetry")
+    collector = telemetry.TelemetryCollector()
     tel_logger.addHandler(caplog.handler)
     try:
         caplog.set_level("DEBUG", logger="unity-mcp-telemetry")
 
-        collector = telemetry.TelemetryCollector()
         # Force-enable telemetry regardless of env settings from conftest
         collector.config.enabled = True
+
+        # Stub the sender before the first event can reach the worker.
+        def slow_send(record):
+            time.sleep(0.05)
+
+        monkeypatch.setattr(collector, "_send_telemetry", slow_send)
 
         # Wake existing worker once so it observes the new queue on the next loop
         collector.record(telemetry.RecordType.TOOL_EXECUTION, {"i": -1})
@@ -28,12 +33,6 @@ def test_telemetry_queue_backpressure_and_single_worker(monkeypatch, caplog):
         # Give the worker time to finish processing the seeded item and
         # re-enter _queue.get() on the new small queue
         time.sleep(0.2)
-
-        # Make sends slow to build backlog and exercise worker
-        def slow_send(self, rec):
-            time.sleep(0.05)
-
-        collector._send_telemetry = types.MethodType(slow_send, collector)
 
         # Fire many events quickly; record() should not block even when queue fills
         start = time.perf_counter()
@@ -61,5 +60,6 @@ def test_telemetry_queue_backpressure_and_single_worker(monkeypatch, caplog):
             t for t in threading.enumerate() if t is collector._worker]
         assert len(worker_threads) == 1
     finally:
+        collector.shutdown()
         if caplog.handler in tel_logger.handlers:
             tel_logger.removeHandler(caplog.handler)

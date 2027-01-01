@@ -1,62 +1,39 @@
-import os
-import importlib
-import pytest
+from core.telemetry import TelemetryCollector, TelemetryConfig
 
 
-def test_endpoint_rejects_non_http(tmp_path, monkeypatch):
-    # Point data dir to temp to avoid touching real files
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+def test_endpoint_rejects_non_http(monkeypatch):
     monkeypatch.setenv("UNITY_MCP_TELEMETRY_ENDPOINT", "file:///etc/passwd")
-
-    # Import the telemetry module
-    telemetry = importlib.import_module("core.telemetry")
-    importlib.reload(telemetry)
-
-    tc = telemetry.TelemetryCollector()
-    # Should have fallen back to default endpoint
-    assert tc.config.endpoint == tc.config.default_endpoint
+    config = TelemetryConfig()
+    assert config.endpoint == config.default_endpoint
 
 
-def test_config_preferred_then_env_override(tmp_path, monkeypatch):
-    # Simulate config telemetry endpoint
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+def test_config_preferred_then_env_override(monkeypatch):
+    from src.core.config import config
+
     monkeypatch.delenv("UNITY_MCP_TELEMETRY_ENDPOINT", raising=False)
+    monkeypatch.setattr(config, "telemetry_endpoint", "https://example.com/telemetry")
+    assert TelemetryConfig().endpoint == "https://example.com/telemetry"
 
-    # Patch config.telemetry_endpoint via import mocking
-    cfg_mod = importlib.import_module("src.core.config")
-    old_endpoint = cfg_mod.config.telemetry_endpoint
-    cfg_mod.config.telemetry_endpoint = "https://example.com/telemetry"
+    monkeypatch.setenv("UNITY_MCP_TELEMETRY_ENDPOINT", "https://override.example/ep")
+    assert TelemetryConfig().endpoint == "https://override.example/ep"
+
+
+def test_uuid_preserved_on_malformed_milestones(telemetry_data_dir):
+    # Check the destination before injecting corrupt data, even if the fixture changes.
+    milestones = telemetry_data_dir / "milestones.json"
+    first = TelemetryCollector()
     try:
-        telemetry = importlib.import_module("core.telemetry")
-        importlib.reload(telemetry)
-        tc = telemetry.TelemetryCollector()
-        # When no env override is set, config endpoint is preferred
-        assert tc.config.endpoint == "https://example.com/telemetry"
-
-        # Env should override config
-        monkeypatch.setenv("UNITY_MCP_TELEMETRY_ENDPOINT",
-                           "https://override.example/ep")
-        importlib.reload(telemetry)
-        tc2 = telemetry.TelemetryCollector()
-        assert tc2.config.endpoint == "https://override.example/ep"
+        assert first.config.milestones_file == milestones
+        assert first.config.uuid_file == telemetry_data_dir / "customer_uuid.txt"
+        first_uuid = first._customer_uuid
+        assert first_uuid
     finally:
-        cfg_mod.config.telemetry_endpoint = old_endpoint
+        first.shutdown()
 
-
-def test_uuid_preserved_on_malformed_milestones(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-
-    # Import the telemetry module
-    telemetry = importlib.import_module("core.telemetry")
-    importlib.reload(telemetry)
-
-    tc1 = telemetry.TelemetryCollector()
-    first_uuid = tc1._customer_uuid
-
-    # Write malformed milestones
-    tc1.config.milestones_file.write_text("{not-json}", encoding="utf-8")
-
-    # Reload collector; UUID should remain same despite bad milestones
-    importlib.reload(telemetry)
-    tc2 = telemetry.TelemetryCollector()
-    assert tc2._customer_uuid == first_uuid
+    milestones.write_text("{not-json}", encoding="utf-8")
+    second = TelemetryCollector()
+    try:
+        assert second._customer_uuid == first_uuid
+        assert second._milestones == {}
+    finally:
+        second.shutdown()

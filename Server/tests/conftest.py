@@ -3,6 +3,8 @@ import logging
 import os
 import sys
 from pathlib import Path
+from unittest.mock import patch
+
 import pytest
 
 logger = logging.getLogger(__name__)
@@ -27,10 +29,17 @@ def _safe_reset_telemetry() -> None:
 
 
 @pytest.fixture(scope="module", autouse=True)
-def cleanup_telemetry():
-    """Clean up telemetry singleton after each test module to prevent state pollution."""
-    yield
-    _safe_reset_telemetry()
+def telemetry_data_dir(tmp_path_factory):
+    """Keep even disabled collectors away from the user's UUID and milestones."""
+    from core.telemetry import TelemetryConfig
+
+    directory = tmp_path_factory.mktemp("telemetry")
+    with patch.object(TelemetryConfig, "_get_data_directory", return_value=directory):
+        _safe_reset_telemetry()
+        try:
+            yield directory
+        finally:
+            _safe_reset_telemetry()
 
 
 @pytest.fixture(scope="class")
