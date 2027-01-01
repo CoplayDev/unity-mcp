@@ -16,6 +16,17 @@ def scene():
     pass
 
 
+def _echo_scene_change(reply: dict[str, Any], output_format: str) -> None:
+    """Stop shell chains if Unity declined to create or load the requested scene."""
+    outcome = tool_result(reply)
+    if outcome.get("success") is not True:
+        # Preserve the JSON envelope. In text and tables show the tool failure
+        # without the transport's misleading outer success status.
+        click.echo(format_output(reply if output_format == "json" else outcome, output_format))
+        raise click.exceptions.Exit(1)
+    click.echo(format_output(reply, output_format))
+
+
 @scene.command("hierarchy")
 @click.option(
     "--parent",
@@ -126,7 +137,7 @@ def load(scene: str, by_index: bool):
             params["name"] = scene
 
     result = run_command("manage_scene", params, config)
-    click.echo(format_output(result, config.format))
+    _echo_scene_change(result, config.format)
     if result.get("success"):
         print_success(f"Loaded scene: {scene}")
 
@@ -202,7 +213,7 @@ def create(name: str, path: Optional[str], template: Optional[str]):
         params["template"] = template
 
     result = run_command("manage_scene", params, config)
-    click.echo(format_output(result, config.format))
+    _echo_scene_change(result, config.format)
     if result.get("success"):
         label = f" from template '{template}'" if template else ""
         print_success(f"Created scene{label}: {name}")
@@ -250,7 +261,7 @@ def open_additive(scene_path: str):
         "path": scene_path,
         "additive": True,
     }, config)
-    click.echo(format_output(result, config.format))
+    _echo_scene_change(result, config.format)
     if result.get("success"):
         print_success(f"Opened additively: {scene_path}")
 
