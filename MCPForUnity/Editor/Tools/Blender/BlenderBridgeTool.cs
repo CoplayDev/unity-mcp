@@ -37,7 +37,7 @@ namespace MCPForUnity.Editor.Tools.Blender
             { "status", "scene_info", "object_info", "screenshot", "run_python", "import_model", "compare_screenshot", "setup_bloom", "check_updates", "sync_addon" };
 
         private const string NotConfiguredMessage =
-            "The blender-mcp checkout is not set. Open Window > MCP for Unity > Generative > Blender Bridge " +
+            "The blender-mcp checkout is not set. Open Window > MCP for Unity > Asset Gen > Blender Bridge " +
             "and pick the folder that contains addon.py.";
 
         /// <summary>Entry point for the bridge: validates parameters, dispatches by action, and never throws.</summary>
@@ -62,7 +62,7 @@ namespace MCPForUnity.Editor.Tools.Blender
                         if (string.IsNullOrWhiteSpace(objectName))
                             return new ErrorResponse("'object_name' is required for object_info.");
                         JToken info = await BlenderSocketClient.SendAsync(BlenderBridgePrefs.Endpoint, "get_object_info",
-                            new JObject { ["object_name"] = objectName }, timeout);
+                            new JObject { ["name"] = objectName }, timeout); // BlenderMCP addon: get_object_info(self, name)
                         return new SuccessResponse($"Retrieved info for '{objectName}'.", info);
                     }
                     case "screenshot": return await ScreenshotAsync(p, timeout);
@@ -772,7 +772,7 @@ print(json.dumps({'path': out, 'bytes': os.path.getsize(out), 'selection_only': 
             string dst = BlenderBridgePrefs.InstalledAddonPath;
             if (!File.Exists(src)) return new ErrorResponse($"addon.py not found in the checkout at {src}.");
             if (dst == null)
-                return new ErrorResponse("Could not locate Blender's user addons directory. Set it in Window > MCP for Unity > Generative > Blender Bridge.");
+                return new ErrorResponse("Could not locate Blender's user addons directory. Set it in Window > MCP for Unity > Asset Gen > Blender Bridge.");
 
             string srcMd5 = FileMd5(src);
             string dstMd5 = File.Exists(dst) ? FileMd5(dst) : null;

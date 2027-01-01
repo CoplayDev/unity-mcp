@@ -53,4 +53,4 @@ Everything else just connects on next launch.
 
 ## When you update the package
 
-Run **Window → MCP for Unity → Configure All Detected Clients** any time. It's safe to re-run — the configurator writes idempotently.
+To update client settings, open **Window → MCP for Unity → Toggle MCP Window** and select **Connect → Configure all…**. Review the detected clients before confirming. If you need to keep a custom launch command, cancel and configure the other clients individually.

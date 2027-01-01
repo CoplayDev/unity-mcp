@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
 import uuid
 import weakref
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
+from urllib.parse import quote
 
 from starlette.endpoints import WebSocketEndpoint
 from starlette.websockets import WebSocket, WebSocketState
@@ -148,6 +151,8 @@ class PluginHub(WebSocketEndpoint):
     _last_pong: ClassVar[dict[str, float]] = {}
     # session_id -> ping task
     _ping_tasks: ClassVar[dict[str, asyncio.Task]] = {}
+    # Name@hash -> monotonic disconnect time, only for local multi-editor sessions.
+    _recent_disconnects: ClassVar[dict[str, float]] = {}
 
     @classmethod
     def configure(
@@ -157,6 +162,7 @@ class PluginHub(WebSocketEndpoint):
         mcp: FastMCP | None = None,
     ) -> None:
         cls._registry = registry
+        cls._recent_disconnects = cls._load_recent_disconnects()
         cls._mcp = mcp
         cls._loop = loop or asyncio.get_running_loop()
         # Ensure coordination primitives are bound to the configured loop
@@ -169,7 +175,15 @@ class PluginHub(WebSocketEndpoint):
     def is_configured(cls) -> bool:
         return cls._registry is not None and cls._lock is not None
 
+    @classmethod
+    def has_connection(cls, session_id: str) -> bool:
+        return session_id in cls._connections
+
     async def on_connect(self, websocket: WebSocket) -> None:
+        if self._registry is not None and self._registry.stopping:
+            await websocket.close(code=1013)
+            return
+
         # Validate API key in remote-hosted mode (fail closed)
         if config.http_remote_hosted:
             if not ApiKeyService.is_initialized():
@@ -241,6 +255,91 @@ class PluginHub(WebSocketEndpoint):
         except Exception as e:
             logger.error(f"Error handling message type {message_type}: {e}")
 
+    @staticmethod
+    def _recent_disconnects_file() -> Path:
+        directory = Path(os.environ.get("UNITY_MCP_STATE_DIR") or "~/.unity-mcp").expanduser()
+        port = int(os.environ.get("UNITY_MCP_HTTP_PORT", "8080"))
+        # Keep the default loopback filename. Other listeners can share the port.
+        host = os.environ.get("UNITY_MCP_HTTP_HOST", "127.0.0.1").lower()
+        prefix = "" if host == "127.0.0.1" else f"{quote(host, safe='')}-"
+        return directory / f"recent-disconnects-{prefix}{port}.json"
+
+    @classmethod
+    def _load_recent_disconnects(cls) -> dict[str, float]:
+        if config.http_remote_hosted or config.transport_mode != "http":
+            return {}
+        try:
+            data = json.loads(cls._recent_disconnects_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError, RuntimeError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        # Python 3.10+ shares this clock across processes on the same host.
+        # A timestamp ahead of us suggests a reboot. Count from boot so
+        # repeated server restarts cannot keep extending the grace period.
+        now = time.monotonic()
+        if "monotonic" in data:
+            stamps = data["monotonic"]
+            if not isinstance(stamps, dict):
+                return {}
+            return {key: at if at <= now else 0.0 for key, at in stamps.items()
+                    if "@" in key and type(at) in (int, float) and at >= 0}
+        # Earlier snapshots only recorded wall time.
+        wall = time.time()
+        return {key: now - (wall - min(at, wall)) for key, at in data.items()
+                if "@" in key and isinstance(at, (int, float)) and at > 0}
+
+    @classmethod
+    def recently_disconnected_instances(cls, except_hash: str | None = None) -> list[str]:
+        """Avoid a transient default while a different editor reloads."""
+        if config.http_remote_hosted or not cls._recent_disconnects:
+            return []
+        grace = _read_bounded_wait_env("UNITY_MCP_DISCONNECT_GRACE_S", 600, 3600)
+        now = time.monotonic()
+        return sorted(key for key, at in cls._recent_disconnects.items()
+                      if 0 <= now - at < grace and key.rpartition("@")[2] != except_hash)
+
+    @classmethod
+    def _save_recent_disconnects(cls) -> None:
+        # Only lifecycle events write the snapshot. Selection is an in-memory read.
+        cls._recent_disconnects = {key: cls._recent_disconnects[key]
+                                   for key in cls.recently_disconnected_instances()}
+        try:
+            path = cls._recent_disconnects_file()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"monotonic": cls._recent_disconnects}), encoding="utf-8")
+            tmp.replace(path)
+        except (OSError, ValueError, RuntimeError):
+            logger.debug("Could not persist Unity disconnects", exc_info=True)
+
+    @classmethod
+    def clear_recent_disconnect(cls, project_hash: str) -> None:
+        """A reconnect or confirmed quit ends this project's reload grace period."""
+        keys = [key for key in cls._recent_disconnects if key.rpartition("@")[2] == project_hash]
+        if keys:
+            for key in keys:
+                del cls._recent_disconnects[key]
+            cls._save_recent_disconnects()
+
+    @classmethod
+    async def _record_disconnect(cls, session_id: str) -> None:
+        if config.http_remote_hosted or config.transport_mode != "http" or cls._registry is None:
+            return
+        try:
+            sessions = await cls._registry.list_sessions()
+        except Exception:
+            logger.debug("Could not read departing Unity session", exc_info=True)
+            return
+        session = sessions.get(session_id)
+        if not session or not cls._registry.may_reload(session):
+            return
+        # Closing the only editor and then opening a different project is normal.
+        # Keep tracking the last socket during a multi-editor server restart.
+        if len(sessions) > 1 or cls.recently_disconnected_instances():
+            cls._recent_disconnects[f"{session.project_name}@{session.project_hash}"] = time.monotonic()
+            cls._save_recent_disconnects()
+
     async def on_disconnect(self, websocket: WebSocket, close_code: int) -> None:
         cls = type(self)
         lock = cls._lock
@@ -275,10 +374,10 @@ class PluginHub(WebSocketEndpoint):
                                 f"Unity plugin session {session_id} disconnected while awaiting command_result"
                             )
                         )
-                if cls._registry:
-                    await cls._registry.unregister(session_id)
-                logger.info(
-                    f"Plugin session {session_id} disconnected ({close_code})")
+        if session_id and cls._registry:
+            await cls._record_disconnect(session_id)
+            await cls._registry.unregister(session_id)
+            logger.info("Plugin session %s disconnected (%s)", session_id, close_code)
 
     # ------------------------------------------------------------------
     # Public API
@@ -353,8 +452,16 @@ class PluginHub(WebSocketEndpoint):
                 result = await asyncio.wait_for(future, timeout=server_wait_s)
                 return result
             except PluginDisconnectedError as exc:
-                return MCPResponse(success=False, error=str(exc), hint="retry").model_dump()
+                return MCPResponse(
+                    success=False, error=str(exc), hint="retry",
+                    data={"reason": "session_disconnected"} if command_type == "refresh_unity" else None,
+                ).model_dump()
             except asyncio.TimeoutError:
+                if command_type == "refresh_unity":
+                    # Only this timeout follows a successful send. The editor may still be importing.
+                    return MCPResponse(
+                        success=False, error="TimeoutError", hint="retry", data={"reason": "response_timeout"},
+                    ).model_dump()
                 if command_type in cls._FAST_FAIL_COMMANDS:
                     return MCPResponse(
                         success=False,
@@ -454,11 +561,16 @@ class PluginHub(WebSocketEndpoint):
         user_id = getattr(websocket.state, "user_id", None)
 
         session_id = str(uuid.uuid4())
-        # Inform the plugin of its assigned session ID
-        response = RegisteredMessage(session_id=session_id)
-        await websocket.send_json(response.model_dump())
-
-        session, evicted_session_id = await registry.register(session_id, project_name, project_hash, unity_version, project_path, user_id=user_id)
+        # A connection may have been accepted just before the last editor quit.
+        if registry.stopping:
+            await websocket.close(code=1013)
+            return
+        with registry.registering():
+            await websocket.send_json(RegisteredMessage(session_id=session_id).model_dump())
+            session, evicted_session_id = await registry.register(
+                session_id, project_name, project_hash, unity_version, project_path, user_id=user_id
+            )
+        cls.clear_recent_disconnect(project_hash)
         evicted_ws = None
         async with lock:
             # Clean up the evicted session's connection, ping loop, and pending commands
@@ -532,23 +644,12 @@ class PluginHub(WebSocketEndpoint):
             logger.warning("Received register_tools from unknown connection")
             return
 
-        await registry.register_tools_for_session(session_id, payload.tools)
-        logger.info(
-            f"Registered {len(payload.tools)} tools for session {session_id}")
-
-        # Sync server-level FastMCP visibility so new MCP client sessions
-        # (e.g. new Claude Code conversations) see the correct tool set.
-        self._sync_server_tool_visibility(payload.tools)
-
-        # Notify any already-connected MCP clients (e.g. CC over stdio) that
-        # the tool list has changed so they re-fetch.
-        await cls._notify_mcp_tool_list_changed()
-
+        tools = payload.tools
         try:
             from services.custom_tool_service import CustomToolService
 
             service = CustomToolService.get_instance()
-            service.register_global_tools(payload.tools)
+            tools = service.register_hub_tools(session_id, tools)
         except RuntimeError as exc:
             logger.debug(
                 "Skipping global custom tool registration: CustomToolService not initialized yet (%s)",
@@ -560,6 +661,20 @@ class PluginHub(WebSocketEndpoint):
                 "custom tools may not be available globally",
                 exc_info=exc,
             )
+
+        await registry.register_tools_for_session(session_id, tools)
+        if not cls.has_connection(session_id):
+            return
+        logger.info(
+            f"Registered {len(tools)} tools for session {session_id}")
+
+        # Sync server-level FastMCP visibility so new MCP client sessions
+        # (e.g. new Claude Code conversations) see the correct tool set.
+        self._sync_server_tool_visibility(tools)
+
+        # Notify any already-connected MCP clients (e.g. CC over stdio) that
+        # the tool list has changed so they re-fetch.
+        await cls._notify_mcp_tool_list_changed()
 
     @classmethod
     def _sync_server_tool_visibility(cls, registered_tools: list) -> None:
@@ -649,7 +764,8 @@ class PluginHub(WebSocketEndpoint):
             return
         for session in sessions:
             try:
-                await session.send_tool_list_changed()
+                # A stalled client must not block registration or later notifications indefinitely.
+                await asyncio.wait_for(session.send_tool_list_changed(), timeout=5.0)
             except Exception:
                 logger.debug(
                     "Failed to notify MCP session of tool list change",
@@ -701,10 +817,11 @@ class PluginHub(WebSocketEndpoint):
         This helps detect connections that die silently (e.g., Windows OSError 64).
         """
         logger.debug(f"[Ping] Starting ping loop for session {session_id}")
+        last_tick = time.monotonic()
+        resumed_at = 0.0
         try:
             while True:
                 await asyncio.sleep(cls.PING_INTERVAL)
-
                 # Check if we're still supposed to be running and get last pong time (under lock)
                 lock = cls._lock
                 if lock is None:
@@ -713,11 +830,21 @@ class PluginHub(WebSocketEndpoint):
                     if session_id not in cls._connections:
                         logger.debug(f"[Ping] Session {session_id} no longer in connections, stopping ping loop")
                         break
-                    # Read last pong time under lock for consistency
                     last_pong = cls._last_pong.get(session_id, 0)
 
-                # Check staleness: has it been too long since we got a pong?
-                elapsed = time.monotonic() - last_pong
+                now = time.monotonic()
+                gap = now - last_tick
+                last_tick = now
+                # A suspended server couldn't ping Unity. Allow one fresh probe per real
+                # pong, so repeated delays cannot keep an unresponsive session alive.
+                if gap > cls.PING_TIMEOUT and last_pong > resumed_at:
+                    resumed_at = now
+                    logger.info(
+                        f"[Ping] Resumed after {gap:.0f}s without running; "
+                        f"giving session {session_id} a fresh ping before judging it."
+                    )
+
+                elapsed = now - max(last_pong, resumed_at)
                 if elapsed > cls.PING_TIMEOUT:
                     logger.warning(
                         f"[Ping] Session {session_id} stale: no pong for {elapsed:.1f}s "
@@ -807,6 +934,7 @@ class PluginHub(WebSocketEndpoint):
 
         if cls._registry is not None:
             try:
+                await cls._record_disconnect(session_id)
                 await cls._registry.unregister(session_id)
             except Exception:
                 logger.debug(
@@ -927,7 +1055,21 @@ class PluginHub(WebSocketEndpoint):
             if explicit_required:
                 return None, count, explicit_required
             if count == 1:
-                return next(iter(sessions.keys())), count, explicit_required
+                sole_id, sole = next(iter(sessions.items()))
+                disconnected = cls.recently_disconnected_instances(sole.project_hash)
+                if disconnected:
+                    # Another editor's bridge dropped moments ago (likely a domain
+                    # reload or editor restart). The sole survivor may be the wrong
+                    # target, so refuse to guess instead of silently rerouting.
+                    raise InstanceSelectionRequiredError(
+                        "A Unity bridge disconnected recently and may be restarting: "
+                        f"{', '.join(disconnected)}. Refusing to auto-route to the only "
+                        "connected instance. Pass unity_instance or call "
+                        "set_active_instance to choose one.",
+                        available_instances=sorted(
+                            f"{s.project_name}@{s.project_hash}" for s in sessions.values()),
+                    )
+                return sole_id, count, explicit_required
             # Multiple sessions but no explicit target is ambiguous
             return None, count, explicit_required
 

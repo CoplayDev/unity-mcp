@@ -199,7 +199,10 @@ def _enrich_advice_and_staleness(state_v2: dict[str, Any]) -> dict[str, Any]:
         blocking.append("domain_reload")
     if tests.get("is_running") is True:
         blocking.append("running_tests")
-    if refresh.get("is_refresh_in_progress") is True:
+    # EditorStateCache reports live imports via assets.is_updating.
+    if refresh.get("is_refresh_in_progress") is True or (
+        isinstance(assets, dict) and assets.get("is_updating") is True
+    ):
         blocking.append("asset_refresh")
     if is_stale:
         blocking.append("stale_status")
@@ -231,7 +234,9 @@ async def get_editor_state(ctx: Context) -> MCPResponse:
         {},
     )
 
-    # If Unity returns a structured retry hint or error, surface it directly.
+    # Stdio can return an MCPResponse directly, including on disconnect.
+    if isinstance(response, MCPResponse):
+        response = response.model_dump()
     if isinstance(response, dict) and not response.get("success", True):
         return MCPResponse(**response)
 
@@ -258,7 +263,9 @@ async def get_editor_state(ctx: Context) -> MCPResponse:
     # External change detection (server-side): compute per instance based on project root path.
     try:
         instance_id = unity_section.get("instance_id")
-        if isinstance(instance_id, str) and instance_id.strip():
+        # A remote editor's project path is not a path on this server.
+        remote = config.transport_mode == "http" and config.http_remote_hosted
+        if not remote and isinstance(instance_id, str) and instance_id.strip():
             from services.resources.project_info import get_project_info
 
             proj_resp = await get_project_info(ctx)
@@ -271,7 +278,7 @@ async def get_editor_state(ctx: Context) -> MCPResponse:
                 external_changes_scanner.set_project_root(
                     instance_id, project_root)
 
-            ext = external_changes_scanner.update_and_get(instance_id)
+            ext = await external_changes_scanner.update_and_get(instance_id)
 
             assets = state_v2.get("assets")
             if not isinstance(assets, dict):

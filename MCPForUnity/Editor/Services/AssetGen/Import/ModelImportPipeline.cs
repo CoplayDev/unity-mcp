@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Security;
 using UnityEditor;
@@ -11,7 +12,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
     /// <summary>
     /// Imports a downloaded model file (already under Assets/) into the project and applies
     /// import settings. GLB/glTF require the optional glTFast package (installed from the
-    /// Dependencies tab); FBX/OBJ use Unity's built-in ModelImporter. Optionally normalizes
+    /// Packages tab); FBX/OBJ use Unity's built-in ModelImporter. Optionally normalizes
     /// the model's scale to a target size.
     /// </summary>
     public static class ModelImportPipeline
@@ -56,7 +57,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             if (isGltf && !IsGltfastAvailable())
             {
                 return Fail(job,
-                    "GLB import requires glTFast. Install it from the MCP for Unity → Dependencies tab, or choose FBX output.");
+                    "GLB import requires glTFast. Install it from the MCP for Unity → Packages tab, or choose FBX output.");
             }
 
             AssetDatabase.ImportAsset(rel, ImportAssetOptions.ForceUpdate);
@@ -68,6 +69,14 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             job.AssetGuid = AssetDatabase.AssetPathToGUID(rel);
             if (string.IsNullOrEmpty(job.AssetGuid))
                 return Fail(job, "Imported the file but Unity did not register it as an asset.");
+
+            if (job.Provider == "rodin")
+            {
+                var root = AssetDatabase.LoadAssetAtPath<GameObject>(rel);
+                if (root == null || !(root.GetComponentsInChildren<MeshFilter>(true).Any(m => m.sharedMesh != null && m.sharedMesh.vertexCount > 0)
+                    || root.GetComponentsInChildren<SkinnedMeshRenderer>(true).Any(m => m.sharedMesh != null && m.sharedMesh.vertexCount > 0)))
+                    return Fail(job, "No usable mesh in the imported Rodin GLB. Check glTFast import errors.");
+            }
 
             if (job.State != AssetGenJobState.Failed)
                 job.State = AssetGenJobState.Done;
@@ -105,7 +114,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             if (isGltf && !IsGltfastAvailable())
             {
                 return Fail(job,
-                    "This model is glTF (.glb/.gltf), which requires glTFast. Install it from the MCP for Unity → Dependencies tab.");
+                    "This model is glTF (.glb/.gltf), which requires glTFast. Install it from the MCP for Unity → Packages tab.");
             }
 
             AssetDatabase.ImportAsset(modelRel, ImportAssetOptions.ForceUpdate);

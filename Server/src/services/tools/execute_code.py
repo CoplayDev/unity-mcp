@@ -26,7 +26,8 @@ from transport.legacy.unity_connection import async_send_command_with_retry
         "Actions: execute (run code), get_history (list past executions), "
         "replay (re-run a history entry), clear_history. "
         "NOTE: safety_checks blocks known dangerous patterns but is not a full sandbox. "
-        "Compiler options: 'auto' (Roslyn if available, else CodeDom), 'roslyn' (C# 12+, requires Microsoft.CodeAnalysis), 'codedom' (C# 6 only)."
+        "Compiler options: 'auto' (Roslyn if available, else CodeDom), 'roslyn' (C# 12+, requires Microsoft.CodeAnalysis), 'codedom' (C# 6 only). "
+        "CodeDom only exists on Mono Editors: on .NET Editors (Unity 7000+) 'codedom' always fails, so install Roslyn and use 'auto' or 'roslyn'."
     ),
     group="scripting_ext",
     annotations=ToolAnnotations(
@@ -62,7 +63,8 @@ async def execute_code(
         Literal["auto", "roslyn", "codedom"],
         "Compiler backend for 'execute' action. "
         "'auto' uses Roslyn if Microsoft.CodeAnalysis is installed, else falls back to CodeDom. "
-        "'roslyn' forces Roslyn (C# 12+). 'codedom' forces legacy CSharpCodeProvider (C# 6). Default: auto.",
+        "'roslyn' forces Roslyn (C# 12+). 'codedom' forces legacy CSharpCodeProvider (C# 6). "
+        "CodeDom is Mono-only: on .NET Editors (Unity 7000+) 'codedom' always fails, so install Roslyn and use 'auto' or 'roslyn'. Default: auto.",
     ] = "auto",
 ) -> dict[str, Any]:
     unity_instance = await get_unity_instance_from_context(ctx)
@@ -94,8 +96,13 @@ async def execute_code(
     if not isinstance(response, dict):
         return {"success": False, "message": str(response)}
 
-    return {
+    result = {
         "success": response.get("success", False),
-        "message": response.get("message", response.get("error", "")),
+        # Transport failures (timeout, disconnect) carry "message": None and the text in "error".
+        "message": response.get("message") or response.get("error") or "",
         "data": response.get("data"),
     }
+    # The transport's hint="retry" is not forwarded: a timed-out snippet may still be running in Unity.
+    if response.get("error") is not None:
+        result["error"] = response["error"]
+    return result

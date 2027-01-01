@@ -3,6 +3,7 @@ using System.Reflection;
 using UnityEngine;
 using Newtonsoft.Json.Linq;
 using MCPForUnity.Editor.Tools;
+using MCPForUnity.Runtime.Helpers;
 
 namespace MCPForUnityTests.Editor.Tools
 {
@@ -87,7 +88,7 @@ namespace MCPForUnityTests.Editor.Tools
             var pChildren = new JObject
             {
                 ["action"] = "get_hierarchy",
-                ["parent"] = _root.GetInstanceID(),
+                ["parent"] = _root.GetInstanceIDCompat(),
                 ["pageSize"] = 7,
             };
             var rawChildren = ManageScene.HandleCommand(pChildren);
@@ -166,6 +167,34 @@ namespace MCPForUnityTests.Editor.Tools
 
             normalized = (int)normalizeMethod.Invoke(null, new object[] { 0 });
             Assert.AreEqual(1, normalized);
+        }
+
+        [Test]
+        public void EditorWindowScreenshotUtility_CreateGrabRenderTexture_DisablesSrgbWrite()
+        {
+            var helperType = typeof(ManageScene).Assembly.GetType("MCPForUnity.Editor.Helpers.EditorWindowScreenshotUtility");
+            Assert.IsNotNull(helperType, "Expected EditorWindowScreenshotUtility type.");
+
+            var createMethod = helperType.GetMethod("CreateGrabRenderTexture", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.IsNotNull(createMethod, "Expected CreateGrabRenderTexture helper.");
+
+            RenderTexture rt = null;
+            try
+            {
+                rt = (RenderTexture)createMethod.Invoke(null, new object[] { 64, 32 });
+                Assert.IsNotNull(rt);
+                Assert.AreEqual(64, rt.width);
+                Assert.AreEqual(32, rt.height);
+                Assert.IsFalse(rt.sRGB, "GrabPixels target RT must be Linear/UNorm so Linear-colorspace projects do not double-gamma-encode sRGB GUIView pixels.");
+            }
+            finally
+            {
+                if (rt != null)
+                {
+                    rt.Release();
+                    Object.DestroyImmediate(rt);
+                }
+            }
         }
 
         [Test]

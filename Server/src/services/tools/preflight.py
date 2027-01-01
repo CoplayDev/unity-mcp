@@ -63,10 +63,12 @@ async def preflight(
     # Optional refresh-if-dirty
     if refresh_if_dirty:
         assets = data.get("assets")
-        if isinstance(assets, dict) and assets.get("external_changes_dirty") is True:
+        instance_id = (data.get("unity") or {}).get("instance_id")
+        if instance_id and isinstance(assets, dict) and assets.get("external_changes_dirty") is True:
             try:
-                from services.tools.refresh_unity import refresh_unity
-                await refresh_unity(ctx, mode="if_dirty", scope="all", compile="request", wait_for_ready=True)
+                from services.tools.refresh_unity import _refresh_unity
+                await _refresh_unity(ctx, mode="if_dirty", scope="all", compile="request",
+                                     wait_for_ready=True, automatic_for=instance_id)
             except Exception:
                 # Best-effort only; fall through to normal tool dispatch.
                 pass

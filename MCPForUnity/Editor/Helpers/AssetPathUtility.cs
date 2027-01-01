@@ -227,21 +227,16 @@ namespace MCPForUnity.Editor.Helpers
             }
 
             // Default to PyPI package (avoids Windows long path issues with git clone)
-            string version = GetPackageVersion();
-            if (version == "unknown")
-            {
-                // Fall back to latest PyPI version so configs remain valid in test scenarios
-                return "mcpforunityserver";
-            }
+            return ResolveMcpServerPackageSource(null, GetPackageVersion());
+        }
 
-            // Package.json uses semver prerelease tags (e.g., 9.4.5-beta.1) that are not valid
-            // PEP 440 pins for uvx. Use the beta prerelease range instead of a pinned prerelease.
-            if (IsSemVerPreRelease(version))
-            {
-                return "mcpforunityserver>=0.0.0a0";
-            }
-
-            return $"mcpforunityserver=={version}";
+        /// <summary>Pure refresh variant: resolves a captured override without writing preferences.</summary>
+        internal static string ResolveMcpServerPackageSource(string sourceOverride, string version)
+        {
+            if (!string.IsNullOrEmpty(sourceOverride)) return ResolveLocalServerPath(sourceOverride);
+            if (string.IsNullOrEmpty(version) || version == "unknown") return "mcpforunityserver";
+            // SemVer prerelease tags are not valid PEP 440 pins. Allow prereleases via a range.
+            return IsSemVerPreRelease(version) ? "mcpforunityserver>=0.0.0a0" : $"mcpforunityserver=={version}";
         }
 
         /// <summary>
@@ -480,7 +475,8 @@ namespace MCPForUnity.Editor.Helpers
             try
             {
                 string uvxPath = MCPServiceLocator.Paths.GetUvxPath();
-                if (string.IsNullOrEmpty(uvxPath))
+                // A cache check must not run a different executable when an explicit override failed.
+                if (string.IsNullOrEmpty(uvxPath) || MCPServiceLocator.Paths.HasUvxPathFallback)
                     return false;
 
                 string fromArgs = GetBetaServerFromArgs(quoteFromPath: false);
@@ -535,9 +531,11 @@ namespace MCPForUnity.Editor.Helpers
         /// <summary>
         /// Returns true if the server URL is a local path (file:// or absolute path).
         /// </summary>
-        public static bool IsLocalServerPath()
+        public static bool IsLocalServerPath() => IsLocalServerPath(GetMcpServerPackageSource());
+
+        /// <summary>Pure refresh variant for a captured package source.</summary>
+        internal static bool IsLocalServerPath(string fromUrl)
         {
-            string fromUrl = GetMcpServerPackageSource();
             if (string.IsNullOrEmpty(fromUrl))
                 return false;
 

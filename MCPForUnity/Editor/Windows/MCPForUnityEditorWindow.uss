@@ -1,52 +1,43 @@
-/* Root Layout */
-#root-container {
-    padding: 0px;
-    flex-direction: column;
+/* Override the shared setup window padding only in the dockable window. */
+#root-container.root-layout {
+    padding: 0;
     flex-grow: 1;
     overflow: hidden;
 }
 
-/* Header Bar */
 .header-bar {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    padding: 12px 18px;
-    margin: 12px 12px 5px 12px;
-    min-height: 44px;
+    padding: 0 16px;
+    height: 42px;
     flex-shrink: 0;
-    background-color: rgba(0, 0, 0, 0.05);
-    border-radius: 4px;
-    border-width: 1px;
-    border-color: rgba(0, 0, 0, 0.15);
 }
 
 .header-left {
     flex-direction: row;
     align-items: center;
+    flex-shrink: 1;
+    min-width: 0;
 }
 
 .header-logo {
-    width: 30px;
-    height: 30px;
-    margin-right: 10px;
+    width: 22px;
+    height: 22px;
+    margin-right: 8px;
     flex-shrink: 0;
 }
 
 .header-title {
-    font-size: 16px;
+    font-size: 14px;
     -unity-font-style: bold;
-    letter-spacing: 0.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .header-version {
     font-size: 11px;
-    color: rgba(180, 210, 255, 1);
-    padding: 3px 10px;
-    background-color: rgba(50, 120, 200, 0.25);
-    border-radius: 10px;
-    border-width: 1px;
-    border-color: rgba(80, 150, 220, 0.4);
+    opacity: 0.8;
     flex-shrink: 0;
     margin-left: 8px;
 }
@@ -82,37 +73,64 @@
 
 /* Tabs */
 .tab-toolbar {
-    margin: 8px 12px 0px 12px;
-    padding: 0px;
+    height: 31px;
+    flex-shrink: 0;
+    padding: 0 4px;
     background-color: transparent;
-    border-width: 0px;
+    border-width: 0;
     border-bottom-width: 1px;
-    border-bottom-color: rgba(0, 0, 0, 0.15);
+    border-bottom-color: rgba(128, 128, 128, 0.35);
 }
 
-.tab-toolbar .unity-toolbar-button {
+.tab-toolbar ToolbarToggle {
     flex-grow: 1;
     flex-shrink: 1;
-    min-height: 32px;
-    font-size: 12px;
-    border-width: 0px;
+    height: 100%;
+    margin: 0;
+    padding: 0 2px;
+    justify-content: center;
+    border-width: 0;
+    border-bottom-width: 2px;
+    border-bottom-color: transparent;
     background-color: transparent;
-    margin: 0px 2px 0px 0px;
-    padding: 0px 8px;
-    border-radius: 4px 4px 0px 0px;
-    margin-bottom: -1px;
+    -unity-text-align: middle-center;
 }
 
-.tab-toolbar .unity-toolbar-button:hover {
-    background-color: rgba(255, 255, 255, 0.05);
+.tab-toolbar .unity-toggle__input {
+    flex-grow: 0;
 }
 
-.tab-toolbar .unity-toolbar-button:checked {
-    background-color: rgba(0, 0, 0, 0.04);
-    border-width: 1px;
-    border-color: rgba(0, 0, 0, 0.15);
-    border-bottom-width: 1px;
-    border-bottom-color: rgba(56, 56, 56, 1);
+.tab-toolbar Image {
+    /* Unity 2021 retains the last tint until it is explicitly reset. */
+    --unity-image-tint-color: white;
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+    align-self: center;
+    opacity: 0.8;
+}
+
+.tab-toolbar ToolbarToggle:checked Image {
+    opacity: 1;
+    --unity-image-tint-color: rgb(165, 210, 255);
+}
+
+.text-only-tabs .tab-toolbar Image {
+    display: none;
+}
+
+.tab-toolbar ToolbarToggle:hover {
+    background-color: rgba(128, 128, 128, 0.15);
+}
+
+.tab-toolbar ToolbarToggle:checked {
+    color: rgb(143, 196, 255);
+    border-bottom-color: rgb(121, 181, 255);
+}
+
+.unity-theme-light .tab-toolbar ToolbarToggle:checked {
+    color: rgb(15, 77, 144);
+    border-bottom-color: rgb(31, 105, 184);
 }
 
 /* Panels */
@@ -130,20 +148,111 @@
     flex-direction: column;
 }
 
-/* Light Theme */
-.unity-theme-light .header-bar {
-    background-color: rgba(0, 0, 0, 0.04);
-    border-color: rgba(0, 0, 0, 0.15);
+/* Keep the two groups together when docked. At full width they share a row. */
+#clients-panel {
+    padding: 10px 16px;
 }
 
-.unity-theme-light .header-version {
-    background-color: rgba(0, 0, 0, 0.08);
+#clients-container .section {
+    padding: 0;
+    margin: 0;
+    background-color: transparent;
+    border-width: 0;
 }
 
-.unity-theme-light .tab-toolbar .unity-toolbar-button:checked {
-    background-color: rgba(255, 255, 255, 0.5);
-    border-color: rgba(0, 0, 0, 0.15);
-    border-bottom-color: rgba(194, 194, 194, 1);
+#clients-container .section-content {
+    padding: 0;
+}
+
+#clients-container .section-title {
+    padding: 0;
+    margin: 0 0 6px 0;
+    border-width: 0;
+    height: 22px;
+    -unity-text-align: middle-left;
+}
+
+#clients-container .setting-row {
+    min-height: 29px;
+    margin-bottom: 3px;
+}
+
+#clients-container .setting-label {
+    min-width: 110px;
+}
+
+#clients-container .url-field,
+#clients-container .setting-dropdown-inline {
+    flex-basis: 150px;
+    min-width: 120px;
+    height: 23px;
+}
+
+#unity-socket-port-row {
+    justify-content: flex-start;
+}
+
+#unity-port {
+    margin-left: 3px;
+    height: 23px;
+}
+
+#clients-container > TemplateContainer {
+    flex-shrink: 0;
+}
+
+#clients-container > .client-config-group {
+    margin-top: 8px;
+    border-top-width: 1px;
+    border-top-color: rgba(128, 128, 128, 0.35);
+    padding-top: 10px;
+}
+
+.wide #clients-container {
+    flex-direction: row;
+}
+
+.wide #clients-container > TemplateContainer {
+    flex-grow: 1;
+    flex-basis: 0;
+    min-width: 0;
+}
+
+.wide #clients-container > .client-config-group {
+    margin: 0 0 0 16px;
+    padding: 0 0 0 16px;
+    border-top-width: 0;
+    border-left-width: 1px;
+    border-left-color: rgba(128, 128, 128, 0.35);
+}
+
+.compact .header-bar {
+    height: 27px;
+}
+
+.compact .header-logo {
+    width: 17px;
+    height: 17px;
+}
+
+.compact .tab-toolbar {
+    height: 24px;
+}
+
+.compact #clients-panel {
+    padding: 4px 12px;
+}
+
+.compact #clients-container .setting-row {
+    min-height: 23px;
+    margin-bottom: 1px;
+}
+
+.compact #clients-container .setting-row > Button,
+.compact #unity-port,
+.compact #clients-container .url-field,
+.compact #clients-container .setting-dropdown-inline {
+    height: 21px;
 }
 
 .unity-theme-light .update-notification {
@@ -153,4 +262,131 @@
 
 .unity-theme-dark .update-notification-text {
     color: rgba(150, 255, 150, 1);
+}
+
+/* Keep the provider list readable in a docked window. */
+#assetgen-section {
+    padding: 6px 8px 10px 8px;
+    border-width: 0;
+    background-color: transparent;
+}
+
+#provider-toolbar {
+    flex-wrap: nowrap;
+}
+
+#provider-toolbar .section-title {
+    margin: 0;
+    padding: 0;
+    border-width: 0;
+}
+
+#assetgen-refresh-status {
+    margin: 0 6px;
+    flex-grow: 1;
+    -unity-text-align: middle-right;
+}
+
+#assetgen-help, #assetgen-section .help-text {
+    font-size: 11px;
+    white-space: normal;
+    color: rgba(200, 200, 200, 0.9);
+}
+
+.unity-theme-light #assetgen-help, .unity-theme-light #assetgen-section .help-text {
+    color: rgb(70, 70, 70);
+}
+
+#gltfast-notice {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    margin: 6px 0 0 0;
+    padding: 2px 6px;
+}
+
+#assetgen-section .warning-banner-text {
+    flex-shrink: 1;
+    color: rgb(255, 204, 116);
+}
+
+.unity-theme-light #assetgen-section .warning-banner-text {
+    color: rgb(102, 61, 0);
+}
+
+.provider-category {
+    margin: 10px 0 2px 0;
+    font-size: 11px;
+    -unity-font-style: bold;
+}
+
+.provider-row, .assetgen-options {
+    border-top-width: 1px;
+    border-top-color: rgba(128, 128, 128, 0.27);
+}
+
+.provider-row > Foldout, .assetgen-options {
+    margin: 0;
+}
+
+.provider-row .unity-foldout__toggle, .assetgen-options > .unity-foldout__toggle {
+    height: 29px;
+    margin: 0;
+}
+
+.provider-row .unity-foldout__toggle {
+    margin-right: 82px;
+}
+
+.provider-row .unity-foldout__toggle:hover, .assetgen-options > .unity-foldout__toggle:hover {
+    background-color: rgba(128, 128, 128, 0.12);
+}
+
+.provider-status {
+    font-size: 11px;
+    opacity: 0.8;
+    -unity-text-align: middle-right;
+    flex-shrink: 1;
+}
+
+.provider-status.status-ok {
+    opacity: 1;
+    color: rgb(115, 210, 159);
+}
+
+.unity-theme-light .provider-status.status-ok {
+    color: rgb(23, 105, 70);
+}
+
+Toggle.provider-action {
+    align-items: center;
+}
+
+.provider-action {
+    position: absolute;
+    top: 4px;
+    height: 21px;
+    margin: 0;
+    right: 2px;
+    width: 65px;
+}
+
+.provider-row .unity-foldout__content {
+    margin: 0 0 6px 14px;
+}
+
+.provider-row .setting-label {
+    min-width: 60px;
+}
+
+.provider-row .setting-dropdown-inline {
+    flex-basis: 120px;
+}
+
+#assetgen-providers-container {
+    margin-bottom: 8px;
+}
+
+#blender-bridge-panel .path-override-controls {
+    flex-wrap: wrap;
 }

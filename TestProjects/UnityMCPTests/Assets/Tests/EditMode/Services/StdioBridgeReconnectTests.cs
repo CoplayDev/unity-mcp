@@ -3,9 +3,7 @@ using System.Collections;
 using System.IO;
 using System.Net.Sockets;
 using System.Text;
-using System.Threading;
 using NUnit.Framework;
-using UnityEngine;
 using UnityEngine.TestTools;
 using MCPForUnity.Editor.Services.Transport.Transports;
 
@@ -81,77 +79,30 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
-        [UnityTest]
-        public IEnumerator NewClient_WhileOldClientStillConnected_ClosesStaleClient()
+        [Test]
+        public void SecondClient_CanPingWithoutDisconnectingFirst()
         {
             if (!StdioBridgeHost.IsRunning)
-            {
                 Assert.Ignore("StdioBridgeHost is not running; skipping reconnect test.");
-                yield break;
-            }
 
             int port = StdioBridgeHost.GetCurrentPort();
+            using var first = new TcpClient();
+            using var second = new TcpClient();
+            Assert.IsTrue(first.ConnectAsync("127.0.0.1", port).Wait(ConnectTimeoutMs));
+            Assert.That(ReadLine(first.GetStream(), ReadTimeoutMs), Does.Contain("FRAMING=1"));
+            AssertPing(first);
 
-            // --- First client: connect and verify handshake (but don't close) ---
-            var client1 = new TcpClient();
-            try
-            {
-                Assert.IsTrue(client1.ConnectAsync("127.0.0.1", port).Wait(ConnectTimeoutMs),
-                    "First client connect timed out");
-                client1.ReceiveTimeout = ReadTimeoutMs;
-                var stream1 = client1.GetStream();
+            Assert.IsTrue(second.ConnectAsync("127.0.0.1", port).Wait(ConnectTimeoutMs));
+            Assert.That(ReadLine(second.GetStream(), ReadTimeoutMs), Does.Contain("FRAMING=1"));
+            AssertPing(second);
+            AssertPing(first);
+        }
 
-                string handshake1 = ReadLine(stream1, ReadTimeoutMs);
-                Assert.That(handshake1, Does.Contain("FRAMING=1"), "First client should receive handshake");
-
-                // Verify ping works on first client
-                SendFrame(stream1, Encoding.UTF8.GetBytes("ping"));
-                byte[] pong1Bytes = ReadFrame(stream1, ReadTimeoutMs);
-                Assert.That(Encoding.UTF8.GetString(pong1Bytes), Does.Contain("pong"));
-
-                // --- Second client: connect while first is still open ---
-                using (var client2 = new TcpClient())
-                {
-                    Assert.IsTrue(client2.ConnectAsync("127.0.0.1", port).Wait(ConnectTimeoutMs),
-                        "Second client connect timed out");
-                    client2.ReceiveTimeout = ReadTimeoutMs;
-                    var stream2 = client2.GetStream();
-
-                    string handshake2 = ReadLine(stream2, ReadTimeoutMs);
-                    Assert.That(handshake2, Does.Contain("FRAMING=1"), "Second client should receive handshake");
-
-                    // Stale-client cleanup runs synchronously in HandleClientAsync before
-                    // the read loop, so by the time we read the handshake it's already done.
-                    // No yield needed — yielding here creates a window for the MCP Python
-                    // server to reconnect and close our test client as stale.
-                    SendFrame(stream2, Encoding.UTF8.GetBytes("ping"));
-                    byte[] pong2Bytes = ReadFrame(stream2, ReadTimeoutMs);
-                    Assert.That(Encoding.UTF8.GetString(pong2Bytes), Does.Contain("pong"),
-                        "Second client should get pong after stale client cleanup");
-
-                    client2.Close();
-                }
-
-                // First client should now be disconnected by the bridge.
-                // A read attempt should throw or return 0 bytes.
-                yield return null;
-                bool firstClientDisconnected = false;
-                try
-                {
-                    SendFrame(stream1, Encoding.UTF8.GetBytes("ping"));
-                    ReadFrame(stream1, 2000);
-                }
-                catch
-                {
-                    firstClientDisconnected = true;
-                }
-
-                Assert.IsTrue(firstClientDisconnected, "First client should be disconnected after second client connects");
-            }
-            finally
-            {
-                try { client1.Close(); } catch { }
-            }
+        private static void AssertPing(TcpClient client)
+        {
+            var stream = client.GetStream();
+            SendFrame(stream, Encoding.UTF8.GetBytes("ping"));
+            Assert.That(Encoding.UTF8.GetString(ReadFrame(stream, ReadTimeoutMs)), Does.Contain("pong"));
         }
 
         #region Frame protocol helpers

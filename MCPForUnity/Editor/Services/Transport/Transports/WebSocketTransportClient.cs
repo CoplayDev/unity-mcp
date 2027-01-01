@@ -48,6 +48,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         private readonly SemaphoreSlim _sendLock = new(1, 1);
 
         private Uri _endpointUri;
+        private Uri _localOrigin;
         private string _sessionId;
         private string _projectHash;
         private string _projectName;
@@ -83,12 +84,11 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             _projectName = ProjectIdentityUtility.GetProjectName();
             _projectHash = ProjectIdentityUtility.GetProjectHash();
             _unityVersion = Application.unityVersion;
-            _apiKey = HttpEndpointUtility.IsRemoteScope()
-                ? EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty)
-                : string.Empty;
+            bool remote = HttpEndpointUtility.IsRemoteScope();
+            string baseUrl = HttpEndpointUtility.GetBaseUrl();
+            string apiKey = remote ? HttpEndpointUtility.GetRemoteApiKey() : string.Empty;
 
-            if (HttpEndpointUtility.IsRemoteScope()
-                && !HttpEndpointUtility.IsCurrentRemoteUrlAllowed(out string remoteUrlError))
+            if (remote && !HttpEndpointUtility.IsRemoteUrlAllowed(baseUrl, out string remoteUrlError))
             {
                 string message = remoteUrlError ?? "HTTP Remote URL is not allowed by current security settings.";
                 _state = TransportState.Disconnected(TransportDisplayName, message);
@@ -114,7 +114,9 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             await StopAsync();
 
             _lifecycleCts = new CancellationTokenSource();
-            _endpointUri = BuildWebSocketUri(HttpEndpointUtility.GetBaseUrl());
+            _apiKey = apiKey;
+            _endpointUri = BuildWebSocketUri(baseUrl);
+            _localOrigin = remote ? null : HttpEndpointUtility.GetLocalOrigin(baseUrl);
             _sessionId = null;
 
             if (!await EstablishConnectionAsync(_lifecycleCts.Token))
@@ -246,7 +248,20 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             _disposed = true;
         }
 
-        private async Task<bool> EstablishConnectionAsync(CancellationToken token)
+        /// <summary>
+        /// A failed reconnect is a warning: the loop keeps retrying, and an error logged while a shared
+        /// server restarts fails every running test, in every connected Editor, that asserts a clean console.
+        /// A failed first connect stays an error.
+        /// </summary>
+        internal static void LogConnectFailure(string failure, bool isReconnect)
+        {
+            if (isReconnect)
+                McpLog.Warn(failure);
+            else
+                McpLog.Error(failure);
+        }
+
+        private async Task<bool> EstablishConnectionAsync(CancellationToken token, bool isReconnect = false)
         {
             await StopConnectionLoopsAsync().ConfigureAwait(false);
 
@@ -292,7 +307,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             if (connectedEndpoint == null)
             {
                 string errorMsg = "Connection failed. Check that the server URL is correct, the server is running, and your API key (if required) is valid.";
-                McpLog.Error($"[WebSocket] {errorMsg} (Detail: {lastConnectError?.Message ?? "Unknown error"})");
+                LogConnectFailure($"[WebSocket] {errorMsg} (Detail: {lastConnectError?.Message ?? "Unknown error"})", isReconnect);
                 _state = TransportState.Disconnected(TransportDisplayName, errorMsg);
                 return false;
             }
@@ -427,7 +442,9 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
-                        await HandleSocketClosureAsync(result.CloseStatusDescription ?? "Server closed connection").ConfigureAwait(false);
+                        await HandleSocketClosureAsync(string.IsNullOrEmpty(result.CloseStatusDescription)
+                            ? $"server closed the connection ({result.CloseStatus})"
+                            : result.CloseStatusDescription).ConfigureAwait(false);
                         return null;
                     }
 
@@ -514,7 +531,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             if (!string.IsNullOrEmpty(newSessionId))
             {
                 _sessionId = newSessionId;
-                ProjectIdentityUtility.SetSessionId(_sessionId);
+                ProjectIdentityUtility.SetSessionId(_sessionId, _localOrigin);
                 _state = TransportState.Connected(TransportDisplayName, sessionId: _sessionId, details: _endpointUri.ToString());
                 McpLog.Info($"[WebSocket] Registered with session ID: {_sessionId}", false);
 
@@ -786,7 +803,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                         catch (OperationCanceledException) { return; }
                     }
 
-                    if (await EstablishConnectionAsync(token).ConfigureAwait(false))
+                    if (await EstablishConnectionAsync(token, isReconnect: true).ConfigureAwait(false))
                     {
                         _state = TransportState.Connected(TransportDisplayName, sessionId: _sessionId, details: _endpointUri.ToString());
                         _isConnected = true;
@@ -804,7 +821,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     try { await Task.Delay(ReconnectTailInterval, token).ConfigureAwait(false); }
                     catch (OperationCanceledException) { return; }
 
-                    if (await EstablishConnectionAsync(token).ConfigureAwait(false))
+                    if (await EstablishConnectionAsync(token, isReconnect: true).ConfigureAwait(false))
                     {
                         _state = TransportState.Connected(TransportDisplayName, sessionId: _sessionId, details: _endpointUri.ToString());
                         _isConnected = true;

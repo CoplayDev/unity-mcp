@@ -8,6 +8,7 @@ from mcp.types import ToolAnnotations
 
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
+from services.tools.utils import coerce_bool
 from services.tools.refresh_unity import send_mutation, verify_edit_by_sha
 from transport.unity_transport import send_with_unity_instance
 import transport.legacy.unity_connection
@@ -81,6 +82,7 @@ def _split_uri(uri: str) -> tuple[str, str]:
     Notes:
         - For method/class operations, use script_apply_edits (safer, structured edits)
         - For pattern-based replacements, consider anchor operations in script_apply_edits
+        - options.preview=true returns normalized ranges without writing or validating the proposed changes
         - Lines, columns are 1-indexed
         - Tabs count as 1 column"""
     ),
@@ -296,25 +298,17 @@ async def apply_text_edits(
             opts["applyMode"] = "atomic"
     except Exception:
         pass
-    # Support optional debug preview for span-by-span simulation without write
-    if opts.get("debug_preview"):
-        try:
-            import difflib
-            # Apply locally to preview final result
-            lines = []
-            # Build an indexable original from a read if we normalized from read; otherwise skip
-            prev = ""
-            # We cannot guarantee file contents here without a read; return normalized spans only
-            return {
-                "success": True,
-                "message": "Preview only (no write)",
-                "data": {
-                    "normalizedEdits": normalized_edits,
-                    "preview": True
-                }
-            }
-        except Exception as e:
-            return {"success": False, "code": "preview_failed", "message": f"debug_preview failed: {e}", "data": {"normalizedEdits": normalized_edits}}
+    # Preview normalized ranges without issuing a write, even on older Editors.
+    raw_preview = opts.get("preview", False)
+    preview = coerce_bool(raw_preview)
+    if preview is None or (not isinstance(raw_preview, str) and raw_preview not in (True, False)):
+        return {"success": False, "code": "invalid_preview", "message": "options.preview must be a boolean."}
+    if preview or opts.get("debug_preview"):
+        return {
+            "success": True,
+            "message": "Preview of normalized ranges only. Nothing was written.",
+            "data": {"normalizedEdits": normalized_edits, "preview": True},
+        }
 
     params = {
         "action": "apply_text_edits",
@@ -399,19 +393,22 @@ async def create_script(
     unity_instance = await get_unity_instance_from_context(ctx)
     await ctx.info(
         f"Processing create_script: {path} (unity_instance={unity_instance or 'default'})")
-    name = os.path.splitext(os.path.basename(path))[0]
-    directory = os.path.dirname(path)
     # Local validation to avoid round-trips on obviously bad input
     norm_path = os.path.normpath(
         (path or "").replace("\\", "/")).replace("\\", "/")
+    name = os.path.splitext(os.path.basename(norm_path))[0]
+    directory = os.path.dirname(norm_path)
     if not directory or directory.split("/")[0].lower() != "assets":
         return {"success": False, "code": "path_outside_assets", "message": f"path must be under 'Assets/'; got '{path}'."}
     if ".." in norm_path.split("/") or norm_path.startswith("/"):
         return {"success": False, "code": "bad_path", "message": "path must not contain traversal or be absolute."}
     if not name:
         return {"success": False, "code": "bad_path", "message": "path must include a script file name."}
-    if not norm_path.lower().endswith(".cs"):
+    if not path.lower().endswith(".cs"):
         return {"success": False, "code": "bad_extension", "message": "script file must end with .cs."}
+    # ManageScript trims the directory and treats a trailing .cs as a filename.
+    if directory.lower().endswith(".cs") or directory != directory.rstrip():
+        return {"success": False, "code": "bad_path", "message": "Parent directory must not end in .cs or whitespace."}
     params: dict[str, Any] = {
         "action": "create",
         "name": name,
@@ -437,6 +434,15 @@ async def create_script(
 
     resp = await send_mutation(ctx, unity_instance, "manage_script", params, verify_after_disconnect=_verify_create)
     return resp if isinstance(resp, dict) else {"success": False, "message": str(resp)}
+
+
+def _script_not_found(response: object) -> bool:
+    # ManageScript.ReadScript also returns success=false for I/O errors.
+    return (
+        isinstance(response, dict)
+        and response.get("success") is False
+        and str(response.get("error", "")).startswith("Script not found at '")
+    )
 
 
 @mcp_for_unity_tool(
@@ -466,7 +472,7 @@ async def delete_script(
             unity_instance, "manage_script",
             {"action": "read", "name": name, "path": directory},
         )
-        if isinstance(verify, dict) and not verify.get("success"):
+        if _script_not_found(verify):
             return {"success": True, "message": "Script deleted (verified after domain reload)."}
         return None
 
@@ -584,7 +590,7 @@ async def manage_script(
                 )
                 if action == "create" and isinstance(verify, dict) and verify.get("success"):
                     return {"success": True, "message": "Script created (verified after domain reload).", "data": verify.get("data")}
-                elif action == "delete" and isinstance(verify, dict) and not verify.get("success"):
+                elif action == "delete" and _script_not_found(verify):
                     return {"success": True, "message": "Script deleted (verified after domain reload)."}
                 return None
 
@@ -643,8 +649,8 @@ async def manage_script_capabilities(ctx: Context) -> dict[str, Any]:
             "insert_method", "anchor_insert", "anchor_delete", "anchor_replace"
         ]
         text_ops = ["replace_range", "regex_replace", "prepend", "append"]
-        # Match ManageScript.MaxEditPayloadBytes if exposed; hardcode a sensible default fallback
-        max_edit_payload_bytes = 256 * 1024
+        # Keep in sync with ManageScript.MaxEditPayloadBytes
+        max_edit_payload_bytes = 64 * 1024
         guards = {"using_guard": True}
         extras = {"get_sha": True}
         return {"success": True, "data": {

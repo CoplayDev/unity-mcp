@@ -15,6 +15,7 @@ from models.models import MCPResponse, ToolDefinitionModel, ToolParameterModel
 from core.logging_decorator import log_execution
 from core.telemetry_decorator import telemetry_tool
 from transport.unity_transport import send_with_unity_instance
+from transport.legacy.port_discovery import PortDiscovery
 from transport.legacy.unity_connection import (
     async_send_command_with_retry,
     get_unity_connection_pool,
@@ -69,6 +70,9 @@ class CustomToolService:
         self._project_tools: dict[str, dict[str, ToolDefinitionModel]] = {}
         self._hash_to_project: dict[str, str] = {}
         self._global_tools: dict[str, ToolDefinitionModel] = {}
+        # One FastMCP schema per name. Track each source's latest valid declaration
+        # so another live editor cannot replace a signature still in use.
+        self._declarations: dict[tuple[str, str], dict[str, ToolDefinitionModel]] = {}
         self._register_http_routes()
 
     @classmethod
@@ -93,8 +97,12 @@ class CustomToolService:
             except ValidationError as exc:
                 return JSONResponse({"success": False, "error": exc.errors()}, status_code=400)
 
+            before = self._global_tools.copy()
             registered, replaced = self._register_project_tools(
                 payload.project_id, payload.tools, project_hash=payload.project_hash)
+
+            if self._global_tools != before:
+                await PluginHub._notify_mcp_tool_list_changed()
 
             message = f"Registered {len(registered)} tool(s)"
             if replaced:
@@ -127,10 +135,12 @@ class CustomToolService:
         tool = self._project_tools.get(project_id, {}).get(tool_name)
         if tool:
             return tool
-        tool = self._global_tools.get(tool_name)
-        if tool:
+        # A project may have a different polling contract than the global signature.
+        tool = await PluginHub.get_tool_definition(project_id, tool_name, user_id=user_id)
+        # A global fallback in hosted mode could use another user's definition.
+        if config.transport_mode == "http" and config.http_remote_hosted:
             return tool
-        return await PluginHub.get_tool_definition(project_id, tool_name, user_id=user_id)
+        return tool or self._global_tools.get(tool_name)
 
     async def execute_tool(
         self,
@@ -318,66 +328,103 @@ class CustomToolService:
         tools: list[ToolDefinitionModel],
         project_hash: str | None = None,
     ) -> tuple[list[str], list[str]]:
+        exposed = None
+        if not self._project_scoped_tools:
+            owner = ("route", project_id)
+            exposed = set(self.register_global_tools(tools, owner=owner))
+            # A valid but conflicting declaration remains usable by project ID.
+            valid = self._declarations.get(owner, {})
+            tools = [tool for tool in tools if valid.get(tool.name) == tool]
         registered: list[str] = []
         replaced: list[str] = []
         for tool in tools:
-            if self._is_registered(project_id, tool.name):
-                replaced.append(tool.name)
+            existed = self._is_registered(project_id, tool.name)
             self._register_tool(project_id, tool)
+            if exposed is not None and tool.name not in exposed:
+                continue
+            if existed:
+                replaced.append(tool.name)
             registered.append(tool.name)
-            if not self._project_scoped_tools:
-                self._register_global_tool(tool)
 
         if project_hash:
             self._hash_to_project[project_hash.lower()] = project_id
 
         return registered, replaced
 
-    def register_global_tools(self, tools: list[ToolDefinitionModel]) -> None:
-        # Global custom tools are always registered, even when project-scoped tools
-        # are enabled. Project-scoped tools can override globals by name, but
-        # disabling globals entirely would break shared tooling that projects expect.
+    def register_hub_tools(self, session_id: str, tools: list[ToolDefinitionModel]) -> list[ToolDefinitionModel]:
+        owner = ("hub", session_id)
+        self.register_global_tools(tools, owner=owner)
+        # A rejected replacement must not change how the working tool is polled.
+        valid = self._declarations.get(owner, {})
+        return [valid.get(tool.name, tool) for tool in tools]
+
+    async def register_stdio_tools(self, instance_id: str, tools: list[dict]) -> list[str]:
+        owner = ("stdio", instance_id)
+        others = {
+            key: value for key, value in self._declarations.items()
+            if key[0] == "stdio" and key != owner
+        }
+        if others:
+            # Use normal discovery (including the reload grace period) off the event loop.
+            instances = await asyncio.to_thread(PortDiscovery.discover_all_unity_instances)
+            live = {instance.id for instance in instances}
+            for key, snapshot in others.items():
+                if instance_id in live and key[1] not in live and self._declarations.get(key) is snapshot:
+                    del self._declarations[key]
+        return self.register_global_tools(tools, owner=owner)
+
+    def register_global_tools(
+        self, tools: list[ToolDefinitionModel] | list[dict], *, owner: tuple[str, str] = ("stdio", "")
+    ) -> list[str]:
+        """Record valid declarations and return names served with the requested schema."""
+        # Hub session IDs are unique across projects and users, including reconnects.
+        for source in list(self._declarations):
+            if source[0] == "hub" and not PluginHub.has_connection(source[1]):
+                del self._declarations[source]
+
+        previous = self._declarations.pop(owner, {})
+        # REST updates individual tools by project ID. Hub and stdio send snapshots.
+        declared = previous.copy() if owner[0] == "route" else {}
+        accepted = {}
         builtin_names = self._get_builtin_tool_names()
-        for tool in tools:
-            if tool.name in builtin_names:
-                logger.info(
-                    "Skipping global custom tool registration for built-in tool '%s'",
-                    tool.name,
-                )
+        for item in tools:
+            name = item.get("name") if isinstance(item, dict) else item.name
+            if not isinstance(name, str) or name in builtin_names:
                 continue
-            self._register_global_tool(tool)
+            try:
+                tool = ToolDefinitionModel.model_validate(item)
+                self._register_global_tool(tool)
+            except Exception as exc:
+                logger.warning("Failed to register custom tool '%s': %s", name,
+                               "invalid metadata" if isinstance(exc, ValidationError) else exc)
+                if name in previous:
+                    declared.setdefault(name, previous[name])
+                continue
+            declared[name] = accepted[name] = tool
+        if declared:
+            self._declarations[owner] = declared
+        return [name for name, tool in accepted.items() if self._global_tools.get(name) == tool]
 
     def _get_builtin_tool_names(self) -> set[str]:
         return {tool["name"] for tool in get_registered_tools()}
 
     def _register_global_tool(self, definition: ToolDefinitionModel) -> None:
-        existing = self._global_tools.get(definition.name)
-        if existing:
-            if existing.model_dump() != definition.model_dump():
-                logger.warning(
-                    "Custom tool '%s' already registered with a different schema; keeping existing definition.",
-                    definition.name,
-                )
+        name = definition.name
+        existing = self._global_tools.get(name)
+        if existing == definition:
             return
 
         handler = self._build_global_tool_handler(definition)
-        wrapped = log_execution(definition.name, "Tool")(handler)
-        wrapped = telemetry_tool(definition.name)(wrapped)
-
-        try:
-            wrapped = self._mcp.tool(
-                name=definition.name,
-                description=definition.description,
-            )(wrapped)
-        except Exception as exc:  # pragma: no cover - defensive against tool conflicts
-            logger.warning(
-                "Failed to register custom tool '%s' globally: %s",
-                definition.name,
-                exc,
-            )
+        if existing and any(tools.get(name) == existing for tools in self._declarations.values()):
+            logger.warning("Custom tool '%s' still serves another project's schema.", name)
             return
 
-        self._global_tools[definition.name] = definition
+        wrapped = log_execution(name, "Tool")(handler)
+        wrapped = telemetry_tool(name)(wrapped)
+        # FastMCP 3 builds the new tool before replacing the previous registration.
+        # Removing it first would lose the working schema on a validation error.
+        self._mcp.tool(name=name, description=definition.description)(wrapped)
+        self._global_tools[name] = definition
 
     def _build_global_tool_handler(self, definition: ToolDefinitionModel):
         async def _handler(ctx: Context, **kwargs) -> MCPResponse:
@@ -427,6 +474,8 @@ class CustomToolService:
         ]
         for param in definition.parameters:
             if not param.name.isidentifier():
+                if param.required:
+                    raise ValueError(f"Invalid required parameter name: {param.name!r}")
                 logger.warning(
                     "Custom tool '%s' has non-identifier parameter '%s'; exposing via kwargs only.",
                     definition.name,
@@ -498,13 +547,17 @@ def resolve_project_id_for_unity_instance(unity_instance: str | None) -> str | N
     if unity_instance is None:
         return None
 
+    name_part, separator, hash_hint = unity_instance.rpartition("@")
+    if config.transport_mode == "http" and config.http_remote_hosted:
+        # Match the Hub's session key without probing unrelated local editors.
+        return hash_hint or None
+
     # stdio transport: resolve via discovered instances with name+path
     try:
         pool = get_unity_connection_pool()
         instances = pool.discover_all_instances()
         target = None
-        if "@" in unity_instance:
-            name_part, _, hash_hint = unity_instance.partition("@")
+        if separator:
             target = next(
                 (
                     inst for inst in instances
@@ -535,15 +588,8 @@ def resolve_project_id_for_unity_instance(unity_instance: str | None) -> str | N
 
     # HTTP/WebSocket transport: resolve via PluginHub using project_hash
     try:
-        hash_part: Optional[str] = None
-        if "@" in unity_instance:
-            _, _, suffix = unity_instance.partition("@")
-            hash_part = suffix or None
-        else:
-            hash_part = unity_instance
-
-        if hash_part:
-            lowered = hash_part.lower()
+        if hash_hint:
+            lowered = hash_hint.lower()
             mapped: Optional[str] = None
             try:
                 service = CustomToolService.get_instance()

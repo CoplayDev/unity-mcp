@@ -10,8 +10,8 @@ namespace MCPForUnity.Editor.Services
     /// <summary>
     /// Best-effort cleanup when the Unity Editor is quitting.
     /// - Stops active transports so clients don't see a "hung" session longer than necessary.
-    /// - Stops the local HTTP server this Unity instance launched (handshake/pidfile-based), so a
-    ///   headless server doesn't become an invisible orphan. This runs on quit only, never on domain reload.
+    /// - Reports this editor's last local registration to the managed server.
+    ///   This runs on quit only, never on domain reload.
     /// </summary>
     [InitializeOnLoad]
     internal static class McpEditorShutdownCleanup
@@ -52,11 +52,7 @@ namespace MCPForUnity.Editor.Services
                 McpLog.Warn($"Shutdown cleanup: failed to stop transports: {ex.Message}");
             }
 
-            // 2) Stop the local HTTP server this Unity instance launched (best-effort).
-            // Headless servers have no terminal window, so an unstopped one is an invisible orphan.
-            // StopManagedLocalHttpServer only stops the server matching our pidfile+instance-token handshake,
-            // so it never touches servers launched by other Unity instances. This runs on quit only;
-            // domain reloads must NOT stop the server (and don't — this handler is gated on EditorApplication.quitting).
+            // Let the server account for other projects, including those in domain reload.
             try
             {
                 MCPServiceLocator.Server.StopManagedLocalHttpServer();

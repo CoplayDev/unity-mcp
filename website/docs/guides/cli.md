@@ -120,9 +120,14 @@ unity-mcp script create "PlayerController" --path "Assets/Scripts"
 # Read script
 unity-mcp script read "Assets/Scripts/Player.cs"
 
+# Print lines 10 through 14 as text
+unity-mcp script read "Assets/Scripts/Player.cs" --start-line 10 --line-count 5
+
 # Delete script
 unity-mcp script delete "Assets/Scripts/Old.cs" --force
 ```
+
+`script read` and `code read` apply line ranges to text output only. JSON output includes the full source.
 
 ### Code Search
 
@@ -183,14 +188,16 @@ unity-mcp custom_tool list
 
 ### Testing
 
-```bash
-# Run tests synchronously
-unity-mcp editor tests --mode EditMode
+By default, `editor tests` starts a job and `editor poll-test` checks its status once. Use `--wait` to poll for up to the specified number of seconds. If the last status is `running`, use the same job ID with `poll-test` to check again. `--async` takes precedence over `--wait`.
 
-# Run tests asynchronously
+```bash
+# Start a test job and wait up to 60 seconds for its result
+unity-mcp editor tests --mode EditMode --wait 60
+
+# Return the job ID immediately
 unity-mcp editor tests --mode PlayMode --async
 
-# Poll test job
+# Check once, or wait up to 60 seconds for completion
 unity-mcp editor poll-test <job_id>
 unity-mcp editor poll-test <job_id> --wait 60 --details
 ```

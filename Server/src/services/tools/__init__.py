@@ -1,5 +1,6 @@
 """MCP tools package - auto-discovery and Unity routing helpers."""
 
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -94,6 +95,10 @@ def register_all_tools(mcp: FastMCP, *, project_scoped_tools: bool = True):
         )
 
 
+# A startup, reconnect or manual sync can target the same Editor before its ID is known.
+_tool_sync_lock = asyncio.Lock()
+
+
 async def sync_tool_visibility_from_unity(
     instance_id: str | None = None,
     notify: bool = True,
@@ -112,6 +117,16 @@ async def sync_tool_visibility_from_unity(
     Returns:
         dict with sync results (enabled/disabled groups, tool count).
     """
+    from transport.plugin_hub import PluginHub
+
+    async with _tool_sync_lock:
+        result = await _sync_tool_visibility(instance_id)
+    if notify and result.get("synced"):
+        await PluginHub._notify_mcp_tool_list_changed()
+    return result
+
+
+async def _sync_tool_visibility(instance_id: str | None) -> dict:
     from transport.legacy.unity_connection import async_send_command_with_retry
     from transport.plugin_hub import PluginHub
 
@@ -175,68 +190,40 @@ async def sync_tool_visibility_from_unity(
         # (older Unity package), we skip custom tool registration.
         custom_tool_count = 0
         has_extended_metadata = any(
-            "is_built_in" in t for t in enabled_tools
+            "is_built_in" in t for t in tools
         )
         if has_extended_metadata:
             custom_tool_dicts = [
                 t for t in enabled_tools if not t.get("is_built_in", True)
             ]
-            if custom_tool_dicts:
-                try:
-                    from models.models import ToolDefinitionModel, ToolParameterModel
-                    from services.custom_tool_service import CustomToolService
+            try:
+                from services.custom_tool_service import CustomToolService
 
-                    custom_tool_models = []
-                    for td in custom_tool_dicts:
-                        params = [
-                            ToolParameterModel(
-                                name=p.get("name", ""),
-                                description=p.get("description", ""),
-                                type=p.get("type", "string"),
-                                required=p.get("required", True),
-                                default_value=p.get("default_value"),
-                            )
-                            for p in td.get("parameters", [])
-                        ]
-                        custom_tool_models.append(
-                            ToolDefinitionModel(
-                                name=td["name"],
-                                description=td.get("description", ""),
-                                structured_output=td.get("structured_output", True),
-                                requires_polling=td.get("requires_polling", False),
-                                poll_action=td.get("poll_action") or "status",
-                                max_poll_seconds=td.get("max_poll_seconds", 0),
-                                parameters=params,
-                            )
-                        )
-
-                    service = CustomToolService.get_instance()
-                    service.register_global_tools(custom_tool_models)
-                    custom_tool_count = len(custom_tool_models)
-                    logger.info(
-                        "Registered %d custom tool(s) from Unity via stdio sync",
-                        custom_tool_count,
-                    )
-                except RuntimeError as exc:
-                    logger.debug(
-                        "Skipping custom tool registration: "
-                        "CustomToolService not initialized yet (%s)",
-                        exc,
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "Failed to register custom tools from Unity: %s",
-                        exc,
-                    )
+                service = CustomToolService.get_instance()
+                source = response.get("_unity_instance_id") or instance_id or ""
+                registered = await service.register_stdio_tools(source, custom_tool_dicts)
+                custom_tool_count = len(registered)
+                logger.info(
+                    "Registered %d custom tool(s) from Unity via stdio sync",
+                    custom_tool_count,
+                )
+            except RuntimeError as exc:
+                logger.debug(
+                    "Skipping custom tool registration: "
+                    "CustomToolService not initialized yet (%s)",
+                    exc,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to register custom tools from Unity: %s",
+                    exc,
+                )
         else:
             logger.debug(
                 "Unity response does not include extended tool metadata "
                 "(is_built_in); skipping custom tool registration. "
                 "Update MCPForUnity to enable custom tool sync in stdio mode."
             )
-
-        if notify:
-            await PluginHub._notify_mcp_tool_list_changed()
 
         # Build summary
         from services.registry import get_group_tool_names

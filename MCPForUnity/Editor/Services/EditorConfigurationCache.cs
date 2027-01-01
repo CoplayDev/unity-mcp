@@ -96,13 +96,13 @@ namespace MCPForUnity.Editor.Services
         public string GitUrlOverride => _gitUrlOverride;
 
         /// <summary>
-        /// HTTP base URL for the local MCP server (stored per project).
+        /// HTTP base URL for the local MCP server.
         /// Default: empty string
         /// </summary>
         public string HttpBaseUrl => _httpBaseUrl;
 
         /// <summary>
-        /// HTTP base URL for the remote-hosted MCP server (stored per project).
+        /// HTTP base URL for the remote-hosted MCP server.
         /// Default: empty string
         /// </summary>
         public string HttpRemoteBaseUrl => _httpRemoteBaseUrl;
@@ -142,10 +142,10 @@ namespace MCPForUnity.Editor.Services
             _devModeForceServerRefresh = EditorPrefs.GetBool(EditorPrefKeys.DevModeForceServerRefresh, false);
             _uvxPathOverride = EditorPrefs.GetString(EditorPrefKeys.UvxPathOverride, string.Empty);
             _gitUrlOverride = EditorPrefs.GetString(EditorPrefKeys.GitUrlOverride, string.Empty);
-            _httpBaseUrl = HttpEndpointUtility.ReadProjectUrlPref(EditorPrefKeys.HttpBaseUrl, string.Empty);
-            _httpRemoteBaseUrl = HttpEndpointUtility.ReadProjectUrlPref(EditorPrefKeys.HttpRemoteBaseUrl, string.Empty);
+            _httpBaseUrl = HttpEndpointUtility.ReadPreference(EditorPrefKeys.HttpBaseUrl, EditorPrefKeys.LegacyHttpBaseUrl);
+            _httpRemoteBaseUrl = HttpEndpointUtility.ReadPreference(EditorPrefKeys.HttpRemoteBaseUrl, EditorPrefKeys.LegacyHttpRemoteBaseUrl);
             _claudeCliPathOverride = EditorPrefs.GetString(EditorPrefKeys.ClaudeCliPathOverride, string.Empty);
-            _httpTransportScope = EditorPrefs.GetString(EditorPrefKeys.HttpTransportScope, string.Empty);
+            _httpTransportScope = HttpEndpointUtility.ReadPreference(EditorPrefKeys.HttpTransportScope, EditorPrefKeys.LegacyHttpTransportScope);
             _unitySocketPort = EditorPrefs.GetInt(EditorPrefKeys.UnitySocketPort, 0);
         }
 
@@ -241,38 +241,33 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
+        private void SetHttpPreference(string key, ref string cached, string value, string name)
+        {
+            // Saving the legacy value still pins it to this project.
+            value ??= string.Empty;
+            EditorPrefs.SetString(key, value);
+            if (cached == value) return;
+            cached = value;
+            OnConfigurationChanged?.Invoke(name);
+        }
+
         /// <summary>
         /// Set HttpBaseUrl and update cache + EditorPrefs atomically.
-        /// Always writes the project value, even when it equals the cached one: the cached
-        /// value may come from the machine-wide fallback, and the project must keep it
-        /// if that fallback changes later.
         /// </summary>
         public void SetHttpBaseUrl(string value)
         {
-            value = value ?? string.Empty;
-            HttpEndpointUtility.WriteProjectUrlPref(EditorPrefKeys.HttpBaseUrl, value);
-            if (_httpBaseUrl != value)
-            {
-                _httpBaseUrl = value;
-                OnConfigurationChanged?.Invoke(nameof(HttpBaseUrl));
-            }
+            SetHttpPreference(EditorPrefKeys.HttpBaseUrl, ref _httpBaseUrl, value, nameof(HttpBaseUrl));
         }
 
         /// <summary>
         /// Set HttpRemoteBaseUrl and update cache + EditorPrefs atomically.
-        /// Always writes the project value, even when it equals the cached one: the cached
-        /// value may come from the machine-wide fallback, and the project must keep it
-        /// if that fallback changes later.
         /// </summary>
         public void SetHttpRemoteBaseUrl(string value)
         {
-            value = value ?? string.Empty;
-            HttpEndpointUtility.WriteProjectUrlPref(EditorPrefKeys.HttpRemoteBaseUrl, value);
-            if (_httpRemoteBaseUrl != value)
-            {
-                _httpRemoteBaseUrl = value;
-                OnConfigurationChanged?.Invoke(nameof(HttpRemoteBaseUrl));
-            }
+            string previous = HttpEndpointUtility.GetRemoteBaseUrl();
+            if (previous.Length > 0 && previous != HttpEndpointUtility.NormalizeRemoteBaseUrl(value))
+                EditorPrefs.SetString(EditorPrefKeys.ApiKey, string.Empty);
+            SetHttpPreference(EditorPrefKeys.HttpRemoteBaseUrl, ref _httpRemoteBaseUrl, value, nameof(HttpRemoteBaseUrl));
         }
 
         /// <summary>
@@ -294,13 +289,7 @@ namespace MCPForUnity.Editor.Services
         /// </summary>
         public void SetHttpTransportScope(string value)
         {
-            value = value ?? string.Empty;
-            if (_httpTransportScope != value)
-            {
-                _httpTransportScope = value;
-                EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, value);
-                OnConfigurationChanged?.Invoke(nameof(HttpTransportScope));
-            }
+            SetHttpPreference(EditorPrefKeys.HttpTransportScope, ref _httpTransportScope, value, nameof(HttpTransportScope));
         }
 
         /// <summary>
@@ -340,16 +329,16 @@ namespace MCPForUnity.Editor.Services
                     _gitUrlOverride = EditorPrefs.GetString(EditorPrefKeys.GitUrlOverride, string.Empty);
                     break;
                 case nameof(HttpBaseUrl):
-                    _httpBaseUrl = HttpEndpointUtility.ReadProjectUrlPref(EditorPrefKeys.HttpBaseUrl, string.Empty);
+                    _httpBaseUrl = HttpEndpointUtility.ReadPreference(EditorPrefKeys.HttpBaseUrl, EditorPrefKeys.LegacyHttpBaseUrl);
                     break;
                 case nameof(HttpRemoteBaseUrl):
-                    _httpRemoteBaseUrl = HttpEndpointUtility.ReadProjectUrlPref(EditorPrefKeys.HttpRemoteBaseUrl, string.Empty);
+                    _httpRemoteBaseUrl = HttpEndpointUtility.ReadPreference(EditorPrefKeys.HttpRemoteBaseUrl, EditorPrefKeys.LegacyHttpRemoteBaseUrl);
                     break;
                 case nameof(ClaudeCliPathOverride):
                     _claudeCliPathOverride = EditorPrefs.GetString(EditorPrefKeys.ClaudeCliPathOverride, string.Empty);
                     break;
                 case nameof(HttpTransportScope):
-                    _httpTransportScope = EditorPrefs.GetString(EditorPrefKeys.HttpTransportScope, string.Empty);
+                    _httpTransportScope = HttpEndpointUtility.ReadPreference(EditorPrefKeys.HttpTransportScope, EditorPrefKeys.LegacyHttpTransportScope);
                     break;
                 case nameof(UnitySocketPort):
                     _unitySocketPort = EditorPrefs.GetInt(EditorPrefKeys.UnitySocketPort, 0);

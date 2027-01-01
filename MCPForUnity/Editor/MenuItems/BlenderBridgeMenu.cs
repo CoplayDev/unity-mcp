@@ -11,7 +11,7 @@ namespace MCPForUnity.Editor.MenuItems
 {
     /// <summary>
     /// Menu entry points that drive the same code path as the blender_bridge tool, so the
-    /// Blender handoff works without any AI client attached. Settings live in the Generative tab.
+    /// Blender handoff works without any AI client attached. Settings live in the Asset Gen tab.
     /// Actions are awaited so the editor stays responsive while Blender exports.
     /// </summary>
     public static class BlenderBridgeMenu
@@ -41,13 +41,9 @@ namespace MCPForUnity.Editor.MenuItems
             if (!string.IsNullOrEmpty(path)) EditorUtility.RevealInFinder(path);
         }
 
-        /// <summary>Opens the MCP for Unity window; the Blender Bridge panel is in its Generative tab.</summary>
+        /// <summary>Opens the Blender Bridge settings in Asset Gen.</summary>
         [MenuItem(Root + "Settings...", priority = 40)]
-        private static void OpenSettings()
-        {
-            MCPForUnityEditorWindow.ShowWindow();
-            McpLog.Info("Blender Bridge settings are in the Generative tab of the MCP for Unity window.");
-        }
+        private static void OpenSettings() => MCPForUnityEditorWindow.ShowBlenderSettings();
 
         /// <summary>Runs one bridge action and logs its full result.</summary>
         private static async Task<JObject> RunAsync(JObject parameters)

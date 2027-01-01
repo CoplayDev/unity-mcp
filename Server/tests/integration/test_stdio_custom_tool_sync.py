@@ -70,23 +70,19 @@ CUSTOM_TOOL = {
 @pytest.mark.asyncio
 async def test_sync_registers_custom_tools():
     """Custom (non-built-in) tools should be registered via CustomToolService."""
-    response = _make_unity_response([BUILTIN_TOOL, CUSTOM_TOOL])
+    malformed = {"name": "invalid", "is_built_in": False, "parameters": [{"type": "string"}]}
+    response = _make_unity_response([BUILTIN_TOOL, malformed, CUSTOM_TOOL])
+    response["_unity_instance_id"] = "Demo@abc"
 
-    mock_service = MagicMock()
-    mock_service.register_global_tools = MagicMock()
+    from services.custom_tool_service import CustomToolService
 
+    service = CustomToolService(MagicMock())
     with patch(
         "transport.legacy.unity_connection.async_send_command_with_retry",
         new_callable=AsyncMock,
         return_value=response,
     ), patch(
         "transport.plugin_hub.PluginHub._sync_server_tool_visibility",
-    ), patch(
-        "transport.plugin_hub.PluginHub._notify_mcp_tool_list_changed",
-        new_callable=AsyncMock,
-    ), patch(
-        "services.custom_tool_service.CustomToolService.get_instance",
-        return_value=mock_service,
     ):
         from services.tools import sync_tool_visibility_from_unity
         result = await sync_tool_visibility_from_unity(notify=False)
@@ -94,40 +90,50 @@ async def test_sync_registers_custom_tools():
     assert result["synced"] is True
     assert result["custom_tool_count"] == 1
 
-    # Verify register_global_tools was called with the custom tool
-    mock_service.register_global_tools.assert_called_once()
-    registered = mock_service.register_global_tools.call_args[0][0]
-    assert len(registered) == 1
-    assert registered[0].name == "test_ping"
-    assert registered[0].description == "Simple test tool that returns a pong."
-    assert len(registered[0].parameters) == 1
-    assert registered[0].parameters[0].name == "message"
+    registered = service._declarations[("stdio", "Demo@abc")]
+    assert list(registered) == ["test_ping"]
+    assert registered["test_ping"].parameters[0].name == "message"
 
 
 @pytest.mark.asyncio
-async def test_sync_skips_builtin_tools():
-    """Built-in tools should NOT be passed to register_global_tools."""
-    response = _make_unity_response([BUILTIN_TOOL])
+async def test_stdio_sync_distinguishes_invalid_disabled_and_closed_owners(monkeypatch):
+    from types import SimpleNamespace
+    from services.custom_tool_service import CustomToolService
+    from transport.legacy.port_discovery import PortDiscovery
 
-    with patch(
-        "transport.legacy.unity_connection.async_send_command_with_retry",
-        new_callable=AsyncMock,
-        return_value=response,
-    ), patch(
-        "transport.plugin_hub.PluginHub._sync_server_tool_visibility",
-    ), patch(
-        "transport.plugin_hub.PluginHub._notify_mcp_tool_list_changed",
-        new_callable=AsyncMock,
-    ), patch(
-        "services.custom_tool_service.CustomToolService.get_instance",
-    ) as mock_get_instance:
-        from services.tools import sync_tool_visibility_from_unity
-        result = await sync_tool_visibility_from_unity(notify=False)
+    service = CustomToolService(MagicMock())
+    first = {**CUSTOM_TOOL, "parameters": []}
+    editors = [SimpleNamespace(id="A", status="reloading"), SimpleNamespace(id="B", status="running")]
+    monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", lambda: editors)
+    await service.register_stdio_tools("A", [first])
+    await service.register_stdio_tools("B", [first])
+    await service.register_stdio_tools("A", [{**first, "parameters": [{}]}])
+    assert await service.register_stdio_tools("B", [CUSTOM_TOOL]) == []
+    editors.pop(0)
+    assert await service.register_stdio_tools("B", [CUSTOM_TOOL]) == ["test_ping"]
+    await service.register_stdio_tools("B", [])
+    assert ("stdio", "B") not in service._declarations
 
-    assert result["synced"] is True
-    assert result["custom_tool_count"] == 0
-    # No custom tools → register_global_tools should NOT be called
-    mock_get_instance.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_overlapping_syncs_keep_the_latest_signature(monkeypatch):
+    from services.custom_tool_service import CustomToolService
+    from services.tools import sync_tool_visibility_from_unity
+
+    service = CustomToolService(MagicMock())
+    replies = iter([{**CUSTOM_TOOL, "parameters": []}, CUSTOM_TOOL])
+
+    async def fetch(*args, **kwargs):
+        tool = next(replies)
+        if not tool["parameters"]:
+            await asyncio.sleep(0)  # Let the newer sync run before the old reply arrives.
+        return _make_unity_response([tool])
+
+    monkeypatch.setattr("transport.legacy.unity_connection.async_send_command_with_retry", fetch)
+    monkeypatch.setattr("transport.plugin_hub.PluginHub._sync_server_tool_visibility", lambda tools: None)
+    results = await asyncio.gather(*(sync_tool_visibility_from_unity(notify=False) for _ in range(2)))
+    assert all(r["custom_tool_count"] == 1 for r in results)
+    assert [p.name for p in service._global_tools["test_ping"].parameters] == ["message"]
 
 
 @pytest.mark.asyncio
@@ -223,6 +229,7 @@ async def test_no_resync_for_get_tool_states():
     """get_tool_states itself should NOT trigger re-sync (avoids recursion)."""
     mock_conn = MagicMock()
     mock_conn._needs_tool_resync = True
+    mock_conn.instance_id = "Demo@abc"
 
     mock_pool = MagicMock()
     mock_pool.get_connection.return_value = mock_conn
@@ -238,7 +245,8 @@ async def test_no_resync_for_get_tool_states():
         new_callable=AsyncMock,
     ) as mock_resync:
         from transport.legacy.unity_connection import async_send_command_with_retry
-        await async_send_command_with_retry("get_tool_states", {})
+        result = await async_send_command_with_retry("get_tool_states", {})
+        assert result["_unity_instance_id"] == "Demo@abc"
 
     # Flag should be cleared, but no re-sync task should be scheduled
     assert mock_conn._needs_tool_resync is False

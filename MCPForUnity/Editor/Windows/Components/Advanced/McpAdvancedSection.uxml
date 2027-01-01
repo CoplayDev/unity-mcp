@@ -28,7 +28,7 @@
             </ui:VisualElement>
 
             <ui:VisualElement class="setting-row">
-                <ui:Label text="Log Record (Assets/mcp.log):" class="setting-label" />
+                <ui:Label text="Log Record:" class="setting-label" />
                 <ui:Toggle name="log-record-toggle" class="setting-toggle" />
             </ui:VisualElement>
 

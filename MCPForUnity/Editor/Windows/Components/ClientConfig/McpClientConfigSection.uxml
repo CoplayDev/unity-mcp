@@ -1,12 +1,10 @@
 <ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="True">
     <Style src="../Common.uss" />
     <ui:VisualElement name="client-section" class="section">
-        <ui:Label text="Client Configuration" class="section-title" />
         <ui:VisualElement class="section-content">
-            <ui:Button name="configure-all-button" text="Configure All Detected Clients" class="primary-button" />
-            <ui:Foldout name="client-details-foldout" text="Per-client setup" value="true" class="client-details-foldout">
+            <ui:Foldout name="client-details-foldout" text="Client configuration" value="true" class="client-details-foldout">
                 <ui:VisualElement class="setting-row">
-                    <ui:Label text="Client:" class="setting-label" />
+                    <ui:Label text="Client" class="setting-label" />
                     <ui:DropdownField name="client-dropdown" class="setting-dropdown-inline" />
                 </ui:VisualElement>
                 <ui:VisualElement class="setting-row">
@@ -14,8 +12,9 @@
                         <ui:VisualElement name="client-status-indicator" class="status-dot" />
                         <ui:Label name="client-status" text="Not Configured" class="status-text" />
                     </ui:VisualElement>
+                    <ui:Button name="unregister-claude-button" text="Unregister" class="action-button" style="display: none;" />
+                    <ui:Button name="install-skills-button" text="Install Skills" class="connect-button" style="display: none;" />
                     <ui:Button name="configure-button" text="Configure" class="action-button" />
-                    <ui:Button name="install-skills-button" text="Install Skills" class="action-button" style="display: none;" />
                 </ui:VisualElement>
                 <ui:VisualElement class="setting-row" name="claude-cli-path-row" style="display: none;">
                     <ui:Label text="Claude CLI Path:" class="setting-label-small" />
@@ -28,7 +27,7 @@
                     <ui:Button name="browse-project-dir-button" text="Browse" class="icon-button" />
                     <ui:Button name="clear-project-dir-button" text="Clear" class="icon-button" />
                 </ui:VisualElement>
-                <ui:Foldout name="manual-config-foldout" text="Manual Configuration" value="false" class="manual-config-foldout">
+                <ui:Foldout name="manual-config-foldout" text="Manual configuration" value="false" class="manual-config-foldout">
                     <ui:VisualElement class="manual-config-content">
                         <ui:Label text="Config Path:" class="config-label" />
                         <ui:VisualElement class="path-row">
@@ -46,6 +45,7 @@
                     </ui:VisualElement>
                 </ui:Foldout>
             </ui:Foldout>
+            <ui:Button name="configure-all-button" text="Configure all…" class="configure-all" />
         </ui:VisualElement>
     </ui:VisualElement>
 </ui:UXML>

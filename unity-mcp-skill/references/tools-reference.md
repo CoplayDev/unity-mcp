@@ -52,7 +52,7 @@ Read `mcpforunity://project/info` to detect project capabilities before making a
 | `packages.ugui` | bool | `com.unity.ugui` installed (Canvas, Image, Button, etc.) |
 | `packages.textmeshpro` | bool | `com.unity.textmeshpro` installed (TMP_Text, TMP_InputField) |
 | `packages.inputsystem` | bool | `com.unity.inputsystem` installed (InputAction, PlayerInput) |
-| `packages.uiToolkit` | bool | Always `true` for Unity 2021.3+ (UIDocument, VisualElement, UXML/USS) |
+| `packages.uiToolkit` | bool | Always `true` for Unity 2021.3+ (VisualElement, UXML/USS) |
 | `packages.screenCapture` | bool | `com.unity.modules.screencapture` enabled (ScreenCapture API for screenshots) |
 
 **Key decision points:**
@@ -212,6 +212,8 @@ manage_gameobject(
     save_as_prefab=False,
     prefab_path="Assets/Prefabs/MyCube.prefab"
 )
+# save_as_prefab=True saves the asset AND keeps the new object in the scene, now connected
+# to that prefab. Delete it afterwards if you only wanted the asset.
 
 # Prefab instantiation — place a prefab instance in the scene
 manage_gameobject(
@@ -680,7 +682,9 @@ manage_shader(action="create", name="UnlitTint", path="Assets/Shaders",
 
 ### manage_ui
 
-Manage Unity UI Toolkit elements: UXML documents, USS stylesheets, UIDocument components, and visual tree inspection. Group: `ui`.
+Manage UXML, USS and runtime UI Toolkit panels in the `ui` group.
+
+`attach_ui_document` reuses an existing `PanelRenderer` or `UIDocument`. On a new GameObject it adds `PanelRenderer` in Unity 6.5+ and `UIDocument` in earlier versions. Do not add a second component with `manage_components`.
 
 ```python
 # Create a UXML file
@@ -711,12 +715,12 @@ manage_ui(
     contents=".title { font-size: 48px; color: yellow; -unity-font-style: bold; }"
 )
 
-# Attach UIDocument to a GameObject
+# Attach the UXML asset to a GameObject
 manage_ui(
     action="attach_ui_document",
     target="UICanvas",                    # GameObject name or path
     source_asset="Assets/UI/MainMenu.uxml",
-    panel_settings="Assets/UI/Panel.asset",  # optional, auto-creates if omitted
+    panel_settings="Assets/UI/Panel.asset",  # optional, uses or creates defaults
     sort_order=0                          # optional, default 0
 )
 
@@ -728,10 +732,10 @@ manage_ui(
     reference_resolution={"width": 1920, "height": 1080}  # optional, for ScaleWithScreenSize
 )
 
-# Inspect the visual tree of a UIDocument
+# Inspect the current visual tree
 manage_ui(
     action="get_visual_tree",
-    target="UICanvas",                    # GameObject with UIDocument
+    target="UICanvas",                    # GameObject with the UI component
     max_depth=10                          # optional, default 10
 )
 # Returns: hierarchy of VisualElements with type, name, classes, styles, text, children
@@ -740,9 +744,10 @@ manage_ui(
 **UI Toolkit workflow:**
 
 1. Create UXML (structure, like HTML) and USS (styling, like CSS) files
-2. Create a PanelSettings asset (or let `attach_ui_document` auto-create one)
-3. Create an empty GameObject and attach UIDocument with the UXML source
-4. Use `get_visual_tree` to inspect the result
+2. Create a PanelSettings asset or let `attach_ui_document` find or create one
+3. If the target GameObject does not exist, create it with `manage_gameobject(action="create", name="UICanvas")`.
+4. Call `attach_ui_document` with the target GameObject and UXML source.
+5. Inspect the result with `get_visual_tree`. If the tree is not ready, retry the read on the next frame.
 
 **Important:** Always use `<ui:Style>` (with the `ui:` namespace prefix) in UXML files, not bare `<Style>`. UI Builder will fail to open files that use `<Style>` without the prefix.
 
@@ -821,6 +826,8 @@ manage_build(action="scenes", scenes='["Assets/Scenes/Menu.unity", "Assets/Scene
 manage_build(action="build", target="windows64", output_path="Builds/Win/Game.exe", development="true")
 manage_build(action="status", job_id="<job_id>")
 ```
+
+`status` can report `Succeeded` with `errors` above 0: the result comes from the build report, while `errors` also counts error messages logged during the build (by editor scripts or packages). Read them before deciding the build is broken, and launch the player to be sure.
 
 Targets: `windows64`, `osx`, `linux64`, `android`, `ios`, `webgl`, `uwp`, `tvos`, `visionos`. Switching `platform` reimports assets. [Full parameters](https://coplaydev.github.io/unity-mcp/reference/tools/core/manage_build)
 
@@ -1716,7 +1723,9 @@ Group: `scripting_ext`.
 
 ### execute_code
 
-Runs a C# method body inside the editor, compiled in memory (no script file). `System`, `System.Collections.Generic`, `System.Linq`, `System.Reflection`, `UnityEngine` and `UnityEditor` are imported; `return` a value to get it back. Actions: `execute`, `get_history`, `replay` (`index`), `clear_history`. `safety_checks` (default on) blocks known dangerous calls but is not a sandbox. `compiler`: `auto` (Roslyn if installed, else CodeDom with C# 6), `roslyn`, `codedom`.
+Runs a C# method body inside the editor, compiled in memory (no script file). `System`, `System.Collections.Generic`, `System.Linq`, `System.Reflection`, `UnityEngine` and `UnityEditor` are imported; `return` a value to get it back. Actions: `execute`, `get_history`, `replay` (`index`), `clear_history`. `safety_checks` (default on) blocks known dangerous calls but is not a sandbox. `compiler`: `auto` (Roslyn if installed, else CodeDom with C# 6), `roslyn`, `codedom`. CodeDom exists only on Mono Editors: on a .NET Editor (Unity 7000+), install Roslyn and use `auto` or `roslyn` (`codedom` always fails there).
+
+Under CodeDom, write C# 6: no `out var`, tuples, `is T x` patterns, switch expressions, local functions or `using var` declarations. With both `System` and `UnityEngine` imported, a bare `Object` is ambiguous: write `UnityEngine.Object`.
 
 ```python
 execute_code(action="execute", code="return Selection.gameObjects.Select(g => g.name).ToArray();")
@@ -1740,7 +1749,7 @@ manage_scriptable_object(action="modify", target={"path": "Assets/Data/Goblin.as
 
 ## Asset Generation Tools
 
-Group: `asset_gen`. Bring your own key: provider keys are entered in the Unity editor (MCP for Unity window, Generative tab) and never cross the bridge; `list_providers` shows which are configured. Generation and Sketchfab imports are async: `generate`/`import` return a `job_id`, `status` reports progress and then the imported `assetPath`, and `cancel` stops the job.
+Group: `asset_gen`. Bring your own key: provider keys are entered in the Unity editor (MCP for Unity window, Asset Gen tab) and never cross the bridge; `list_providers` shows which are configured. Generation and Sketchfab imports are async: `generate`/`import` return a `job_id`, `status` reports progress and then the imported `assetPath`, and `cancel` stops the job.
 
 ### generate_image
 

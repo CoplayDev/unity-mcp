@@ -17,7 +17,7 @@
 <p align="center">MCP for Unity 通过 <a href="https://modelcontextprotocol.io/introduction">Model Context Protocol</a> 把 Claude、Cursor、VS Code、本地大模型等 AI 助手接入 Unity 编辑器，让它们直接帮你管理资源、搭场景、写脚本、跑测试，把开发流程里的重复活儿都包了。</p>
 
 <p align="center">
-  <img alt="MCP for Unity building a scene" src="../images/building_scene.gif">
+  <img alt="MCP for Unity 在 Unity 6.7 中用预制体搭建灯塔小岛，放置帆船并预览动态海浪" src="../images/building_scene.gif">
 </p>
 
 ---
@@ -41,7 +41,7 @@
 
 用自然语言从任意 MCP 客户端操作 Unity 编辑器：搭场景、建 GameObject、写改 C# 脚本、调材质和着色器、跑测试、看性能、出包。50 个 MCP 工具入口，任意客户端可用，免费、MIT 开源。
 
-**[查看完整工具目录 →](https://coplaydev.github.io/unity-mcp/reference/tools/)**
+**[查看完整工具目录 →](https://coplaydev.github.io/unity-mcp/reference/tools)**
 
 ---
 
@@ -50,8 +50,8 @@
 **环境要求：** Unity **2021.3 LTS → 6.x** · Python **3.10+**（用 [`uv`](https://docs.astral.sh/uv/) 管理）。兼容**任意 MCP 客户端**——Claude Desktop 与 Claude Code、Cursor、VS Code、Windsurf、Cline、Gemini CLI 等等。
 
 1. **安装** —— 在 Unity 里打开 Package Manager，从 git URL 添加：
-   `https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity#main` &nbsp;_（如需固定本次发布，可用 `#v10.0.0`；也可以用 `openupm add com.coplaydev.unity-mcp`）_
-2. **配置客户端** —— `Window → MCP for Unity → Configure All Detected Clients`，一键搞定所有检测到的客户端。
+   `https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity#main` &nbsp;_（如需固定到 10.4.0，可将 `#main` 换成 `#v10.4.0`。也可以用 `openupm add com.coplaydev.unity-mcp`）_
+2. **配置客户端** —— 打开 `Window → MCP for Unity → Toggle MCP Window`，选择 **Connect → Configure all…**。批量配置可能会覆盖自定义启动命令，请核对客户端列表后再确认。
 3. **发个提示试试** —— *"在原点放一个立方体，加个 Rigidbody。"* 立方体几秒就出现在场景里了。
 
 <details>
@@ -182,7 +182,12 @@ MCP for Unity 支持同时开多个 Unity 编辑器实例。想把操作定向�
 
 ## Star 历史
 
-[![Star History Chart](https://star-history.dera.page/svg?repos=CoplayDev/unity-mcp&type=Date)](https://star-history.dera.page/#CoplayDev/unity-mcp&Date)
+<a href="https://www.starhistory.link/CoplayDev/unity-mcp">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://www.starhistory.link/CoplayDev/unity-mcp.svg?style=default&amp;theme=violet">
+    <img alt="CoplayDev/unity-mcp 的 GitHub Star 数量变化趋势" src="https://www.starhistory.link/CoplayDev/unity-mcp.svg?style=light&amp;theme=violet" width="100%">
+  </picture>
+</a>
 
 <details>
 <summary><strong>论文引用</strong></summary>

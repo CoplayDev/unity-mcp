@@ -57,9 +57,6 @@ namespace MCPForUnity.Editor.Windows
             { EditorPrefKeys.EditorWindowActivePanel, EditorPrefType.String },
             { EditorPrefKeys.ClaudeCliPathOverride, EditorPrefType.String },
             { EditorPrefKeys.UvxPathOverride, EditorPrefType.String },
-            { EditorPrefKeys.HttpBaseUrl, EditorPrefType.String },
-            { EditorPrefKeys.HttpRemoteBaseUrl, EditorPrefType.String },
-            { EditorPrefKeys.HttpTransportScope, EditorPrefType.String },
             { EditorPrefKeys.SessionId, EditorPrefType.String },
             { EditorPrefKeys.WebSocketUrlOverride, EditorPrefType.String },
             { EditorPrefKeys.GitUrlOverride, EditorPrefType.String },
@@ -168,22 +165,21 @@ namespace MCPForUnity.Editor.Windows
         private void LoadKnownMcpKeys()
         {
             knownMcpKeys.Clear();
+            foreach (var key in new[] { EditorPrefKeys.HttpBaseUrl, EditorPrefKeys.HttpRemoteBaseUrl, EditorPrefKeys.HttpTransportScope })
+            {
+                knownMcpKeys.Add(key);
+                knownPrefTypes[key] = EditorPrefType.String;
+            }
             var fields = typeof(EditorPrefKeys).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
 
             foreach (var field in fields)
             {
                 if (field.IsLiteral && !field.IsInitOnly)
                 {
-                    knownMcpKeys.Add(field.GetValue(null).ToString());
+                    string key = field.GetValue(null).ToString();
+                    if (key != EditorPrefKeys.LegacyApiKey && key != EditorPrefKeys.LastLocalHttpServerInstanceToken)
+                        knownMcpKeys.Add(key);
                 }
-            }
-
-            // HTTP URLs are stored under per-project keys; show this project's entries too.
-            foreach (string key in new[] { EditorPrefKeys.HttpBaseUrl, EditorPrefKeys.HttpRemoteBaseUrl })
-            {
-                string projectKey = ProjectIdentityUtility.GetProjectScopedKey(key);
-                knownMcpKeys.Add(projectKey);
-                knownPrefTypes[projectKey] = EditorPrefType.String;
             }
         }
 

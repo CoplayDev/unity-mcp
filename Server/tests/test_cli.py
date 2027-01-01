@@ -1312,11 +1312,47 @@ class TestBatchCommands:
                 cli, ["batch", "inline", '[{"tool": "manage_scene", "params": {"action": "get_active"}}]'])
             assert result.exit_code == 0
 
+    @pytest.mark.parametrize(("arguments", "target", "name"), [
+        (
+            '''{'action': 'modify', 'target': 'TrueSight', "name": "False door", "setActive": False}''',
+            "TrueSight",
+            "False door",
+        ),
+        (
+            r'''{'action': 'modify', 'target': 'True\'s door', 'name': 'False "door"', 'setActive': false}''',
+            "True's door",
+            'False "door"',
+        ),
+    ])
+    def test_batch_inline_preserves_quoted_values(self, runner, mock_unity_response, arguments, target, name):
+        commands_json = '[{"tool": "manage_gameobject", "params": ' + arguments + '}]'
+
+        with patch("cli.commands.batch.run_command", return_value=mock_unity_response) as run:
+            result = runner.invoke(cli, ["batch", "inline", commands_json])
+
+        assert result.exit_code == 0, result.output
+        run.assert_called_once()
+        assert run.call_args.args[:2] == ("batch_execute", {"commands": [{
+            "tool": "manage_gameobject",
+            "params": {"action": "modify", "target": target, "name": name, "setActive": False},
+        }]})
+
     def test_batch_inline_invalid_json(self, runner):
         """Test inline batch with invalid JSON."""
         result = runner.invoke(cli, ["batch", "inline", "not valid json"])
         assert result.exit_code == 1
         assert "Invalid JSON" in result.output
+
+    @pytest.mark.parametrize("unfinished", [r"'Player\'s hand", r'"The \"Blue\" cube'])
+    def test_batch_inline_reports_unclosed_string_at_start(self, runner, unfinished):
+        prefix = '[{"tool":"manage_gameobject","params":{"name":'
+        with patch("cli.commands.batch.run_command") as run:
+            result = runner.invoke(cli, ["batch", "inline", prefix + unfinished])
+
+        assert result.exit_code == 1
+        assert "Unterminated string" in result.output
+        assert f"char {len(prefix)}" in result.output
+        run.assert_not_called()
 
     def test_batch_template(self, runner):
         """Test generating batch template."""

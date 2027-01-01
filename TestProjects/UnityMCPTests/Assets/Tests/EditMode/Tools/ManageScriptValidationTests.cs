@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
@@ -10,8 +11,7 @@ using System.Reflection;
 namespace MCPForUnityTests.Editor.Tools
 {
     /// <summary>
-    /// In-memory tests for ManageScript validation logic.
-    /// These tests focus on the validation methods directly without creating files.
+    /// Tests for ManageScript validation and preview behavior.
     /// </summary>
     public class ManageScriptValidationTests
     {
@@ -34,6 +34,41 @@ namespace MCPForUnityTests.Editor.Tools
 
             var result = ManageScript.HandleCommand(paramsObj);
             Assert.IsNotNull(result, "Should return error result for invalid action");
+        }
+
+        [Test]
+        public void PreviewTextEdits_NeverWritesEvenWhenMethodWouldBeUpgraded()
+        {
+            // Unity ignores folders ending in ~. The fixture cannot trigger compilation.
+            string folder = $"Preview{Guid.NewGuid():N}~";
+            string directory = Path.Combine(Application.dataPath, folder);
+            string file = Path.Combine(directory, "A.cs");
+            const string source = "class A\r\n{\r\n    public void Run() {}\r\n    int x;\r\n}\r\n";
+            Directory.CreateDirectory(directory);
+            try
+            {
+                File.WriteAllText(file, source);
+                var request = new JObject { ["action"] = "get_sha", ["name"] = "A", ["path"] = $"Assets/{folder}" };
+                var hash = JObject.FromObject(ManageScript.HandleCommand(request))["data"]["sha256"];
+                request["action"] = "preview_text_edits";
+                request["precondition_sha256"] = hash;
+                var edit = new JObject { ["startLine"] = 4, ["startCol"] = 9, ["endLine"] = 4, ["endCol"] = 10, ["newText"] = "y" };
+                request["edits"] = new JArray(edit);
+                var preview = JObject.FromObject(ManageScript.HandleCommand(request));
+                Assert.AreEqual(source.Replace("int x", "int y"), (string)preview["data"]["contents"]);
+                Assert.AreEqual(source, File.ReadAllText(file));
+
+                edit["startLine"] = 3;
+                edit["startCol"] = 1;
+                edit["newText"] = "    public void Run() {}\r\n    int y";
+                var rejected = JObject.FromObject(ManageScript.HandleCommand(request));
+                Assert.AreEqual("preview_unsupported", (string)rejected["error"]);
+                Assert.AreEqual(source, File.ReadAllText(file));
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
         }
 
         [Test]

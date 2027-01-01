@@ -1,10 +1,10 @@
 <ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="True">
     <Style src="../Common.uss" />
     <ui:VisualElement name="connection-section" class="section">
-        <ui:Label text="Server" class="section-title" />
+        <ui:Label text="Connection" class="section-title" />
         <ui:VisualElement class="section-content">
             <ui:VisualElement class="setting-row">
-                <ui:Label text="Transport:" class="setting-label" />
+                <ui:Label text="Transport" class="setting-label" />
                 <uie:EnumField name="transport-dropdown" class="setting-dropdown-inline" />
             </ui:VisualElement>
             <ui:VisualElement name="transport-mismatch-warning" class="warning-banner">
@@ -14,12 +14,12 @@
                 <ui:Label name="version-mismatch-text" class="warning-banner-text" />
             </ui:VisualElement>
             <ui:VisualElement class="setting-row" name="http-url-row">
-                <ui:Label text="HTTP URL:" class="setting-label" />
+                <ui:Label text="HTTP URL" class="setting-label" />
                 <ui:TextField name="http-url" class="url-field" />
             </ui:VisualElement>
             <ui:VisualElement name="api-key-row" style="margin-bottom: 4px;">
                 <ui:VisualElement class="setting-row">
-                    <ui:Label text="API Key:" class="setting-label" />
+                    <ui:Label text="API key" class="setting-label" />
                     <ui:TextField name="api-key-field" password="true" class="url-field" />
                 </ui:VisualElement>
                 <ui:VisualElement style="flex-direction: row; justify-content: flex-end;">
@@ -28,21 +28,26 @@
                 </ui:VisualElement>
             </ui:VisualElement>
             <ui:VisualElement class="setting-row" name="http-server-control-row">
-                <ui:Label text="Local Server:" class="setting-label" />
-                <ui:Button name="start-http-server-button" text="Start Server" class="action-button start-server-button" />
+                <ui:Label text="Local server" class="setting-label" />
+                <ui:VisualElement class="status-container">
+                    <ui:VisualElement name="server-indicator" class="status-dot" />
+                    <ui:Label name="server-status" class="status-text" />
+                </ui:VisualElement>
+                <ui:Button name="start-http-server-button" text="Start Server" class="action-button" />
             </ui:VisualElement>
             <ui:VisualElement class="setting-row" name="unity-socket-port-row">
-                <ui:Label text="Unity Socket Port:" class="setting-label" />
+                <ui:Label text="Socket port" class="setting-label" />
                 <ui:TextField name="unity-port" class="port-field" />
             </ui:VisualElement>
             <ui:VisualElement class="setting-row">
+                <ui:Label text="Unity session" class="setting-label" />
                 <ui:VisualElement class="status-container">
                     <ui:VisualElement name="status-indicator" class="status-dot" />
                     <ui:Label name="connection-status" text="Disconnected" class="status-text" />
                 </ui:VisualElement>
                 <ui:Button name="connection-toggle" text="Start" class="action-button" />
             </ui:VisualElement>
-            <ui:Foldout name="manual-command-foldout" text="Manual Server Launch" value="false" class="manual-config-foldout">
+            <ui:Foldout name="manual-command-foldout" text="Manual server launch" value="false" class="manual-config-foldout">
                 <ui:VisualElement name="http-server-command-section" class="manual-config-content">
                     <ui:Label text="Use this command to launch the server manually:" class="config-label" />
                     <ui:VisualElement class="config-json-row">

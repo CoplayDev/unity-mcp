@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from email.message import Message
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from urllib.request import Request
 
 import pytest
 
@@ -12,6 +14,7 @@ from services.tools.unity_docs import (
     _extract_version,
     _build_doc_url,
     _build_property_url,
+    _MarkdownRedirectHandler,
     _parse_unity_doc_html,
     _parse_manual_html,
 )
@@ -662,21 +665,199 @@ def test_asset_keyword_detection():
     assert _should_search_assets("execution-order") is False
 
 
-def test_build_asset_search_terms():
-    """Extract meaningful search terms from query, infer filter types."""
-    from services.tools.unity_docs import _build_asset_search_terms
-    # "Mesh2D shader" → search for *mesh2d* with filter_type=Shader
-    terms = _build_asset_search_terms("Mesh2D shader")
-    assert len(terms) >= 1
-    assert any("mesh2d" in t.get("search_pattern", "") for t in terms)
-    assert any(t.get("filter_type") == "Shader" for t in terms)
+@pytest.mark.parametrize(("query", "filters"), [
+    ("Mesh2D shader", [{"searchPattern": "*mesh2d*", "filterType": "Shader"}]),
+    ("2D shader", [{"filterType": "Shader"}]),
+    ("MeshRenderer 2D lights", [{"searchPattern": "*meshrenderer*"}, {"searchPattern": "*lights*"}]),
+])
+def test_asset_search_sends_unity_filters(query, filters):
+    from services.tools.unity_docs import _search_assets
 
-    # "MeshRenderer 2D lights" → search for *meshrenderer*, *lights* (2d triggers keyword)
-    terms = _build_asset_search_terms("MeshRenderer 2D lights")
-    assert len(terms) >= 1
-    assert any("meshrenderer" in t.get("search_pattern", "") for t in terms)
+    with patch("transport.unity_transport.send_with_unity_instance", new_callable=AsyncMock) as send:
+        send.return_value = {"success": True, "data": {"assets": []}}
+        asyncio.run(_search_assets(SimpleNamespace(), query))
 
-    # "Physics.Raycast" → no asset search terms (no asset keywords)
-    # (This won't be called since _should_search_assets returns False, but test the function)
-    terms = _build_asset_search_terms("Physics.Raycast")
-    assert len(terms) >= 1  # Still extracts terms, just won't be triggered
+    assert [call.args[2:] for call in send.await_args_list] == [
+        ("manage_asset", {"action": "search", "path": "Assets", "pageSize": 10, **params})
+        for params in filters
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Markdown pages of docs.unity.com (Unity 6 pages redirect there)
+# ---------------------------------------------------------------------------
+
+MARKDOWN_DOC = """---
+title: Raycast
+version: '6000.0'
+---
+
+# Raycast
+
+> Casts a ray, from point origin, against all [Colliders](/engine/collider.md).
+
+## Definition
+
+* **Type:** Method
+
+## Raycast(Vector3, out RaycastHit)
+
+```csharp
+public static bool Raycast(Vector3 origin, out RaycastHit hitInfo, Dictionary<int, string> map = null)
+```
+
+### Parameters
+
+**** (\\[Vector3]\\(/engine/vector3)): The starting point.**** (\\[RaycastHit]\\(/engine/raycasthit)): Information (if any) about the hit.**map** (\\[Dictionary]\\(https\\://example.org/x)): A map.
+
+### Returns
+
+| Type                          | Description                        |
+| ----------------------------- | ---------------------------------- |
+| [bool](https://example.org/b) | Returns true if the ray hits.      |
+
+### Remarks
+
+```csharp
+// # not a heading
+Physics.Raycast(a, out hit);
+```
+
+## Raycast\\<T>(Vector3)
+
+```csharp
+public static T Raycast<T>(Vector3 origin)
+```
+
+### Parameters
+
+**** (\\[Vector3]\\(/engine/vector3)): The starting point.
+"""
+
+MARKDOWN_MANUAL = """---
+title: Order
+---
+
+# Event function order
+
+> Learn the order.
+
+See the [MonoBehaviour](/engine/monobehaviour.md) page.
+
+## Phases
+
+* First **Awake**
+* Then Start
+
+| **Phase**      | **Called**     |
+| -------------- | -------------- |
+| Awake          | Once           |
+
+```csharp
+void Awake() {}
+```
+"""
+
+
+def test_parse_markdown_doc():
+    result = _parse_unity_doc_html(MARKDOWN_DOC)
+
+    assert result["description"] == "Casts a ray, from point origin, against all Colliders."
+    assert result["signatures"] == [
+        "public static bool Raycast(Vector3 origin, out RaycastHit hitInfo, Dictionary<int, string> map = null)",
+        "public static T Raycast<T>(Vector3 origin)",
+    ]
+    # The page leaves out most names. The same parameter of another overload is listed once.
+    assert result["parameters"] == [
+        {"name": "origin", "description": "The starting point."},
+        {"name": "hitInfo", "description": "Information (if any) about the hit."},
+        {"name": "map", "description": "A map."},
+    ]
+    assert result["returns"] == "bool Returns true if the ray hits."
+    assert result["examples"] == ["// # not a heading\nPhysics.Raycast(a, out hit);"]
+
+
+def test_parse_markdown_operator_overloads():
+    page = """---
+title: op_Multiply
+---
+
+# op_Multiply
+
+> Multiplies a vector by a number.
+
+## operator \\*(Vector3, float)
+
+```csharp
+public static Vector3 operator *(Vector3 a, float d)
+```
+
+### Parameters
+
+**** (\\[Vector3]\\(/engine/vector3)): The vector.**** (\\[float]\\(/engine/single)): The number.
+
+### Example (C#)
+
+```csharp
+transform.position *= 2;
+```
+"""
+    result = _parse_unity_doc_html(page)
+
+    assert result["signatures"] == ["public static Vector3 operator *(Vector3 a, float d)"]
+    assert [parameter["name"] for parameter in result["parameters"]] == ["a", "d"]
+    assert result["examples"] == ["transform.position *= 2;"]
+
+
+def test_parse_markdown_manual_keeps_lists_and_tables():
+    result = _parse_manual_html(MARKDOWN_MANUAL)
+
+    assert result["title"] == "Event function order"
+    assert result["sections"] == [
+        {"heading": "Introduction", "content": "> Learn the order.\n\nSee the MonoBehaviour page."},
+        {"heading": "Phases",
+         "content": "* First Awake\n* Then Start\n\n| Phase | Called |\n| --- | --- |\n| Awake | Once |"},
+    ]
+    assert result["code_examples"] == ["void Awake() {}"]
+
+
+@pytest.mark.parametrize("location, expected", [
+    ("https://docs.unity.com/en-us/engine/6000.0/manual/x", "https://docs.unity.com/en-us/engine/6000.0/manual/x.md"),
+    ("https://docs.unity.com/en-us/engine/6000.0/manual/x.md", "https://docs.unity.com/en-us/engine/6000.0/manual/x.md"),
+    ("https://docs.unity.com/en-us/engine/6000.0/manual/x?a=b#c", "https://docs.unity.com/en-us/engine/6000.0/manual/x.md?a=b#c"),
+    ("https://docs.unity.com/en-us/engine/current/manual/x", "https://docs.unity.com/en-us/engine/current/manual/x"),
+    ("https://docs.unity3d.com/2022.3/Documentation/Manual/X.html", "https://docs.unity3d.com/2022.3/Documentation/Manual/X.html"),
+])
+def test_redirect_to_the_new_site_asks_for_markdown(location, expected):
+    request = Request("https://docs.unity3d.com/Manual/x.html")
+    redirected = _MarkdownRedirectHandler().redirect_request(request, None, 301, "Moved", Message(), location)
+
+    assert redirected.full_url == expected
+
+
+@pytest.mark.parametrize("action, arguments", [
+    ("get_doc", {"class_name": "Physics"}),
+    ("get_manual", {"slug": "execution-order"}),
+])
+def test_server_error_is_not_reported_as_found(action, arguments):
+    with patch("services.tools.unity_docs._fetch_url", AsyncMock(return_value=(503, ""))):
+        result = asyncio.run(unity_docs(SimpleNamespace(), action=action, **arguments))
+
+    assert result["success"] is False
+    assert "503" in result["message"]
+
+
+@pytest.mark.parametrize("action, arguments, failing_url", [
+    ("get_manual", {"slug": "x", "version": "2022.3"}, "https://docs.unity3d.com/Manual/x.html"),
+    ("get_doc", {"class_name": "Physics", "version": "2022.3"}, "https://docs.unity3d.com/ScriptReference/Physics.html"),
+    ("get_doc", {"class_name": "Physics", "member_name": "gravity"}, "https://docs.unity3d.com/ScriptReference/Physics-gravity.html"),
+])
+def test_server_error_names_the_page_that_failed(action, arguments, failing_url):
+    async def fetch(url):
+        return (503 if url == failing_url else 404, "")
+
+    with patch("services.tools.unity_docs._fetch_url", fetch):
+        result = asyncio.run(unity_docs(SimpleNamespace(), action=action, **arguments))
+
+    assert result["success"] is False
+    assert failing_url in result["message"]
