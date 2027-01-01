@@ -284,8 +284,10 @@ def test_docker_cleanup_failure_preserves_scenes_and_blocks_relaunch(tmp_path, m
     assert root.find(".//testcase[@name='setup.teardown']/failure") is not None
 
 
-@pytest.mark.parametrize("block_timeout_report", [False, True])
-def test_watchdog_tears_down_even_if_junit_cannot_be_written(tmp_path, block_timeout_report):
+@pytest.mark.parametrize("fault", [
+    "checkpoint", "both", "replace", "late-replace", "during-teardown", "teardown-report",
+])
+def test_watchdog_tears_down_even_if_junit_cannot_be_written(tmp_path: Path, fault: str) -> None:
     """A wedged filesystem must not keep either the Editor or the harness alive."""
     import subprocess
     import xml.etree.ElementTree as ET
@@ -297,12 +299,20 @@ from unittest.mock import Mock
 sys.path.insert(0, sys.argv[1])
 import local_harness as h
 
+fault = sys.argv[2]
+published = threading.Event()
+resumed = threading.Event()
+
 def hang(*args, **kwargs):
     threading.Event().wait(30)
 
 def stop(*args):
     with Path("stopped").open("a") as f:
         f.write("x")
+    if fault == "during-teardown":
+        assert published.wait(4)
+        Path("finished").touch()
+    return fault != "teardown-report"
 
 launcher = Mock()
 launcher.teardown.side_effect = stop
@@ -311,25 +321,64 @@ h.wait_for_ready = lambda *args: h.ReadyInfo(6401, "instance", "status")
 h.compile_probe = lambda *args: True
 h.run_smoke_leg = lambda *a, **kw: h.LegOutcome("smoke", "pass", True,
     junit_suite=h.JUnitSuite("smoke", [h.JUnitCase("smoke.pass")]))
-h.write_reports = hang
-if sys.argv[2] == "True":
+if fault in ("checkpoint", "both"):
+    h.write_reports = hang
+if fault == "both":
     h.ET.ElementTree.write = hang
+if fault in ("replace", "late-replace", "during-teardown"):
+    replace = Path.replace
+    def pause(source, target):
+        if threading.current_thread() is threading.main_thread():
+            if fault == "during-teardown":
+                return replace(source, target)
+            Path("entered").touch()
+            if fault == "replace":
+                hang()
+            # Resume a previously approved checkpoint after the timeout was published.
+            assert published.wait(4)
+            try:
+                return replace(source, target)
+            finally:
+                Path("resumed").touch()
+                resumed.set()
+        result = replace(source, target)
+        published.set()
+        if fault == "late-replace":
+            resumed.wait(1)
+        return result
+    Path.replace = pause
+if fault == "teardown-report":
+    write = h.write_reports
+    def stall_final(path, directory, outcomes, *args, **kwargs):
+        if outcomes[-1].name == "setup":
+            Path("entered").touch()
+            hang()
+        write(path, directory, outcomes, *args, **kwargs)
+    h.write_reports = stall_final
 sys.exit(h.main(["--no-warmup", "--overall-timeout", "1", "--legs", "smoke",
-                 "--reports", str(Path.cwd()), "--status-dir", str(Path.cwd() / "status")]))
+                 "--junit", str(Path.cwd() / "smoke.xml"), "--status-dir", str(Path.cwd() / "status")]))
 """
     report = tmp_path / "junit-all.xml"
     lh.merge_junit([lh.JUnitSuite("old", [lh.JUnitCase("stale.pass")])]).write(report)
     child = subprocess.run([sys.executable, "-c", script, str(Path(lh.__file__).parent),
-                            str(block_timeout_report)], cwd=tmp_path, timeout=5, capture_output=True)
+                            fault], cwd=tmp_path, timeout=5, capture_output=True)
     assert child.returncode == 2, child.stderr
     assert (tmp_path / "stopped").read_text() == "x"
-    if block_timeout_report:
+    if fault in ("replace", "late-replace", "teardown-report"):
+        assert (tmp_path / "entered").exists()
+    if fault == "late-replace":
+        assert (tmp_path / "resumed").exists()
+    if fault == "during-teardown":
+        assert (tmp_path / "finished").exists()
+    if fault == "both":
         assert not report.exists(), "do not publish an old pass while the timeout report is stuck"
     else:
         root = ET.parse(report)
         assert root.find(".//testcase[@name='setup.timeout']/failure") is not None
         assert root.find(".//testcase[@name='smoke.pass']") is not None
         assert root.find(".//testcase[@name='stale.pass']") is None
+        if fault == "teardown-report":
+            assert root.find(".//testcase[@name='setup.teardown']/failure") is not None
 
 
 @pytest.mark.parametrize("delay", ["bad", -1, "NaN", True, 10**500])

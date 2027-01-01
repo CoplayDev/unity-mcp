@@ -1502,24 +1502,29 @@ def run_playmode_with_retry(instance_id: str, deadline: float, max_retries: int,
 
 
 def _write_aggregate(reports_dir: Path, outcomes: list[LegOutcome],
-                     cancelled: threading.Event | None = None) -> None:
+                     cancelled: threading.Event | None = None, pending: Path | None = None) -> None:
     suites = [o.junit_suite for o in outcomes if o.junit_suite is not None]
     if not suites:
         return
     reports_dir.mkdir(parents=True, exist_ok=True)
     # A timeout may interrupt a normal checkpoint. Never expose a partial XML file.
     target = reports_dir / "junit-all.xml"
-    temporary = reports_dir / f".junit-all-{uuid.uuid4().hex}.tmp"
+    temporary = pending or reports_dir / f".junit-all-{uuid.uuid4().hex}.tmp"
     try:
         merge_junit(suites).write(str(temporary), encoding="utf-8", xml_declaration=True)
         if cancelled is None or not cancelled.is_set():
-            temporary.replace(target)
+            try:
+                temporary.replace(target)
+            except FileNotFoundError:
+                # The watchdog can revoke this source between the check and rename.
+                if cancelled is None or not cancelled.is_set():
+                    raise
     finally:
         temporary.unlink(missing_ok=True)
 
 
 def write_reports(junit_path: Path, reports_dir: Path, outcomes: list[LegOutcome],
-                  cancelled: threading.Event | None = None) -> None:
+                  cancelled: threading.Event | None = None, pending: Path | None = None) -> None:
     """Write merged + per-leg JUnit files: smoke -> --junit, others alongside."""
     reports_dir.mkdir(parents=True, exist_ok=True)
     per_leg_file = {
@@ -1533,7 +1538,7 @@ def write_reports(junit_path: Path, reports_dir: Path, outcomes: list[LegOutcome
         target = per_leg_file.get(o.name, reports_dir / f"junit-{o.name}.xml")
         target.parent.mkdir(parents=True, exist_ok=True)
         merge_junit([o.junit_suite]).write(str(target), encoding="utf-8", xml_declaration=True)
-    _write_aggregate(reports_dir, outcomes, cancelled)
+    _write_aggregate(reports_dir, outcomes, cancelled, pending)
 
 
 def _print_summary(outcomes: list[LegOutcome], exit_code: int) -> None:
@@ -1607,6 +1612,10 @@ def main(argv: list[str] | None = None) -> int:
     # The main thread must not hold this lock during file or bridge I/O.
     state_lock = threading.Lock()
     timed_out = threading.Event()
+    # Only the main thread writes normal checkpoints, one at a time.
+    pending = reports_dir / f".junit-all-{uuid.uuid4().hex}.tmp"
+    main_owns_teardown = False
+    teardown_done = threading.Event()
 
     def checkpoint(outcome: LegOutcome) -> list[LegOutcome]:
         if outcome.name == "setup":
@@ -1621,7 +1630,7 @@ def main(argv: list[str] | None = None) -> int:
     def record_outcome(outcome: LegOutcome, *, diagnostics: bool = True) -> None:
         with state_lock:
             snapshot = checkpoint(outcome)
-        write_reports(junit_path, reports_dir, snapshot, timed_out)
+        write_reports(junit_path, reports_dir, snapshot, timed_out, pending)
         if timed_out.is_set():
             raise SystemExit(2)
         if diagnostics and outcome.status in ("fail", "error"):
@@ -1675,12 +1684,24 @@ def main(argv: list[str] | None = None) -> int:
     _watchdog_stop = threading.Event()
 
     def write_timeout_report(snapshot: list[LegOutcome]) -> None:
+        # Revoke any approved but unfinished rename before publishing the timeout.
+        # A still-open writer (e.g. on Windows) checks timed_out after closing.
+        try:
+            pending.unlink(missing_ok=True)
+        except OSError:
+            pass
         # Invalidate the previous pass even if serializing the failure also hangs.
         try:
             (reports_dir / "junit-all.xml").unlink(missing_ok=True)
             _write_aggregate(reports_dir, snapshot)
         except OSError:
             pass  # Teardown and the exit status must not depend on report I/O.
+
+    def final_teardown() -> bool:
+        try:
+            return do_teardown()
+        finally:
+            teardown_done.set()
 
     def _watchdog() -> None:  # pragma: no cover - timing/daemon path
         remaining = deadline - time.time()
@@ -1702,7 +1723,12 @@ def main(argv: list[str] | None = None) -> int:
                 reporter.join(timeout=0.5)
             finally:
                 try:
-                    do_teardown()
+                    # Never stop the same editor twice or remove an unconfirmed
+                    # run's files. Allow the launcher's 10s shutdown grace period.
+                    if not main_owns_teardown:
+                        threading.Thread(target=final_teardown, name="harness-timeout-teardown",
+                                         daemon=True).start()
+                    teardown_done.wait(timeout=11)
                 finally:
                     os._exit(2)
 
@@ -1817,11 +1843,19 @@ def main(argv: list[str] | None = None) -> int:
         return setup_failure("boot", detail, code)
     finally:
         with state_lock:
-            _watchdog_stop.set()
-        stopped = timed_out.is_set() or do_teardown()
+            # Decide ownership once. The watchdog can fire as soon as we unlock.
+            main_owns_teardown = not timed_out.is_set()
+        try:
+            stopped = not main_owns_teardown or final_teardown()
+            if not stopped and not any(o.name == "setup" for o in outcomes):
+                setup_failure("teardown", "could not confirm editor shutdown")
+        finally:
+            # The final failure report can block just like an ordinary checkpoint.
+            with state_lock:
+                _watchdog_stop.set()
 
     if not stopped:
-        return setup_failure("teardown", "could not confirm editor shutdown")
+        return 2
     exit_code = aggregate_exit(outcomes)
     _print_summary(outcomes, exit_code)
     return exit_code

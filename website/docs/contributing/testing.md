@@ -73,6 +73,12 @@ The harness always blocks if it cannot confirm an idle editor, start a test job,
 result or validate the report. A lost start reply may mean the job already started. Check the
 editor before retrying.
 
+**When a run times out.** The watchdog stays active through shutdown and the final report.
+After `--overall-timeout`, it allows up to 0.5 seconds to publish `setup.timeout` and up to
+11 seconds for cleanup, then exits with code 2. If the filesystem stalls, the aggregate
+report may be missing or stale. Check the exit code. If shutdown cannot be confirmed,
+the harness preserves the scratch scene and registry so you can inspect the Editor.
+
 | Exit | Meaning |
 |---|---|
 | `0` | All blocking legs passed. PlayMode test failures block with `--strict-playmode`. |
