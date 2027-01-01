@@ -64,7 +64,9 @@ def _split_uri(uri: str) -> tuple[str, str]:
     if effective_path.startswith("/"):
         effective_path = effective_path[1:]
 
-    name = os.path.splitext(os.path.basename(effective_path))[0]
+    # Unity adds .cs to the name, so dropping any other extension would open the script next to the file.
+    base = os.path.basename(effective_path)
+    name = base[:-3] if base.lower().endswith(".cs") else base
     directory = os.path.dirname(effective_path)
     return name, directory
 
