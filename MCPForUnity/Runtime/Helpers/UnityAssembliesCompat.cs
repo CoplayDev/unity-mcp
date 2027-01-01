@@ -79,6 +79,33 @@ namespace MCPForUnity.Runtime.Helpers
 #endif
         }
 
+        /// <summary>
+        /// Returns the simple name of <paramref name="assembly"/> without throwing.
+        /// On Mono, <c>Assembly.GetName()</c> can throw ("String conversion error:
+        /// Illegal byte sequence encounted in the input.") for some assemblies loaded
+        /// from bytes, such as Harmony's HarmonySharedState or in-memory CodeDom
+        /// assemblies. One such assembly would otherwise make every lookup that scans
+        /// loaded assemblies fail. Falls back to the name parsed from
+        /// <c>Assembly.FullName</c>, and returns null if that cannot be read either.
+        /// </summary>
+        public static string GetSimpleName(Assembly assembly)
+        {
+            if (assembly == null) return null;
+            try
+            {
+                return assembly.GetName().Name;
+            }
+            catch
+            {
+                string fullName;
+                try { fullName = assembly.FullName; }
+                catch { return null; }
+                if (string.IsNullOrEmpty(fullName)) return null;
+                int comma = fullName.IndexOf(',');
+                return (comma >= 0 ? fullName.Substring(0, comma) : fullName).Trim();
+            }
+        }
+
 #if !UNITY_7000_0_OR_NEWER
         private static Func<Assembly[]> ResolveCurrentAssembliesDelegate()
         {

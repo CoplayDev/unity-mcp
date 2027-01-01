@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Runtime.Helpers;
 using MCPForUnity.Editor.Resources;
 using UnityEditor;
 
@@ -130,7 +131,7 @@ namespace MCPForUnity.Editor.Services
                     Description = description,
                     ClassName = type.Name,
                     Namespace = type.Namespace ?? "",
-                    AssemblyName = type.Assembly.GetName().Name
+                    AssemblyName = UnityAssembliesCompat.GetSimpleName(type.Assembly)
                 };
 
                 metadata.IsBuiltIn = StringCaseUtility.IsBuiltInMcpType(
