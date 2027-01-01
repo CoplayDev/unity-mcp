@@ -81,6 +81,7 @@ LICENSE_GRACE_S = 120
 # StdioBridgeHost publishes every 500 ms. Allow for slow editor updates while
 # rejecting a previous session's status even when its port has been reused.
 HEARTBEAT_MAX_AGE_S = 10
+SMOKE_REAP_GRACE_S = 0.2
 
 # PlayMode init-timeout (ms). C# default is 15000; 120000 is only a docstring
 # recommendation, so the harness passes it explicitly.
@@ -566,6 +567,11 @@ def _dig(resp: Any, key: str) -> Any:
 # ===========================================================================
 # Pure helpers: JUnit merge + exit aggregation
 # ===========================================================================
+def _xml_text(value: str) -> str:
+    # ElementTree escapes markup but allows control characters forbidden by XML 1.0.
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "\ufffd", value)
+
+
 def merge_junit(suites: list[JUnitSuite]) -> ET.ElementTree:
     """Merge JUnitSuites into a single <testsuites> ElementTree."""
     root = ET.Element("testsuites")
@@ -596,13 +602,14 @@ def merge_junit(suites: list[JUnitSuite]) -> ET.ElementTree:
             case_el = ET.SubElement(
                 suite_el,
                 "testcase",
-                {"name": case.name, "classname": suite.name, "time": f"{case.time_s:.3f}"},
+                {"name": _xml_text(case.name), "classname": suite.name, "time": f"{case.time_s:.3f}"},
             )
             if case.skipped:
                 ET.SubElement(case_el, "skipped")
             if case.failure is not None:
-                fail_el = ET.SubElement(case_el, "failure", {"message": case.failure[:200]})
-                fail_el.text = case.failure
+                failure = _xml_text(case.failure)
+                fail_el = ET.SubElement(case_el, "failure", {"message": failure[:200]})
+                fail_el.text = failure
     root.set("tests", str(total_tests))
     root.set("failures", str(total_failures))
     root.set("skipped", str(total_skipped))
@@ -1150,7 +1157,10 @@ def run_smoke_leg(instance_id: str, junit_path: Path, max_retries: int, retry_ms
         report = Path(tmp) / junit_path.name
         argv = [py, str(smoke), "--instance", instance_id, "--junit", str(report),
                 "--max-retries", str(max_retries), "--retry-ms", str(retry_ms)]
-        timeout = max(1.0, deadline - time.time()) if deadline is not None else None
+        # Leave time for subprocess.run to kill and reap the child before os._exit.
+        timeout = deadline - time.time() - SMOKE_REAP_GRACE_S if deadline is not None else None
+        if timeout is not None and timeout <= 0:
+            return _failed_leg("smoke", "timeout", "bridge smoke timed out (overall budget)", 2)
         try:
             rc = subprocess.run(argv, check=False, timeout=timeout).returncode
         except subprocess.TimeoutExpired:
@@ -1160,13 +1170,24 @@ def run_smoke_leg(instance_id: str, junit_path: Path, max_retries: int, retry_ms
 
         suite = JUnitSuite("smoke")
         try:
-            for row in ET.parse(report).iter("testcase"):
+            root = ET.parse(report).getroot()
+            for group in root.iter():
+                if group.tag not in {"testsuite", "testsuites"}:
+                    continue
+                for attr, tag in (("tests", "testcase"), ("failures", "failure"),
+                                  ("errors", "error"), ("skipped", "skipped")):
+                    if attr in group.attrib and int(group.attrib[attr]) != sum(1 for _ in group.iter(tag)):
+                        raise ValueError("inconsistent smoke report totals")
+            for row in root.iter("testcase"):
                 failure = row.find("failure")
                 if failure is None:
                     failure = row.find("error")
                 message = None if failure is None else (failure.text or failure.get("message") or "failed")
-                suite.cases.append(JUnitCase(row.attrib["name"], float(row.get("time", "0")),
-                                            message, row.find("skipped") is not None))
+                seconds = float(row.get("time", "0"))
+                if not 0 <= seconds < float("inf"):
+                    raise ValueError("invalid smoke duration")
+                suite.cases.append(JUnitCase(row.attrib["name"], seconds, message,
+                                            row.find("skipped") is not None))
         except (OSError, ET.ParseError, KeyError, ValueError):
             return _failed_leg("smoke", "results", f"missing or invalid smoke JUnit (exit {rc})", rc or 2)
     if not any(not case.skipped for case in suite.cases):
@@ -1239,13 +1260,17 @@ def _start_utf(send, mode: str, instance_id: str, init_timeout_ms: int | None,
         if isinstance(start, dict):
             err = start.get("error") or start.get("code") or _dig(start, "error")
         if err == "tests_running":
-            back = _dig(start, "retry_after_ms") or 1000
-            time.sleep(min(float(back) / 1000.0, 5.0))
+            back = _dig(start, "retry_after_ms")
+            try:
+                delay = float(back) if not isinstance(back, bool) else 0
+            except (TypeError, ValueError, OverflowError):
+                delay = 0
+            time.sleep(min(delay / 1000.0, 5.0) if 0 < delay < float("inf") else 1.0)
             continue
         if not _ok(start):
             return None, start
         job_id = _dig(start, "job_id")
-        if isinstance(job_id, (str, int)):
+        if type(job_id) is int or (isinstance(job_id, str) and job_id.strip()):
             return str(job_id), start
         return None, start
     return None, {"error": "tests_running (exhausted)"}
@@ -1309,12 +1334,20 @@ def _outcome_from_terminal(name: str, mode: str, terminal: dict[str, Any] | Any,
             return LegOutcome(name, "fail", blocking=blocking, detail=detail,
                               exit_code=1, junit_suite=suite)
 
+        def duration(payload: dict[str, Any]) -> float:
+            seconds = payload.get("durationSeconds", 0.0)
+            if type(seconds) not in (int, float) or not 0 <= seconds < float("inf"):
+                raise ValueError("invalid Unity test duration")
+            return float(seconds)
+
         try:
-            total, passed, failed, skipped = (
-                int(summary.get(key, 0) or 0) for key in ("total", "passed", "failed", "skipped")
-            )
+            counts = [summary.get(key) for key in ("total", "passed", "failed", "skipped")]
+            if any(type(count) is not int for count in counts):
+                return invalid_results("Unity test summary counts must be integers")
+            total, passed, failed, skipped = counts
             if min(total, passed, failed, skipped) < 0 or total != passed + failed + skipped:
                 return invalid_results("inconsistent Unity test summary counts")
+            duration(summary)
             rows = result.get("results") if isinstance(result, dict) else None
             if not isinstance(rows, list) or len(rows) != total:
                 return invalid_results("Unity test result rows do not match the complete summary")
@@ -1323,7 +1356,7 @@ def _outcome_from_terminal(name: str, mode: str, terminal: dict[str, Any] | Any,
                 if not isinstance(r, dict):
                     return invalid_results("invalid Unity test result row")
                 rname = str(r.get("fullName") or r.get("name") or f"{mode}.test")
-                rtime = float(r.get("durationSeconds", 0.0) or 0.0)
+                rtime = duration(r)
                 # NUnit ResultState can include a label/site, e.g. Skipped:Ignored.
                 state = str(r.get("state") or "").lower().split(":", 1)[0].split("(", 1)[0]
                 if state in ("failed", "error"):
@@ -1349,6 +1382,12 @@ def _outcome_from_terminal(name: str, mode: str, terminal: dict[str, Any] | Any,
                               junit_suite=suite)
         if status == "failed":
             return invalid_results(str(_dig(terminal, "error") or "test job failed"))
+        if _dig(terminal, "success") is False:
+            return invalid_results(_message(terminal) or "get_test_job failed")
+        # TestRunResult.Create uses Unknown when only per-test callbacks survived.
+        suite_state = str(summary.get("resultState", "Unknown"))
+        if suite_state.lower().split(":", 1)[0].split("(", 1)[0] not in ("passed", "unknown"):
+            return invalid_results(f"Unity test suite did not pass: {suite_state}")
         if passed == 0:
             return invalid_results("Unity did not execute any passing tests")
         return LegOutcome(name, "pass", blocking=blocking,
@@ -1578,7 +1617,7 @@ def main(argv: list[str] | None = None) -> int:
 
     def setup_failure(stage: str, detail: str, code: int = 2) -> int:
         print(f"::error:: {detail}", flush=True)
-        record_outcome(_failed_leg("setup", stage, detail, code), diagnostics=stage != "timeout")
+        record_outcome(_failed_leg("setup", stage, detail, code), diagnostics=stage not in {"timeout", "teardown"})
         return code
 
     def stop_owned_editor() -> bool:
@@ -1594,9 +1633,9 @@ def main(argv: list[str] | None = None) -> int:
         print("::warning:: Could not confirm editor shutdown. Preserving scratch scenes and registry.")
         return False
 
-    def do_teardown() -> None:
+    def do_teardown() -> bool:
         if not stop_owned_editor():
-            return
+            return False
         # Never remove an existing project asset or an entire directory.
         for scene in scratch_scenes:
             try:
@@ -1606,6 +1645,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"::warning:: Could not remove disposable scene {scene}")
         if owns_status_dir and (not args.keep_alive or handle is None):
             shutil.rmtree(status_dir, ignore_errors=True)
+        return True
 
     def _signal_handler(signum, frame):  # pragma: no cover - signal path
         do_teardown()
@@ -1721,8 +1761,11 @@ def main(argv: list[str] | None = None) -> int:
 
         # --- Smoke leg ---
         if "smoke" in legs:
-            record_outcome(run_smoke_leg(instance_id, junit_path, args.max_retries,
-                                          args.retry_ms, deadline=deadline))
+            smoke = run_smoke_leg(instance_id, junit_path, args.max_retries,
+                                  args.retry_ms, deadline=deadline)
+            record_outcome(smoke)
+            if smoke.exit_code == 2 and time.time() >= deadline - SMOKE_REAP_GRACE_S:
+                return setup_failure("timeout", "overall budget exhausted during bridge smoke")
 
         # --- EditMode leg ---
         if "editmode" in legs:
@@ -1754,10 +1797,6 @@ def main(argv: list[str] | None = None) -> int:
                 args.playmode_init_timeout, bool(args.strict_playmode), relaunch=relaunch,
                 before_retry=lambda: capture_diagnostics("playmode-before-retry")))
 
-        exit_code = aggregate_exit(outcomes)
-        _print_summary(outcomes, exit_code)
-        return exit_code
-
     except SystemExit as e:
         code = int(e.code) if isinstance(e.code, int) else 2
         if any(o.name == "setup" for o in outcomes):
@@ -1767,8 +1806,13 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         with state_lock:
             _watchdog_stop.set()
-        if not timed_out.is_set():
-            do_teardown()
+        stopped = timed_out.is_set() or do_teardown()
+
+    if not stopped:
+        return setup_failure("teardown", "could not confirm editor shutdown")
+    exit_code = aggregate_exit(outcomes)
+    _print_summary(outcomes, exit_code)
+    return exit_code
 
 
 if __name__ == "__main__":

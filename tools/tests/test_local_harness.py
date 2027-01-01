@@ -1106,3 +1106,57 @@ def test_uncertain_start_outcome_is_not_replayed():
     assert job_id is None
     assert "outcome unknown" in result["error"]
     send.assert_called_once()
+
+
+class TestTerminalValidation:
+    @staticmethod
+    def response():
+        rows = [{"fullName": "Fixture.Parameterized(1)", "state": "Passed", "durationSeconds": 0.1}
+                for _ in range(2)]
+        response = TestTerminalJUnit.terminal(rows, 2)
+        response["data"]["result"]["summary"].update(resultState="Passed", durationSeconds=0.2)
+        return response
+
+    @staticmethod
+    def check_failure(response):
+        outcome = lh._outcome_from_terminal("editmode", "EditMode", response, True)
+        assert outcome.status == "fail" and outcome.exit_code == 1
+        xml = lh.merge_junit([outcome.junit_suite]).getroot()
+        assert xml.find(".//testcase/failure") is not None
+        assert float(xml.get("time")) < float("inf")
+
+    @pytest.mark.parametrize("counts", [
+        {"total": 2.5, "passed": 2.5}, {"failed": False}, {"skipped": 0.1},
+    ])
+    def test_counts_are_integers_without_coercion(self, counts):
+        response = self.response()
+        response["data"]["result"]["summary"].update(counts)
+        self.check_failure(response)
+
+    @pytest.mark.parametrize("duration", ["NaN", float("nan"), float("inf"), -0.1, True])
+    @pytest.mark.parametrize("scope", ["summary", "row"])
+    def test_durations_must_be_finite_and_nonnegative(self, duration, scope):
+        response = self.response()
+        result = response["data"]["result"]
+        target = result["summary"] if scope == "summary" else result["results"][1]
+        target["durationSeconds"] = duration
+        self.check_failure(response)
+
+    @pytest.mark.parametrize("state", ["Failed:Error(Child)", "Failed", "Inconclusive", "Skipped:Ignored"])
+    def test_suite_state_can_fail_even_when_leaves_pass(self, state):
+        response = self.response()
+        response["data"]["result"]["summary"]["resultState"] = state
+        self.check_failure(response)
+
+    def test_failed_envelope_overrides_succeeded_job(self):
+        response = self.response()
+        response["success"] = False
+        self.check_failure(response)
+
+    @pytest.mark.parametrize("state", ["Passed", "Unknown"])
+    def test_duplicate_names_and_adaptor_fallback_keep_both_rows(self, state):
+        response = self.response()
+        response["data"]["result"]["summary"]["resultState"] = state
+        outcome = lh._outcome_from_terminal("editmode", "EditMode", response, True)
+        assert outcome.status == "pass" and outcome.exit_code == 0
+        assert len(outcome.junit_suite.cases) == 2

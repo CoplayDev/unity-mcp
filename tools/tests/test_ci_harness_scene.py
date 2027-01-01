@@ -329,3 +329,81 @@ sys.exit(h.main(["--no-warmup", "--overall-timeout", "1", "--legs", "smoke",
         assert root.find(".//testcase[@name='setup.timeout']/failure") is not None
         assert root.find(".//testcase[@name='smoke.pass']") is not None
         assert root.find(".//testcase[@name='stale.pass']") is None
+
+
+@pytest.mark.parametrize("delay", ["bad", -1, "NaN", True, 10**500])
+def test_invalid_busy_delay_is_bounded(monkeypatch, delay):
+    from unittest.mock import Mock
+
+    send = Mock(side_effect=[{"success": False, "error": "tests_running", "retry_after_ms": delay},
+                             {"success": True, "job_id": "job"}])
+    sleep = Mock()
+    monkeypatch.setattr(lh.time, "sleep", sleep)
+    assert lh._start_utf(send, "EditMode", "inst", None, 0, 0)[0] == "job"
+    sleep.assert_called_once_with(1.0)
+
+
+@pytest.mark.parametrize("identifier", [" ", "", True, False])
+def test_invalid_job_id_cannot_start_polling(identifier):
+    send = lambda *a, **kw: {"success": True, "job_id": identifier}
+    assert lh._start_utf(send, "EditMode", "inst", None, 0, 0)[0] is None
+
+
+@pytest.mark.parametrize("counts,duration", [
+    ('tests="7"', "1"), ('failures="1"', "1"), ('skipped="1"', "1"),
+    ('errors="1"', "1"), ('tests="1"', "NaN"), ('tests="1"', "-0.1"),
+])
+def test_invalid_smoke_report_cannot_pass(tmp_path, monkeypatch, counts, duration):
+    from types import SimpleNamespace
+
+    def run(argv, **kwargs):
+        report = Path(argv[argv.index("--junit") + 1])
+        report.write_text(f'<testsuites><testsuite {counts}><testcase name="one" time="{duration}"/>'
+                          '</testsuite></testsuites>')
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(lh.subprocess, "run", run)
+    assert lh.run_smoke_leg("id", tmp_path / "smoke.xml", 0, 0).exit_code == 2
+
+
+def test_smoke_reaps_its_child_before_the_watchdog(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(lh.time, "time", lambda: 10.0)
+    run = Mock(side_effect=lh.subprocess.TimeoutExpired("smoke", 0.5))
+    monkeypatch.setattr(lh.subprocess, "run", run)
+    assert lh.run_smoke_leg("id", tmp_path / "smoke.xml", 0, 0, deadline=10.5).exit_code == 2
+    assert 0 < run.call_args.kwargs["timeout"] < 0.5
+    assert lh.run_smoke_leg("id", tmp_path / "smoke.xml", 0, 0, deadline=10).exit_code == 2
+    run.assert_called_once()
+
+
+def test_junit_keeps_diagnostics_parseable_with_xml_control_characters():
+    import xml.etree.ElementTree as ET
+
+    suite = lh.JUnitSuite("edit", [lh.JUnitCase("one\x00", failure="bad\x1b[1m\n中文")])
+    root = ET.fromstring(ET.tostring(lh.merge_junit([suite]).getroot()))
+    assert root.find(".//testcase").get("name").startswith("one")
+    assert "中文" in root.findtext(".//failure")
+
+
+@pytest.mark.parametrize("stop", [False, OSError("could not stop")])
+def test_unconfirmed_final_shutdown_cannot_report_success(tmp_path, monkeypatch, stop):
+    from unittest.mock import Mock
+    import xml.etree.ElementTree as ET
+
+    launcher = Mock()
+    launcher.teardown.side_effect = [stop]
+    launcher.tail_log.return_value = ""
+    monkeypatch.setattr(lh, "make_launcher", lambda args: launcher)
+    monkeypatch.setattr(lh.signal, "signal", Mock())
+    monkeypatch.setenv("UNITY_MCP_STATUS_DIR", "original")
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", "original")
+    monkeypatch.setattr(lh, "wait_for_ready", lambda *args: lh.ReadyInfo(6401, "instance", "status"))
+    monkeypatch.setattr(lh, "compile_probe", lambda *args: True)
+    monkeypatch.setattr(lh, "run_smoke_leg", lambda *a, **kw: lh.LegOutcome(
+        "smoke", "pass", True, junit_suite=lh.JUnitSuite("smoke", [lh.JUnitCase("smoke.pass")])))
+    assert lh.main(["--no-warmup", "--legs", "smoke", "--junit", str(tmp_path / "smoke.xml"),
+                    "--status-dir", str(tmp_path / "status")]) == 2
+    launcher.teardown.assert_called_once()
+    assert ET.parse(tmp_path / "junit-all.xml").find(".//testcase[@name='setup.teardown']/failure") is not None
