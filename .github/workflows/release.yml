@@ -135,8 +135,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BRANCH="release/v${NEW_VERSION}"
-          echo "name=$BRANCH" >> "$GITHUB_OUTPUT"
+          # A retry must not replace a branch left for review by a previous attempt.
+          BRANCH="release/v${NEW_VERSION}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
           git config user.name "GitHub Actions"
           git config user.email "actions@github.com"
@@ -150,8 +150,19 @@ jobs:
 
           python3 tools/verify_release.py bump "$CANDIDATE_SHA" "$NEW_VERSION"
           python3 tools/verify_release.py branches "$CANDIDATE_SHA" "$GITHUB_SHA"
-          git push origin "$BRANCH"
-          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          # An empty lease requires a new ref. Git still exits zero for an
+          # identical existing tip, so also require the new-ref status (*).
+          REF="refs/heads/$BRANCH"
+          PUSH=$(git push --porcelain --no-follow-tags --force-with-lease="$REF:" origin "HEAD:$REF")
+          echo "$PUSH"
+          if ! grep -q '^\*' <<< "$PUSH"; then
+            echo "::error::Did not create a new release branch at $REF."
+            exit 1
+          fi
+          HEAD_SHA=$(git rev-parse HEAD)
+          echo "Created $BRANCH at $HEAD_SHA"
+          echo "name=$BRANCH" >> "$GITHUB_OUTPUT"
+          echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Create PR for version bump into main
         id: bump_pr

@@ -25,8 +25,8 @@ Check whether the desired tag already exists before dispatch. After a release th
 
 ## What the workflow verifies
 
-1. The candidate job records the beta SHA and the main SHA at dispatch. Both test suites check out that beta SHA.
-2. The workflow checks that the branches still match and that the candidate includes the dispatch commit. It prepares `release/vX.Y.Z` from the tested SHA. The only permitted changes are version values in `MCPForUnity/package.json`, `manifest.json`, `Server/pyproject.toml`, `Server/uv.lock` and any existing server source URL pins in `Server/README.md`. Duplicate JSON keys in either manifest stop the release.
+1. GitHub records the `main` SHA at dispatch. When the candidate job runs, it reads the current `beta` SHA once. Both test suites check out that beta SHA.
+2. The workflow checks that the branches still match and that the candidate includes the dispatch commit. It creates `release/vX.Y.Z-<run-id>-<attempt>` from the tested SHA. A new dispatch or rerun gets a new branch. The only permitted changes are version values in `MCPForUnity/package.json`, `manifest.json`, `Server/pyproject.toml`, `Server/uv.lock` and any existing server source URL pins in `Server/README.md`. Duplicate JSON keys in either manifest stop the release.
 3. While GitHub reports `BLOCKED` or `UNKNOWN`, the workflow waits up to 30 minutes for checks and approvals. Only `CLEAN` or `HAS_HOOKS` allow promotion. An `UNSTABLE` result stops the run before any merge request.
 4. The workflow rechecks both branches and requests one immediate merge of the verified PR head into `main`. It checks the returned commit's two parents and file tree before creating the annotated tag.
 5. Docker, PyPI and MCPB jobs build from the verified merge SHA. The workflow also opens a PR to sync `main` back into `beta` and dispatches the release notes update.
@@ -46,7 +46,8 @@ A push to `beta` touching `Server/` or `MCPForUnity/` starts the beta release pi
 
 Allow merge commits and configure branch protection so the automation can merge once required checks and approvals are satisfied. The promotion PR requires a direct merge after those checks. It never schedules auto-merge or joins a merge queue. The separate post-release sync PR can use auto-merge when enabled.
 
-- **A branch moved or the promotion PR timed out.** Check for an open release PR or leftover branch. Resolve the blocking checks or approvals, review any new commits and start a fresh release from `main`.
+- **The run stopped before promotion.** Inspect the previous attempt's PR, branch, `main` and tag. If the PR merged or the tag exists, follow the recovery steps below. Otherwise, close any superseded promotion PR without merging it. Resolve blocking checks and review any branch changes before starting a fresh release from `main`. The new PR needs its own checks and approvals.
+- **A temporary branch remains.** Failed attempts leave their branches for review, including when a push succeeded before PR creation. A retry can proceed without deleting them. To retire an obsolete branch, verify that no open PR uses it and its tip still matches the exact SHA logged by the original attempt. Delete only that ref with a lease on the reviewed SHA. If the SHA is missing or changed, leave the branch for manual review.
 - **A check failed after the PR merged.** Inspect the actual merge, both branch tips and existing tags before retrying. Reconcile any unexpected changes through review and run the gates again. Avoid tagging a later `main` tip by hand.
 - **A tag or artifact already exists.** Compare its commit and version to the intended release and recover the failed publication step. Preserve published versions and existing tags.
 - **The sync PR conflicts.** Check the publication jobs separately. Resolve the sync PR into `beta` before starting the next release.

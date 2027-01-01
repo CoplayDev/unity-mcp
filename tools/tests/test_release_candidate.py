@@ -1,6 +1,7 @@
-"""Offline release checks. No branch, tag or remote is modified."""
+"""Offline release checks. Git writes are confined to disposable test repositories."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,7 +15,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import verify_release as release  # noqa: E402
 
 
-def jobs(name):
+def jobs(name: str) -> dict:
     return yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))["jobs"]
 
 
@@ -165,6 +166,69 @@ def test_lockfile_crlf_is_preserved(bump_files):
     after[path] += "\r\n"
     with pytest.raises(ValueError, match="uv.lock"):
         release.check_bump("candidate", "1.0.1")
+
+
+@pytest.mark.parametrize(("run_id", "attempt", "occupied"), [
+    ("10", "2", None),  # Retry the same workflow run.
+    ("11", "1", None),  # Start a fresh dispatch for the same version.
+    ("10", "2", "HEAD"),  # An identical tip is still someone else's branch.
+    ("10", "2", "HEAD^"),  # A plain push could fast-forward this ref.
+])
+def test_release_retry_owns_only_a_new_branch(
+    tmp_path: Path, run_id: str, attempt: str, occupied: str | None,
+) -> None:
+    bash = shutil.which("bash")
+    if not bash or sys.platform == "win32":
+        pytest.skip("the release job runs on Ubuntu with bash")
+    steps = jobs("release.yml")["bump"]["steps"]
+    bump = next(step["run"] for step in steps if step.get("id") == "bump_branch")
+    expected = f"release/v1.2.3-{run_id}-{attempt}"
+    output = tmp_path / "outputs"
+    env = {
+        "HOME": str(tmp_path), "PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ALLOW_PROTOCOL": "file", "GITHUB_RUN_ID": run_id, "GITHUB_RUN_ATTEMPT": attempt,
+        "GITHUB_OUTPUT": str(output), "NEW_VERSION": "1.2.3", "GITHUB_SHA": "base",
+        "CANDIDATE_SHA": "tested", "EXPECTED": expected, "OCCUPIED": occupied or "",
+    }
+    # Only the version and base checks are stubbed. The old release ref is left
+    # in place, as it would be after a timeout or an interrupted PR creation.
+    setup = r"""
+    set -euo pipefail
+    git init -q --bare origin.git
+    git init -q work
+    cd work
+    git remote add origin ../origin.git
+    git config user.name Fixture
+    git config user.email fixture@example.invalid
+    mkdir MCPForUnity Server
+    touch MCPForUnity/package.json manifest.json Server/{pyproject.toml,uv.lock,README.md}
+    git add .
+    git commit -qm old
+    git branch prior-attempt
+    git push -q origin HEAD:refs/heads/release/v1.2.3-10-1
+    git commit -q --allow-empty -m tested
+    if [[ -n "$OCCUPIED" ]]; then git push -q origin "$OCCUPIED:refs/heads/$EXPECTED"; fi
+    if [[ -z "$OCCUPIED" ]]; then echo '{"version":"1.2.3"}' > manifest.json; fi
+    python3() { :; }
+    """
+    result = subprocess.run([bash, "-c", setup + bump], cwd=tmp_path, env=env,
+                            text=True, capture_output=True, timeout=15)
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=tmp_path / "work", env=env, text=True).strip()
+
+    refs = {ref: sha for sha, ref in (line.split() for line in git("ls-remote", "--heads", "origin").splitlines())}
+    assert refs == {
+        "refs/heads/release/v1.2.3-10-1": git("rev-parse", "prior-attempt"),
+        f"refs/heads/{expected}": git("rev-parse", occupied or "HEAD"),
+    }
+    if occupied:
+        assert result.returncode != 0
+        assert not output.exists() or "head=" not in output.read_text()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert json.loads(git("show", "HEAD:manifest.json")) == {"version": "1.2.3"}
+        assert output.read_text().splitlines() == [f"name={expected}", f"head={git('rev-parse', 'HEAD')}"]
 
 
 @pytest.mark.parametrize("scenario", [
