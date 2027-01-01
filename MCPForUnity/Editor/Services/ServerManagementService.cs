@@ -434,30 +434,24 @@ namespace MCPForUnity.Editor.Services
             if (string.IsNullOrEmpty(project) || project == "default") return false;
 
             var ports = ProjectIdentityUtility.GetLocalSessionPorts();
-            // An editor upgraded during a domain reload has session IDs but no port list.
-            if (ports.Length == 0)
-            {
-                var legacy = HttpEndpointUtility.GetLocalOrigin(EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerOrigin, ""));
-                if (legacy == null) return false;
-                ports = new[] { legacy.Port };
-            }
+            // A session registered before a package upgrade may predate the port list.
+            var legacy = HttpEndpointUtility.GetLocalOrigin(EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerOrigin, ""));
+            if (legacy != null && !ports.Contains(legacy.Port)
+                && !string.IsNullOrEmpty(ProjectIdentityUtility.GetLocalSessionId(legacy)))
+                ports = ports.Append(legacy.Port).ToArray();
+            if (ports.Length == 0) return false;
 
-            // Share the HTTP wait budget. Process verification can itself take over
-            // 500 ms on Windows and must not prevent an otherwise valid notification.
-            var wait = new System.Diagnostics.Stopwatch();
+            // One unresponsive listener must not consume the other notifications' time.
+            int timeoutMs = Math.Max(1, 500 / ports.Length);
             bool notified = false;
             foreach (int port in ports)
             {
-                int remaining = 500 - (int)wait.ElapsedMilliseconds;
-                if (remaining <= 0) break;
                 string key = TrackingFor(port).originKey;
                 var origin = HttpEndpointUtility.GetLocalOrigin(EditorPrefs.GetString(key, ""));
                 if (origin?.Port != port) continue;
                 string session = ProjectIdentityUtility.GetLocalSessionId(origin);
                 if (string.IsNullOrEmpty(session) || !TryVerifyLaunch(origin, out var launch)) continue;
-                wait.Start();
-                notified |= NotifyQuit(origin, launch.token, project, session, remaining);
-                wait.Stop();
+                notified |= NotifyQuit(origin, launch.token, project, session, timeoutMs);
             }
             return notified;
         }
