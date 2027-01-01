@@ -358,7 +358,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             string uvxDevFlags = AssetPathUtility.GetUvxDevFlags();
             var serverTransport = HttpEndpointUtility.GetCurrentServerTransport();
             bool allowInsecureRemoteHttp = HttpEndpointUtility.AllowInsecureRemoteHttp();
-            string apiKey = EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty);
+            string apiKey = HttpEndpointUtility.GetRemoteApiKey();
 
             // Compute pathPrepend on main thread
             string pathPrepend = null;

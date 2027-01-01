@@ -76,7 +76,7 @@ namespace MCPForUnity.Editor.Helpers
                 RemoteRpcUrl = HttpEndpointUtility.GetRemoteMcpRpcUrl(),
                 RpcUrl = HttpEndpointUtility.GetMcpRpcUrl(),
                 AllowInsecureRemoteHttp = HttpEndpointUtility.AllowInsecureRemoteHttp(),
-                ApiKey = EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty),
+                ApiKey = HttpEndpointUtility.GetRemoteApiKey(),
                 SourceOverride = EditorPrefs.GetString(EditorPrefKeys.GitUrlOverride, string.Empty),
                 ProjectDirOverride = EditorPrefs.GetString(EditorPrefKeys.ClientProjectDirOverride, string.Empty),
                 UnityProjectDir = projectDir,

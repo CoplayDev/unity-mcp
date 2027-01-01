@@ -145,13 +145,13 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             else
             {
                 // Back-compat: if scope pref isn't set yet, infer from current URL.
-                string scope = EditorPrefs.GetString(EditorPrefKeys.HttpTransportScope, string.Empty);
+                string scope = EditorConfigurationCache.Instance.HttpTransportScope;
                 if (string.IsNullOrEmpty(scope))
                 {
                     scope = MCPServiceLocator.Server.IsLocalUrl() ? "local" : "remote";
                     try
                     {
-                        EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, scope);
+                        EditorConfigurationCache.Instance.SetHttpTransportScope(scope);
                     }
                     catch
                     {
@@ -175,7 +175,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             // Initialize API key field
             if (apiKeyField != null)
             {
-                apiKeyField.value = EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty);
+                apiKeyField.value = HttpEndpointUtility.GetRemoteApiKey();
                 apiKeyField.tooltip = "API key for remote-hosted MCP server authentication";
                 apiKeyField.isPasswordField = true;
                 apiKeyField.maskChar = '*';
@@ -333,6 +333,11 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             }
 
             HttpEndpointUtility.SaveBaseUrl(httpUrlField.text);
+            if (HttpEndpointUtility.IsRemoteScope())
+            {
+                apiKeyField?.SetValueWithoutNotify(HttpEndpointUtility.GetRemoteApiKey());
+                UpdateConnectionStatus();
+            }
             // Update displayed value to normalized form without re-triggering callbacks/caret jumps.
             httpUrlField.SetValueWithoutNotify(HttpEndpointUtility.GetBaseUrl());
             // Invalidate cached login URL so it is re-fetched for the new base URL.
@@ -454,7 +459,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                     bool httpRemoteSelected = transportDropdown != null
                         && (TransportProtocol)transportDropdown.value == TransportProtocol.HTTPRemote;
                     bool httpRemoteNeedsKey = httpRemoteSelected
-                        && string.IsNullOrEmpty(EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty));
+                        && string.IsNullOrEmpty(HttpEndpointUtility.GetRemoteApiKey());
                     string remoteUrlError = null;
                     bool remoteUrlAllowed = !httpRemoteSelected
                         || HttpEndpointUtility.IsCurrentRemoteUrlAllowed(out remoteUrlError);
@@ -1081,10 +1086,12 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             }
 
             string apiKey = apiKeyField.text?.Trim() ?? string.Empty;
-            string existingKey = EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty);
+            string existingKey = HttpEndpointUtility.GetRemoteApiKey();
 
             if (apiKey != existingKey)
             {
+                // Pin an inherited URL before saving a project credential.
+                HttpEndpointUtility.SaveRemoteBaseUrl(HttpEndpointUtility.GetRemoteBaseUrl());
                 EditorPrefs.SetString(EditorPrefKeys.ApiKey, apiKey);
                 OnManualConfigUpdateRequested?.Invoke();
                 UpdateConnectionStatus();

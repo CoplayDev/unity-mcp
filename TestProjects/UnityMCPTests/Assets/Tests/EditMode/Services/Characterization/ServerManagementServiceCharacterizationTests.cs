@@ -22,9 +22,7 @@ namespace MCPForUnityTests.Editor.Services.Characterization
     {
         private ServerManagementService _service;
         private bool _savedUseHttpTransport;
-        private string _savedHttpUrl;
-        private string _savedHttpRemoteUrl;
-        private string _savedHttpTransportScope;
+        private readonly System.Collections.Generic.Dictionary<string, string> _httpSettings = new();
         private bool _savedAllowLanHttpBind;
         private bool _savedAllowInsecureRemoteHttp;
         private bool _savedLaunchConfirmed;
@@ -36,9 +34,9 @@ namespace MCPForUnityTests.Editor.Services.Characterization
             // Save current settings
             _savedLaunchConfirmed = EditorPrefs.GetBool(EditorPrefKeys.HttpServerLaunchConfirmed, false);
             _savedUseHttpTransport = EditorPrefs.GetBool(EditorPrefKeys.UseHttpTransport, true);
-            _savedHttpUrl = EditorPrefs.GetString(EditorPrefKeys.HttpBaseUrl, string.Empty);
-            _savedHttpRemoteUrl = EditorPrefs.GetString(EditorPrefKeys.HttpRemoteBaseUrl, string.Empty);
-            _savedHttpTransportScope = EditorPrefs.GetString(EditorPrefKeys.HttpTransportScope, string.Empty);
+            foreach (string key in new[] { EditorPrefKeys.HttpBaseUrl, EditorPrefKeys.HttpRemoteBaseUrl,
+                EditorPrefKeys.HttpTransportScope, EditorPrefKeys.ApiKey })
+                _httpSettings[key] = EditorPrefs.HasKey(key) ? EditorPrefs.GetString(key) : null;
             _savedAllowLanHttpBind = EditorPrefs.GetBool(EditorPrefKeys.AllowLanHttpBind, false);
             _savedAllowInsecureRemoteHttp = EditorPrefs.GetBool(EditorPrefKeys.AllowInsecureRemoteHttp, false);
         }
@@ -48,29 +46,10 @@ namespace MCPForUnityTests.Editor.Services.Characterization
         {
             // Restore settings
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, _savedUseHttpTransport);
-            if (!string.IsNullOrEmpty(_savedHttpUrl))
+            foreach (var pair in _httpSettings)
             {
-                EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, _savedHttpUrl);
-            }
-            else
-            {
-                EditorPrefs.DeleteKey(EditorPrefKeys.HttpBaseUrl);
-            }
-            if (!string.IsNullOrEmpty(_savedHttpRemoteUrl))
-            {
-                EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, _savedHttpRemoteUrl);
-            }
-            else
-            {
-                EditorPrefs.DeleteKey(EditorPrefKeys.HttpRemoteBaseUrl);
-            }
-            if (!string.IsNullOrEmpty(_savedHttpTransportScope))
-            {
-                EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, _savedHttpTransportScope);
-            }
-            else
-            {
-                EditorPrefs.DeleteKey(EditorPrefKeys.HttpTransportScope);
+                if (pair.Value == null) EditorPrefs.DeleteKey(pair.Key);
+                else EditorPrefs.SetString(pair.Key, pair.Value);
             }
             EditorPrefs.SetBool(EditorPrefKeys.AllowLanHttpBind, _savedAllowLanHttpBind);
             EditorPrefs.SetBool(EditorPrefKeys.AllowInsecureRemoteHttp, _savedAllowInsecureRemoteHttp);

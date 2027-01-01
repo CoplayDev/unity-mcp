@@ -84,12 +84,11 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             _projectName = ProjectIdentityUtility.GetProjectName();
             _projectHash = ProjectIdentityUtility.GetProjectHash();
             _unityVersion = Application.unityVersion;
-            _apiKey = HttpEndpointUtility.IsRemoteScope()
-                ? EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty)
-                : string.Empty;
+            bool remote = HttpEndpointUtility.IsRemoteScope();
+            string baseUrl = HttpEndpointUtility.GetBaseUrl();
+            string apiKey = remote ? HttpEndpointUtility.GetRemoteApiKey() : string.Empty;
 
-            if (HttpEndpointUtility.IsRemoteScope()
-                && !HttpEndpointUtility.IsCurrentRemoteUrlAllowed(out string remoteUrlError))
+            if (remote && !HttpEndpointUtility.IsRemoteUrlAllowed(baseUrl, out string remoteUrlError))
             {
                 string message = remoteUrlError ?? "HTTP Remote URL is not allowed by current security settings.";
                 _state = TransportState.Disconnected(TransportDisplayName, message);
@@ -115,9 +114,9 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             await StopAsync();
 
             _lifecycleCts = new CancellationTokenSource();
-            string baseUrl = HttpEndpointUtility.GetBaseUrl();
+            _apiKey = apiKey;
             _endpointUri = BuildWebSocketUri(baseUrl);
-            _localOrigin = HttpEndpointUtility.IsRemoteScope() ? null : HttpEndpointUtility.GetLocalOrigin(baseUrl);
+            _localOrigin = remote ? null : HttpEndpointUtility.GetLocalOrigin(baseUrl);
             _sessionId = null;
 
             if (!await EstablishConnectionAsync(_lifecycleCts.Token))

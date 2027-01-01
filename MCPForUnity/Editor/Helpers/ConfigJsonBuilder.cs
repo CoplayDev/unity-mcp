@@ -79,7 +79,7 @@ namespace MCPForUnity.Editor.Helpers
                 // Only include API key header for remote-hosted mode
                 if (context?.Remote ?? HttpEndpointUtility.IsRemoteScope())
                 {
-                    string apiKey = context?.ApiKey ?? EditorPrefs.GetString(EditorPrefKeys.ApiKey, string.Empty);
+                    string apiKey = context?.ApiKey ?? HttpEndpointUtility.GetRemoteApiKey();
                     if (!string.IsNullOrEmpty(apiKey))
                     {
                         var headers = new JObject { [AuthConstants.ApiKeyHeader] = apiKey };

@@ -1,3 +1,5 @@
+using MCPForUnity.Editor.Helpers;
+
 namespace MCPForUnity.Editor.Constants
 {
     /// <summary>
@@ -7,7 +9,8 @@ namespace MCPForUnity.Editor.Constants
     internal static class EditorPrefKeys
     {
         internal const string UseHttpTransport = "MCPForUnity.UseHttpTransport";
-        internal const string HttpTransportScope = "MCPForUnity.HttpTransportScope"; // "local" | "remote"
+        internal const string LegacyHttpTransportScope = "MCPForUnity.HttpTransportScope"; // "local" | "remote"
+        internal static string HttpTransportScope => ProjectIdentityUtility.GetProjectScopedKey(LegacyHttpTransportScope);
         internal const string LastLocalHttpServerPid = "MCPForUnity.LocalHttpServer.LastPid";
         internal const string LastLocalHttpServerPort = "MCPForUnity.LocalHttpServer.LastPort";
         internal const string LastLocalHttpServerStartedUtc = "MCPForUnity.LocalHttpServer.LastStartedUtc";
@@ -24,8 +27,10 @@ namespace MCPForUnity.Editor.Constants
         internal const string ClaudeCliPathOverride = "MCPForUnity.ClaudeCliPath";
         internal const string ClientProjectDirOverride = "MCPForUnity.ClientProjectDir";
 
-        internal const string HttpBaseUrl = "MCPForUnity.HttpUrl";
-        internal const string HttpRemoteBaseUrl = "MCPForUnity.HttpRemoteUrl";
+        internal const string LegacyHttpBaseUrl = "MCPForUnity.HttpUrl";
+        internal static string HttpBaseUrl => ProjectIdentityUtility.GetProjectScopedKey(LegacyHttpBaseUrl);
+        internal const string LegacyHttpRemoteBaseUrl = "MCPForUnity.HttpRemoteUrl";
+        internal static string HttpRemoteBaseUrl => ProjectIdentityUtility.GetProjectScopedKey(LegacyHttpRemoteBaseUrl);
         internal const string SessionId = "MCPForUnity.SessionId";
         internal const string WebSocketUrlOverride = "MCPForUnity.WebSocketUrl";
         internal const string GitUrlOverride = "MCPForUnity.GitUrlOverride";
@@ -65,7 +70,8 @@ namespace MCPForUnity.Editor.Constants
         internal const string TelemetryDisabled = "MCPForUnity.TelemetryDisabled";
         internal const string CustomerUuid = "MCPForUnity.CustomerUUID";
 
-        internal const string ApiKey = "MCPForUnity.ApiKey";
+        internal const string LegacyApiKey = "MCPForUnity.ApiKey";
+        internal static string ApiKey => ProjectIdentityUtility.GetProjectScopedKey(LegacyApiKey);
 
         internal const string AutoStartOnLoad = "MCPForUnity.AutoStartOnLoad";
         internal const string HttpServerLaunchConfirmed = "MCPForUnity.HttpServerLaunchConfirmed";

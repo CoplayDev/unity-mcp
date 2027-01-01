@@ -57,9 +57,6 @@ namespace MCPForUnity.Editor.Windows
             { EditorPrefKeys.EditorWindowActivePanel, EditorPrefType.String },
             { EditorPrefKeys.ClaudeCliPathOverride, EditorPrefType.String },
             { EditorPrefKeys.UvxPathOverride, EditorPrefType.String },
-            { EditorPrefKeys.HttpBaseUrl, EditorPrefType.String },
-            { EditorPrefKeys.HttpRemoteBaseUrl, EditorPrefType.String },
-            { EditorPrefKeys.HttpTransportScope, EditorPrefType.String },
             { EditorPrefKeys.SessionId, EditorPrefType.String },
             { EditorPrefKeys.WebSocketUrlOverride, EditorPrefType.String },
             { EditorPrefKeys.GitUrlOverride, EditorPrefType.String },
@@ -168,13 +165,20 @@ namespace MCPForUnity.Editor.Windows
         private void LoadKnownMcpKeys()
         {
             knownMcpKeys.Clear();
+            foreach (var key in new[] { EditorPrefKeys.HttpBaseUrl, EditorPrefKeys.HttpRemoteBaseUrl, EditorPrefKeys.HttpTransportScope })
+            {
+                knownMcpKeys.Add(key);
+                knownPrefTypes[key] = EditorPrefType.String;
+            }
             var fields = typeof(EditorPrefKeys).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
 
             foreach (var field in fields)
             {
                 if (field.IsLiteral && !field.IsInitOnly)
                 {
-                    knownMcpKeys.Add(field.GetValue(null).ToString());
+                    string key = field.GetValue(null).ToString();
+                    if (key != EditorPrefKeys.LegacyApiKey && key != EditorPrefKeys.LastLocalHttpServerInstanceToken)
+                        knownMcpKeys.Add(key);
                 }
             }
         }
@@ -330,6 +334,16 @@ namespace MCPForUnity.Editor.Windows
 
             // Buttons
             var saveButton = itemElement.Q<Button>("save-button");
+
+            // Raw edits bypass endpoint normalization, cache updates and credential clearing.
+            if (item.Key == EditorPrefKeys.HttpBaseUrl || item.Key == EditorPrefKeys.HttpRemoteBaseUrl
+                || item.Key == EditorPrefKeys.HttpTransportScope || item.Key == EditorPrefKeys.LegacyHttpBaseUrl
+                || item.Key == EditorPrefKeys.LegacyHttpRemoteBaseUrl || item.Key == EditorPrefKeys.LegacyHttpTransportScope)
+            {
+                itemElement.tooltip = "Edit HTTP settings in the Connect tab.";
+                itemElement.SetEnabled(false);
+                return itemElement;
+            }
 
             // Style unset items
             if (item.IsUnset)

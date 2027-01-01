@@ -22,7 +22,7 @@ namespace MCPForUnityTests.Editor.Services.Server
             _builder = new ServerCommandBuilder();
             // Save current settings
             _savedUseHttpTransport = EditorPrefs.GetBool(EditorPrefKeys.UseHttpTransport, true);
-            _savedHttpUrl = EditorPrefs.GetString(EditorPrefKeys.HttpBaseUrl, string.Empty);
+            _savedHttpUrl = EditorPrefs.HasKey(EditorPrefKeys.HttpBaseUrl) ? EditorPrefs.GetString(EditorPrefKeys.HttpBaseUrl) : null;
         }
 
         [TearDown]
@@ -30,7 +30,7 @@ namespace MCPForUnityTests.Editor.Services.Server
         {
             // Restore settings
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, _savedUseHttpTransport);
-            if (!string.IsNullOrEmpty(_savedHttpUrl))
+            if (_savedHttpUrl != null)
             {
                 EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, _savedHttpUrl);
             }

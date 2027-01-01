@@ -17,10 +17,23 @@ namespace MCPForUnity.Editor.Helpers
     /// </summary>
     public static class HttpEndpointUtility
     {
-        private const string LocalPrefKey = EditorPrefKeys.HttpBaseUrl;
-        private const string RemotePrefKey = EditorPrefKeys.HttpRemoteBaseUrl;
         private const string DefaultLocalBaseUrl = "http://127.0.0.1:8080";
         private const string DefaultRemoteBaseUrl = "";
+
+        // Older versions stored these per user. A saved empty value must mask that fallback.
+        internal static string ReadPreference(string projectKey, string legacyKey) =>
+            EditorPrefs.HasKey(projectKey) ? EditorPrefs.GetString(projectKey) : EditorPrefs.GetString(legacyKey, "");
+
+        internal static string GetRemoteApiKey()
+        {
+            if (EditorPrefs.HasKey(EditorPrefKeys.ApiKey))
+                return EditorPrefs.GetString(EditorPrefKeys.ApiKey);
+
+            // Never send a legacy credential to a different project's endpoint.
+            string legacyUrl = NormalizeRemoteBaseUrl(EditorPrefs.GetString(EditorPrefKeys.LegacyHttpRemoteBaseUrl, ""));
+            return legacyUrl.Length > 0 && legacyUrl == GetRemoteBaseUrl()
+                ? EditorPrefs.GetString(EditorPrefKeys.LegacyApiKey, "") : "";
+        }
 
         /// <summary>
         /// Returns the normalized base URL for the currently active HTTP scope.
@@ -51,7 +64,7 @@ namespace MCPForUnity.Editor.Helpers
         /// </summary>
         public static string GetLocalBaseUrl()
         {
-            string stored = EditorPrefs.GetString(LocalPrefKey, DefaultLocalBaseUrl);
+            string stored = ReadPreference(EditorPrefKeys.HttpBaseUrl, EditorPrefKeys.LegacyHttpBaseUrl);
             return NormalizeBaseUrl(stored, DefaultLocalBaseUrl, remoteScope: false);
         }
 
@@ -61,7 +74,7 @@ namespace MCPForUnity.Editor.Helpers
         public static void SaveLocalBaseUrl(string userValue)
         {
             string normalized = NormalizeBaseUrl(userValue, DefaultLocalBaseUrl, remoteScope: false);
-            EditorPrefs.SetString(LocalPrefKey, normalized);
+            EditorConfigurationCache.Instance.SetHttpBaseUrl(normalized);
         }
 
         /// <summary>
@@ -70,26 +83,15 @@ namespace MCPForUnity.Editor.Helpers
         /// </summary>
         public static string GetRemoteBaseUrl()
         {
-            string stored = EditorPrefs.GetString(RemotePrefKey, DefaultRemoteBaseUrl);
-            if (string.IsNullOrWhiteSpace(stored))
-            {
-                return DefaultRemoteBaseUrl;
-            }
-            return NormalizeBaseUrl(stored, DefaultRemoteBaseUrl, remoteScope: true);
+            return NormalizeRemoteBaseUrl(ReadPreference(EditorPrefKeys.HttpRemoteBaseUrl, EditorPrefKeys.LegacyHttpRemoteBaseUrl));
         }
 
-        /// <summary>
-        /// Saves a user-provided URL to the remote HTTP pref.
-        /// </summary>
+        internal static string NormalizeRemoteBaseUrl(string value) =>
+            NormalizeBaseUrl(value, DefaultRemoteBaseUrl, remoteScope: true);
+
         public static void SaveRemoteBaseUrl(string userValue)
         {
-            if (string.IsNullOrWhiteSpace(userValue))
-            {
-                EditorPrefs.SetString(RemotePrefKey, DefaultRemoteBaseUrl);
-                return;
-            }
-            string normalized = NormalizeBaseUrl(userValue, DefaultRemoteBaseUrl, remoteScope: true);
-            EditorPrefs.SetString(RemotePrefKey, normalized);
+            EditorConfigurationCache.Instance.SetHttpRemoteBaseUrl(NormalizeRemoteBaseUrl(userValue));
         }
 
         /// <summary>

@@ -16,6 +16,19 @@ namespace MCPForUnity.Editor.Services.Server
     /// </summary>
     public class PidFileManager : IPidFileManager
     {
+        // Editors sharing a listener need the same handshake, even across projects.
+        private readonly string _suffix = "";
+
+        public PidFileManager() { }
+
+        internal PidFileManager(int port) => _suffix = $".{port}";
+
+        internal string OriginKey => EditorPrefKeys.LastLocalHttpServerOrigin + _suffix;
+
+        internal bool HasLaunchRecord => EditorPrefs.HasKey(OriginKey)
+            || EditorPrefs.HasKey(EditorPrefKeys.LastLocalHttpServerPidFilePath + _suffix)
+            || EditorPrefs.HasKey(EditorPrefKeys.LastLocalHttpServerInstanceToken + _suffix);
+
         /// <inheritdoc/>
         public string GetPidDirectory()
         {
@@ -117,7 +130,7 @@ namespace MCPForUnity.Editor.Services.Server
             {
                 if (!string.IsNullOrEmpty(pidFilePath))
                 {
-                    EditorPrefs.SetString(EditorPrefKeys.LastLocalHttpServerPidFilePath, pidFilePath);
+                    EditorPrefs.SetString(EditorPrefKeys.LastLocalHttpServerPidFilePath + _suffix, pidFilePath);
                 }
             }
             catch { }
@@ -126,7 +139,7 @@ namespace MCPForUnity.Editor.Services.Server
             {
                 if (!string.IsNullOrEmpty(instanceToken))
                 {
-                    EditorPrefs.SetString(EditorPrefKeys.LastLocalHttpServerInstanceToken, instanceToken);
+                    EditorPrefs.SetString(EditorPrefKeys.LastLocalHttpServerInstanceToken + _suffix, instanceToken);
                 }
             }
             catch { }
@@ -139,8 +152,8 @@ namespace MCPForUnity.Editor.Services.Server
             instanceToken = null;
             try
             {
-                pidFilePath = EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerPidFilePath, string.Empty);
-                instanceToken = EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerInstanceToken, string.Empty);
+                pidFilePath = EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerPidFilePath + _suffix, string.Empty);
+                instanceToken = EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerInstanceToken + _suffix, string.Empty);
                 if (string.IsNullOrEmpty(pidFilePath) || string.IsNullOrEmpty(instanceToken))
                 {
                     pidFilePath = null;
@@ -160,18 +173,18 @@ namespace MCPForUnity.Editor.Services.Server
         /// <inheritdoc/>
         public void StoreTracking(int pid, int port, string argsHash = null)
         {
-            try { EditorPrefs.SetInt(EditorPrefKeys.LastLocalHttpServerPid, pid); } catch { }
-            try { EditorPrefs.SetInt(EditorPrefKeys.LastLocalHttpServerPort, port); } catch { }
-            try { EditorPrefs.SetString(EditorPrefKeys.LastLocalHttpServerStartedUtc, DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)); } catch { }
+            try { EditorPrefs.SetInt(EditorPrefKeys.LastLocalHttpServerPid + _suffix, pid); } catch { }
+            try { EditorPrefs.SetInt(EditorPrefKeys.LastLocalHttpServerPort + _suffix, port); } catch { }
+            try { EditorPrefs.SetString(EditorPrefKeys.LastLocalHttpServerStartedUtc + _suffix, DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)); } catch { }
             try
             {
                 if (!string.IsNullOrEmpty(argsHash))
                 {
-                    EditorPrefs.SetString(EditorPrefKeys.LastLocalHttpServerPidArgsHash, argsHash);
+                    EditorPrefs.SetString(EditorPrefKeys.LastLocalHttpServerPidArgsHash + _suffix, argsHash);
                 }
                 else
                 {
-                    EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerPidArgsHash);
+                    EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerPidArgsHash + _suffix);
                 }
             }
             catch { }
@@ -183,9 +196,9 @@ namespace MCPForUnity.Editor.Services.Server
             pid = 0;
             try
             {
-                int storedPid = EditorPrefs.GetInt(EditorPrefKeys.LastLocalHttpServerPid, 0);
-                int storedPort = EditorPrefs.GetInt(EditorPrefKeys.LastLocalHttpServerPort, 0);
-                string storedUtc = EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerStartedUtc, string.Empty);
+                int storedPid = EditorPrefs.GetInt(EditorPrefKeys.LastLocalHttpServerPid + _suffix, 0);
+                int storedPort = EditorPrefs.GetInt(EditorPrefKeys.LastLocalHttpServerPort + _suffix, 0);
+                string storedUtc = EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerStartedUtc + _suffix, string.Empty);
 
                 if (storedPid <= 0 || storedPort != expectedPort)
                 {
@@ -217,7 +230,7 @@ namespace MCPForUnity.Editor.Services.Server
         {
             try
             {
-                return EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerPidArgsHash, string.Empty);
+                return EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerPidArgsHash + _suffix, string.Empty);
             }
             catch
             {
@@ -228,13 +241,13 @@ namespace MCPForUnity.Editor.Services.Server
         /// <inheritdoc/>
         public void ClearTracking()
         {
-            try { EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerPid); } catch { }
-            try { EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerPort); } catch { }
-            try { EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerStartedUtc); } catch { }
-            try { EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerPidArgsHash); } catch { }
-            try { EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerPidFilePath); } catch { }
-            try { EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerInstanceToken); } catch { }
-            try { EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerOrigin); } catch { }
+            try { EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerPid + _suffix); } catch { }
+            try { EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerPort + _suffix); } catch { }
+            try { EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerStartedUtc + _suffix); } catch { }
+            try { EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerPidArgsHash + _suffix); } catch { }
+            try { EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerPidFilePath + _suffix); } catch { }
+            try { EditorPrefs.DeleteKey(EditorPrefKeys.LastLocalHttpServerInstanceToken + _suffix); } catch { }
+            try { EditorPrefs.DeleteKey(OriginKey); } catch { }
         }
 
         /// <inheritdoc/>

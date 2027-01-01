@@ -16,7 +16,7 @@ namespace MCPForUnityTests.Editor.Helpers
     public class WriteToConfigTests : TransportPreferenceTestBase
     {
         private const string UseHttpTransportPrefKey = EditorPrefKeys.UseHttpTransport;
-        private const string HttpUrlPrefKey = EditorPrefKeys.HttpBaseUrl;
+        private static string HttpUrlPrefKey => EditorPrefKeys.HttpBaseUrl;
 
         private string _tempRoot;
         private string _fakeUvPath;
@@ -27,6 +27,7 @@ namespace MCPForUnityTests.Editor.Helpers
         private bool _originalHttpTransport;
         private bool _hadHttpUrl;
         private string _originalHttpUrl;
+        private string _originalScope;
 
         [SetUp]
         public void SetUp()
@@ -34,6 +35,7 @@ namespace MCPForUnityTests.Editor.Helpers
             // Save original pref values FIRST - TearDown runs even when test is ignored!
             _hadHttpTransport = EditorPrefs.HasKey(UseHttpTransportPrefKey);
             _originalHttpTransport = EditorPrefs.GetBool(UseHttpTransportPrefKey, true);
+            _originalScope = EditorPrefs.HasKey(EditorPrefKeys.HttpTransportScope) ? EditorPrefs.GetString(EditorPrefKeys.HttpTransportScope) : null;
             _hadHttpUrl = EditorPrefs.HasKey(HttpUrlPrefKey);
             _originalHttpUrl = EditorPrefs.GetString(HttpUrlPrefKey, "");
 
@@ -65,6 +67,7 @@ namespace MCPForUnityTests.Editor.Helpers
             EditorPrefs.SetBool(EditorPrefKeys.AutoRegisterEnabled, false);
             // Force HTTP transport defaults so expectations match current behavior
             EditorPrefs.SetBool(UseHttpTransportPrefKey, true);
+            EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "local");
             EditorPrefs.SetString(HttpUrlPrefKey, "http://localhost:8080");
             EditorConfigCache.Instance.Refresh();
         }
@@ -83,6 +86,8 @@ namespace MCPForUnityTests.Editor.Helpers
             else
                 EditorPrefs.DeleteKey(UseHttpTransportPrefKey);
 
+            if (_originalScope == null) EditorPrefs.DeleteKey(EditorPrefKeys.HttpTransportScope);
+            else EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, _originalScope);
             if (_hadHttpUrl)
                 EditorPrefs.SetString(HttpUrlPrefKey, _originalHttpUrl);
             else

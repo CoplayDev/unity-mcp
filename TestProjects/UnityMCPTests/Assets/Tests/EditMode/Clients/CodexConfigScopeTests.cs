@@ -43,6 +43,10 @@ namespace MCPForUnityTests.Editor.Clients
                 _previousSettings[key] = EditorPrefs.HasKey(key) ? EditorPrefs.GetString(key) : null;
                 EditorPrefs.DeleteKey(key);
             }
+            // Missing project keys inherit the user's legacy settings.
+            EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "local");
+            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8080");
+            EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, "");
             _previousLock = EditorPrefs.HasKey(EditorPrefKeys.LockCursorConfig)
                 ? EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig) : (bool?)null;
             EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, false);
