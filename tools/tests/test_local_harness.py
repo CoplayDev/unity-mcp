@@ -1160,3 +1160,22 @@ class TestTerminalValidation:
         outcome = lh._outcome_from_terminal("editmode", "EditMode", response, True)
         assert outcome.status == "pass" and outcome.exit_code == 0
         assert len(outcome.junit_suite.cases) == 2
+
+    @pytest.mark.parametrize("passed,skipped,state,expected", [
+        (1767, 81, "Skipped:Ignored", 0),
+        (0, 81, "Skipped:Ignored", 1),
+        (2, 1, "Failed:Error(Child)", 1),
+        (2, 1, "Inconclusive", 1),
+        (2, 1, "Skipped:Explicit", 1),
+    ])
+    def test_mixed_ignored_suite_requires_confirmed_passes(self, passed, skipped, state, expected):
+        # Unity 2021.3 on Linux reported Skipped:Ignored on the root of this mixed run.
+        rows = [{"name": f"Pass{i}", "state": "Passed"} for i in range(passed)]
+        rows.extend({"name": f"Skip{i}", "state": "Skipped:Ignored"} for i in range(skipped))
+        response = TestTerminalJUnit.terminal(rows, passed, skipped=skipped)
+        response["data"]["result"]["summary"]["resultState"] = state
+        outcome = lh._outcome_from_terminal("editmode", "EditMode", response, True)
+        assert outcome.exit_code == expected
+        root = lh.merge_junit([outcome.junit_suite]).getroot()
+        assert int(root.get("skipped")) == skipped
+        assert int(root.get("failures")) == expected

@@ -1386,7 +1386,11 @@ def _outcome_from_terminal(name: str, mode: str, terminal: dict[str, Any] | Any,
             return invalid_results(_message(terminal) or "get_test_job failed")
         # TestRunResult.Create uses Unknown when only per-test callbacks survived.
         suite_state = str(summary.get("resultState", "Unknown"))
-        if suite_state.lower().split(":", 1)[0].split("(", 1)[0] not in ("passed", "unknown"):
+        # Unity 2021.3 can propagate an ignored child's label to a successful
+        # mixed suite. Both counts must already agree with the complete rows.
+        mixed_ignored = suite_state.lower() == "skipped:ignored" and passed > 0 and skipped > 0
+        state = suite_state.lower().split(":", 1)[0].split("(", 1)[0]
+        if not mixed_ignored and state not in ("passed", "unknown"):
             return invalid_results(f"Unity test suite did not pass: {suite_state}")
         if passed == 0:
             return invalid_results("Unity did not execute any passing tests")
