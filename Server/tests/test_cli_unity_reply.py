@@ -124,6 +124,53 @@ def test_json_output_stays_the_documented_envelope(unity):
     assert "Scene saved" in result.stderr
 
 
+@pytest.mark.parametrize("args", [
+    ["create", "Lab"],
+    ["create", "Lab", "--template", "empty"],
+    ["load", "Assets/Lab.unity"],
+    ["load", "Lab"],
+    ["load", "0", "--by-index"],
+    ["open-additive", "Assets/Lab.unity"],
+])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_scene_change_refusal_stops_shell_chains_and_preserves_json(unity, args, wrapped):
+    if args[0] == "open-additive":
+        reply = _refused("Scene already loaded")
+    else:
+        reply = _refused("Cannot replace scenes with unsaved changes", {
+            "reason": "unsaved_scenes", "dirtyScenes": ["Assets/Source.unity"]})
+    if not wrapped:
+        reply = reply["result"]
+
+    result, sent = unity(["-f", "json", "scene", *args], lambda *_: reply)
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout) == reply
+    assert not result.stderr
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("output_format", ["text", "table"])
+def test_scene_refusal_does_not_print_transport_success(unity, output_format):
+    result, _ = unity(["-f", output_format, "scene", "load", "Lab"],
+                      lambda *_: _refused("Unsaved changes"))
+    assert result.exit_code == 1, result.output
+    assert "Unsaved changes" in result.output
+    assert "status" not in result.output
+    assert "Loaded scene" not in result.output
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_scene_change_success_keeps_original_json(unity, wrapped):
+    reply = _ok({"scenePath": "Assets/Lab.unity"})
+    if not wrapped:
+        reply = reply["result"]
+    result, _ = unity(["-f", "json", "scene", "create", "Lab", "--template", "empty"], lambda *_: reply)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == reply
+    if not wrapped:
+        assert "Created scene from template 'empty': Lab" in result.stderr
+
+
 def test_status_lines_use_the_destination_encoding(monkeypatch):
     raw = io.BytesIO()
     monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252", write_through=True))

@@ -17,6 +17,8 @@ from services.tools.preflight import preflight
         "Read-only actions: get_hierarchy, get_active, get_build_settings, get_loaded_scenes, scene_view_frame. "
         "Modifying actions: create (with optional template), load (with optional additive flag), save, "
         "close_scene, set_active_scene, move_to_scene, validate (with optional auto_repair). "
+        "Create and non-additive load refuse to replace scenes with unsaved changes. "
+        "Check get_loaded_scenes and review dirty scenes with the user before retrying. "
         "For build settings management (add/remove/enable scenes), use manage_build(action='scenes'). "
         "For screenshots, use manage_camera (screenshot, screenshot_multiview actions)."
     ),

@@ -170,7 +170,6 @@ namespace MCPForUnity.Editor.Tools
             string name = string.IsNullOrEmpty(cmd.name) ? null : cmd.name;
             string path = string.IsNullOrEmpty(cmd.path) ? null : cmd.path; // Relative to Assets/
             int? buildIndex = cmd.buildIndex;
-            // bool loadAdditive = @params["loadAdditive"]?.ToObject<bool>() ?? false; // Example for future extension
 
             // Paths are relative to a project root folder — "Assets" by default, or "Packages"
             // when the caller addresses a scene shipped inside a package (see issue #1197).
@@ -179,7 +178,11 @@ namespace MCPForUnity.Editor.Tools
             if (!string.IsNullOrEmpty(relativeDir))
             {
                 relativeDir = AssetPathUtility.NormalizeSeparators(relativeDir).Trim('/');
-                if (relativeDir.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
+                if (relativeDir.Equals("Assets", StringComparison.OrdinalIgnoreCase))
+                {
+                    relativeDir = string.Empty;
+                }
+                else if (relativeDir.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
                 {
                     relativeDir = relativeDir.Substring("Assets/".Length).TrimStart('/');
                 }
@@ -222,21 +225,6 @@ namespace MCPForUnity.Editor.Tools
                 ? null
                 : AssetPathUtility.NormalizeSeparators(Path.Combine(rootFolder, relativeDir, sceneFileName));
 
-            // Ensure directory exists for 'create'
-            if (action == "create" && !string.IsNullOrEmpty(fullPathDir))
-            {
-                try
-                {
-                    Directory.CreateDirectory(fullPathDir);
-                }
-                catch (Exception e)
-                {
-                    return new ErrorResponse(
-                        $"Could not create directory '{fullPathDir}': {e.Message}"
-                    );
-                }
-            }
-
             // Route action
             try { McpLog.Info($"[ManageScene] Route action='{action}' name='{name}' path='{path}' buildIndex={(buildIndex.HasValue ? buildIndex.Value.ToString() : "null")}", always: false); } catch { }
             switch (action)
@@ -246,6 +234,21 @@ namespace MCPForUnity.Editor.Tools
                         return new ErrorResponse(
                             "'name' parameter is required for 'create' action. 'path' is optional (defaults to 'Assets/Scenes/')."
                         );
+                    if (GetSceneReplacementError() is ErrorResponse createError)
+                        return createError;
+                    if (Path.IsPathRooted(relativePath) || !IsProjectRooted(relativePath) ||
+                        relativePath.Split('/').Contains(".."))
+                        return new ErrorResponse("Scene creation requires a path under Assets or Packages.");
+                    try
+                    {
+                        // A nested name contributes to the destination directory too.
+                        fullPath = AssetPathUtility.NormalizeSeparators(fullPath);
+                        Directory.CreateDirectory(Path.GetDirectoryName(fullPath));
+                    }
+                    catch (Exception e)
+                    {
+                        return new ErrorResponse($"Failed to prepare scene path '{relativePath}': {e.Message}");
+                    }
                     if (!string.IsNullOrEmpty(cmd.template))
                         return CreateSceneFromTemplate(fullPath, relativePath, cmd.template);
                     return CreateScene(fullPath, relativePath);
@@ -263,7 +266,7 @@ namespace MCPForUnity.Editor.Tools
                         return LoadScene(loadPath);
                     }
                     else if (buildIndex.HasValue)
-                        return LoadScene(buildIndex.Value);
+                        return LoadScene(buildIndex.Value, cmd.additive == true);
                     else
                         return new ErrorResponse(
                             "Either 'name'/'path' or 'buildIndex' must be provided for 'load' action."
@@ -344,6 +347,26 @@ namespace MCPForUnity.Editor.Tools
             return CaptureSurroundBatch(cmd);
         }
 
+        // Single mode closes every loaded scene, including inactive additive scenes.
+        private static ErrorResponse GetSceneReplacementError()
+        {
+            var dirtyScenes = new List<string>();
+            for (int i = 0; i < SceneManager.sceneCount; i++)
+            {
+                var scene = SceneManager.GetSceneAt(i);
+                if (scene.isLoaded && scene.isDirty)
+                    dirtyScenes.Add(string.IsNullOrEmpty(scene.path) ? $"Untitled (scene {i + 1})" : scene.path);
+            }
+
+            if (dirtyScenes.Count == 0)
+                return null;
+
+            return new ErrorResponse(
+                $"Cannot replace scenes with unsaved changes: {string.Join(", ", dirtyScenes)}. " +
+                "Review the changes with the user before retrying.",
+                new { reason = "unsaved_scenes", dirtyScenes });
+        }
+
         private static object CreateScene(string fullPath, string relativePath)
         {
             if (File.Exists(fullPath))
@@ -389,16 +412,8 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse($"Scene file not found at '{relativePath}'.");
             }
 
-            // Check for unsaved changes in the current scene
-            if (EditorSceneManager.GetActiveScene().isDirty)
-            {
-                // Optionally prompt the user or save automatically before loading
-                return new ErrorResponse(
-                    "Current scene has unsaved changes. Please save or discard changes before loading a new scene."
-                );
-                // Example: bool saveOK = EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo();
-                // if (!saveOK) return new ErrorResponse("Load cancelled by user.");
-            }
+            if (GetSceneReplacementError() is ErrorResponse error)
+                return error;
 
             try
             {
@@ -418,7 +433,7 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        private static object LoadScene(int buildIndex)
+        private static object LoadScene(int buildIndex, bool additive)
         {
             if (buildIndex < 0 || buildIndex >= SceneManager.sceneCountInBuildSettings)
             {
@@ -427,17 +442,14 @@ namespace MCPForUnity.Editor.Tools
                 );
             }
 
-            // Check for unsaved changes
-            if (EditorSceneManager.GetActiveScene().isDirty)
-            {
-                return new ErrorResponse(
-                    "Current scene has unsaved changes. Please save or discard changes before loading a new scene."
-                );
-            }
-
             try
             {
                 string scenePath = SceneUtility.GetScenePathByBuildIndex(buildIndex);
+                if (additive)
+                    return LoadSceneAdditive(scenePath);
+                if (GetSceneReplacementError() is ErrorResponse error)
+                    return error;
+
                 EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
                 return new SuccessResponse(
                     $"Scene at build index {buildIndex} ('{scenePath}') loaded successfully.",
@@ -1819,9 +1831,6 @@ namespace MCPForUnity.Editor.Tools
 
             if (!string.IsNullOrEmpty(fullPath) && !string.IsNullOrEmpty(relativePath))
             {
-                string dir = Path.GetDirectoryName(fullPath);
-                if (!string.IsNullOrEmpty(dir))
-                    Directory.CreateDirectory(dir);
                 if (!EditorSceneManager.SaveScene(scene, relativePath))
                     return new ErrorResponse($"Scene created in memory but failed to save to '{relativePath}'.");
             }
