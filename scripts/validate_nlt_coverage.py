@@ -65,12 +65,16 @@ def read_case(test_id: str, paths: list[Path]) -> ET.Element:
     return case
 
 
-def collect(reports: Path) -> ET.Element:
+def fragment_paths(reports: Path) -> dict[str, list[Path]]:
     fragments: dict[str, list[Path]] = {}
     for directory in (reports, reports / "_staging"):
         for path in sorted(directory.glob("*_results.xml")):
             fragments.setdefault(path.name, []).append(path)
+    return fragments
 
+
+def collect(reports: Path) -> ET.Element:
+    fragments = fragment_paths(reports)
     suite = ET.Element("testsuite", name="UnityMCP.NL-T")
     for test_id in EXPECTED:
         suite.append(read_case(test_id, fragments.pop(f"{test_id}_results.xml", [])))

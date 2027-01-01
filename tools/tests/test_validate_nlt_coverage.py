@@ -144,3 +144,84 @@ def test_local_and_ci_entrypoints_require_go_results(reports):
     result = subprocess.run(command, cwd=reports, capture_output=True, text=True)
     assert result.returncode == 2
     assert "11 failed" in result.stdout
+
+
+def prepare_retry(reports: Path, group: str) -> bool:
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "prepare_nlt_retry.py"), group],
+        cwd=reports.parent, text=True, capture_output=True, check=True,
+    )
+    assert result.stdout.strip() in {"retry=true", "retry=false"}
+    return result.stdout.strip() == "retry=true"
+
+
+@pytest.mark.parametrize("fragment", [
+    "<testcase", '<testcase name="NL-4"><skipped/></testcase>',
+    '<testcase name="NL-4" state="Skipped"/>', '<testcase name="NL-4"><error/></testcase>',
+])
+def test_nl_retry_uses_the_gate_and_keeps_staged_evidence(reports: Path, fragment: str) -> None:
+    original = reports / "NL-4_results.xml"
+    original.unlink()
+    staging = reports / "_staging"
+    staging.mkdir()
+    (staging / original.name).write_text(fragment)
+    assert prepare_retry(reports, "NL")
+    archived = reports / "_snapshots" / "NL" / "_staging" / original.name
+    assert archived.read_text() == fragment
+    assert not (staging / original.name).exists()
+    assert (reports / "T-A_results.xml").is_file()
+    original.write_text('<testcase name="NL-4"/>')
+    # An incomplete retry cannot borrow successful cases from the first attempt.
+    assert run_gate(reports, 2).get("failures") == "4"
+    for n in range(4):
+        (reports / f"NL-{n}_results.xml").write_text(f'<testcase name="NL-{n}"/>')
+    run_gate(reports, 0)
+
+
+def test_diagnostic_text_does_not_trigger_a_retry(reports: Path) -> None:
+    (reports / "NL-4_results.xml").write_text(
+        '<testcase name="NL-4"><system-err><![CDATA[<error> log]]></system-err></testcase>'
+    )
+    assert not prepare_retry(reports, "NL")
+    run_gate(reports, 0)
+
+
+@pytest.mark.parametrize("group,case", [("NL", "NL-0"), ("T", "T-A"), ("GO", "GO-0")])
+def test_missing_case_starts_a_fresh_attempt_only_for_that_group(
+    reports: Path, group: str, case: str,
+) -> None:
+    (reports / f"{case}_results.xml").unlink()
+    assert prepare_retry(reports, group)
+    assert not list(reports.glob(f"{group}-*_results.xml"))
+    expected = sum(tid.startswith(f"{group}-") for tid in IDS)
+    assert int(run_gate(reports, 2).get("failures")) == expected
+
+
+@pytest.mark.parametrize("group,case", [("T", "T-A"), ("GO", "GO-1")])
+def test_t_and_go_still_only_retry_missing_or_empty_reports(reports: Path, group: str, case: str) -> None:
+    path = reports / f"{case}_results.xml"
+    path.write_text(f'<testcase name="{case}"><failure/></testcase>')
+    assert not prepare_retry(reports, group)
+    run_gate(reports, 2)
+    path.write_bytes(b"")
+    assert prepare_retry(reports, group)
+
+
+def test_retry_does_not_hide_duplicates_even_if_another_result_is_missing(reports: Path) -> None:
+    staged = reports / "_staging"
+    staged.mkdir()
+    duplicate = staged / "NL-0_results.xml"
+    duplicate.write_text('<testcase name="NL-0"/>')
+    (reports / "NL-1_results.xml").unlink()
+    assert not prepare_retry(reports, "NL")
+    assert duplicate.is_file()
+    suite = run_gate(reports, 2)
+    assert "Duplicate" in suite.find("testcase[@name='NL-0']/failure").get("message")
+
+
+def test_workflow_requires_an_explicit_retry_decision_and_uploads_first_attempts() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    for group in ("NL", "T", "GO"):
+        assert f'python3 scripts/prepare_nlt_retry.py {group} >> "$GITHUB_OUTPUT"' in workflow
+        assert f"if: steps.{group.lower()}_cov.outputs.retry == 'true'" in workflow
+    assert "reports/_snapshots/**/*_results.xml" in workflow

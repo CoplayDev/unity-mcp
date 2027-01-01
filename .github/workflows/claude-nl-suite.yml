@@ -348,7 +348,7 @@ jobs:
       - name: Prepare reports and dirs
         run: |
           set -eux
-          rm -f reports/*.xml reports/*.md || true
+          rm -f reports/*.xml reports/*.md reports/_staging/*_results.xml
           mkdir -p reports reports/_snapshots reports/_staging
 
       - name: Create report skeletons
@@ -678,36 +678,11 @@ jobs:
 
       - name: Check NL coverage incomplete/failed (pre-retry)
         id: nl_cov
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          missing=()
-          failed=()
-          for id in NL-0 NL-1 NL-2 NL-3 NL-4; do
-            f="reports/${id}_results.xml"
-            if [[ ! -s "$f" && ! -s "reports/_staging/${id}_results.xml" ]]; then
-              missing+=("$id")
-              continue
-            fi
-            if [[ ! -s "$f" && -s "reports/_staging/${id}_results.xml" ]]; then
-              f="reports/_staging/${id}_results.xml"
-            fi
-            if grep -Eq '<(failure|error)\b' "$f"; then
-              failed+=("$id")
-            fi
-          done
-          echo "missing=${#missing[@]}" >> "$GITHUB_OUTPUT"
-          echo "failed=${#failed[@]}" >> "$GITHUB_OUTPUT"
-          if (( ${#missing[@]} )); then
-            echo "missing_list=${missing[*]}" >> "$GITHUB_OUTPUT"
-          fi
-          if (( ${#failed[@]} )); then
-            echo "failed_list=${failed[*]}" >> "$GITHUB_OUTPUT"
-          fi
+        if: steps.detect.outputs.anthropic_ok == 'true' && steps.detect.outputs.unity_ok == 'true'
+        run: python3 scripts/prepare_nlt_retry.py NL >> "$GITHUB_OUTPUT"
 
       - name: Retry NL pass (Sonnet) if incomplete or failed
-        if: steps.nl_cov.outputs.missing != '0' || steps.nl_cov.outputs.failed != '0'
+        if: steps.nl_cov.outputs.retry == 'true'
         uses: anthropics/claude-code-action@cc5ef44546fda0649ddde3c5ab0cd3db7b7c5035
         continue-on-error: true
         env:
@@ -790,23 +765,11 @@ jobs:
 
       - name: Check T coverage incomplete (pre-retry)
         id: t_cov
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          missing=()
-          for id in T-A T-B T-C T-D T-E T-F T-G T-H T-I T-J; do
-            if [[ ! -s "reports/${id}_results.xml" && ! -s "reports/_staging/${id}_results.xml" ]]; then
-              missing+=("$id")
-            fi
-          done
-          echo "missing=${#missing[@]}" >> "$GITHUB_OUTPUT"
-          if (( ${#missing[@]} )); then
-            echo "list=${missing[*]}" >> "$GITHUB_OUTPUT"
-          fi
+        if: steps.detect.outputs.anthropic_ok == 'true' && steps.detect.outputs.unity_ok == 'true'
+        run: python3 scripts/prepare_nlt_retry.py T >> "$GITHUB_OUTPUT"
 
       - name: Retry T pass (Sonnet) if incomplete
-        if: steps.t_cov.outputs.missing != '0'
+        if: steps.t_cov.outputs.retry == 'true'
         uses: anthropics/claude-code-action@cc5ef44546fda0649ddde3c5ab0cd3db7b7c5035
         env:
           GITHUB_STEP_SUMMARY: /dev/null
@@ -888,23 +851,11 @@ jobs:
 
       - name: Check GO coverage incomplete (pre-retry)
         id: go_cov
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          missing=()
-          for id in GO-0 GO-1 GO-2 GO-3 GO-4 GO-5 GO-6 GO-7 GO-8 GO-9 GO-10; do
-            if [[ ! -s "reports/${id}_results.xml" && ! -s "reports/_staging/${id}_results.xml" ]]; then
-              missing+=("$id")
-            fi
-          done
-          echo "missing=${#missing[@]}" >> "$GITHUB_OUTPUT"
-          if (( ${#missing[@]} )); then
-            echo "list=${missing[*]}" >> "$GITHUB_OUTPUT"
-          fi
+        if: steps.detect.outputs.anthropic_ok == 'true' && steps.detect.outputs.unity_ok == 'true'
+        run: python3 scripts/prepare_nlt_retry.py GO >> "$GITHUB_OUTPUT"
 
       - name: Retry GO pass (Sonnet) if incomplete
-        if: steps.go_cov.outputs.missing != '0'
+        if: steps.go_cov.outputs.retry == 'true'
         uses: anthropics/claude-code-action@cc5ef44546fda0649ddde3c5ab0cd3db7b7c5035
         env:
           GITHUB_STEP_SUMMARY: /dev/null
@@ -1229,6 +1180,7 @@ jobs:
             ${{ env.MD_OUT }}
             reports/*_results.xml
             reports/_staging/*_results.xml
+            reports/_snapshots/**/*_results.xml
             reports/claude-execution-output.json
             ${{ github.workspace }}/.unity-mcp/mcp-server-startup-debug.log
           retention-days: 7
