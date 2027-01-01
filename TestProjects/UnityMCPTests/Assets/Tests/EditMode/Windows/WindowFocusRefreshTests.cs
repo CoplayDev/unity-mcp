@@ -254,6 +254,29 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual("Configure", root.Q<Button>("configure-button").text);
         }
 
+        [TestCase("local", "https://other.invalid/mcp", true)]
+        [TestCase("remote", "http://127.0.0.1:8080/mcp", false)]
+        [TestCase("remote", "https://shared.invalid/mcp", true)]
+        public void AutomaticRefreshPreservesAnotherProjectsRegistration(string scope, string url, bool withKey)
+        {
+            EditorConfigurationCache.Instance.SetHttpTransportScope(scope);
+            HttpEndpointUtility.SaveRemoteBaseUrl("https://shared.invalid");
+            EditorPrefs.SetString(EditorPrefKeys.ApiKey, "this-project");
+            var entry = new JObject { ["url"] = url };
+            if (withKey) entry["headers"] = new JObject { [AuthConstants.ApiKeyHeader] = "other-project" };
+            string original = new JObject { ["mcpServers"] = new JObject { ["unityMCP"] = entry } }.ToString();
+            var client = WithConfig(new FixtureJsonClient(), original);
+
+            var status = client.CheckStatus(attemptAutoRewrite: true);
+            Assert.AreEqual(original, File.ReadAllText(client.GetConfigPath()));
+            Assert.AreEqual(McpStatus.IncorrectPath, status);
+            if (url == HttpEndpointUtility.GetMcpRpcUrl())
+            {
+                EditorPrefs.SetString(EditorPrefKeys.ApiKey, "other-project");
+                Assert.AreEqual(McpStatus.Configured, client.CheckStatus(attemptAutoRewrite: true));
+            }
+        }
+
         [UnityTest]
         public IEnumerator ClientRefresh_UpdatesStaleHttpEndpoint()
             => AssertStaleEntryIsUpdated(new FixtureJsonClient(),

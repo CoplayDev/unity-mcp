@@ -25,6 +25,7 @@ namespace MCPForUnityTests.Editor.Clients
         private string _tempDir;
         private bool? _previousLock;
         private string _previousSource;
+        private string _previousScope;
 
         [SetUp]
         public void SetUp()
@@ -37,6 +38,8 @@ namespace MCPForUnityTests.Editor.Clients
             _previousSource = EditorPrefs.HasKey(EditorPrefKeys.GitUrlOverride)
                 ? EditorPrefs.GetString(EditorPrefKeys.GitUrlOverride) : null;
             EditorPrefs.DeleteKey(EditorPrefKeys.GitUrlOverride);
+            _previousScope = EditorPrefs.HasKey(EditorPrefKeys.HttpTransportScope) ? EditorPrefs.GetString(EditorPrefKeys.HttpTransportScope) : null;
+            EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "local");
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, false);
             EditorConfigurationCache.Instance.Refresh();
         }
@@ -44,6 +47,8 @@ namespace MCPForUnityTests.Editor.Clients
         [TearDown]
         public void TearDown()
         {
+            if (_previousScope == null) EditorPrefs.DeleteKey(EditorPrefKeys.HttpTransportScope);
+            else EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, _previousScope);
             if (_previousLock.HasValue) EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, _previousLock.Value);
             else EditorPrefs.DeleteKey(EditorPrefKeys.LockCursorConfig);
             if (_previousSource == null) EditorPrefs.DeleteKey(EditorPrefKeys.GitUrlOverride);

@@ -335,6 +335,16 @@ namespace MCPForUnity.Editor.Windows
             // Buttons
             var saveButton = itemElement.Q<Button>("save-button");
 
+            // Raw edits bypass endpoint normalization, cache updates and credential clearing.
+            if (item.Key == EditorPrefKeys.HttpBaseUrl || item.Key == EditorPrefKeys.HttpRemoteBaseUrl
+                || item.Key == EditorPrefKeys.HttpTransportScope || item.Key == EditorPrefKeys.LegacyHttpBaseUrl
+                || item.Key == EditorPrefKeys.LegacyHttpRemoteBaseUrl || item.Key == EditorPrefKeys.LegacyHttpTransportScope)
+            {
+                itemElement.tooltip = "Edit HTTP settings in the Connect tab.";
+                itemElement.SetEnabled(false);
+                return itemElement;
+            }
+
             // Style unset items
             if (item.IsUnset)
             {

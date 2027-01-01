@@ -188,7 +188,7 @@ namespace MCPForUnity.Editor.Clients
             catch { return false; }
         }
 
-        private static bool HasHttpCredentials(JObject entry, Uri url) =>
+        internal static bool HasHttpCredentials(JObject entry, Uri url) =>
             !string.IsNullOrEmpty(url?.UserInfo) || entry["headers"] != null || entry["oauth"] != null || entry["auth"] != null;
 
         protected void ValidateEndpointChange(JObject entry)
@@ -546,9 +546,16 @@ namespace MCPForUnity.Editor.Clients
 
                 client.configuredTransport = UrlsEqual(url, RemoteRpcUrl)
                     ? ConfiguredTransport.HttpRemote : ConfiguredTransport.Http;
+                // A user-level client file may belong to another Unity project.
                 if (UrlsEqual(url, RpcUrl))
-                    client.SetStatus(McpStatus.Configured);
-                else if (!attemptAutoRewrite || !TryRefreshHttp(entry, original))
+                {
+                    var headers = entry["headers"] as JObject;
+                    string key = (string)headers?.GetValue(AuthConstants.ApiKeyHeader, StringComparison.OrdinalIgnoreCase);
+                    client.SetStatus(RemoteScope && (key ?? "") != ApiKey
+                        ? McpStatus.IncorrectPath : McpStatus.Configured);
+                }
+                else if (!attemptAutoRewrite || RemoteScope || !Uri.TryCreate(url, UriKind.Absolute, out var previous)
+                    || HasHttpCredentials(entry, previous) || !TryRefreshHttp(entry, original))
                     client.SetStatus(McpStatus.IncorrectPath);
             }
             catch (Exception ex)
