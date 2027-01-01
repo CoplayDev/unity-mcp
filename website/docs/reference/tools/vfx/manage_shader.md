@@ -1,7 +1,7 @@
 ---
 title: manage_shader
 sidebar_label: manage_shader
-description: "Manages shader scripts in Unity (create, read, update, delete)."
+description: "Manages Unity shaders."
 ---
 
 # `manage_shader`
@@ -12,15 +12,15 @@ description: "Manages shader scripts in Unity (create, read, update, delete)."
 
 ## Description
 
-Manages shader scripts in Unity (create, read, update, delete). Read-only action: read. Modifying actions: create, update, delete.
+Manages Unity shaders. Read-only actions: read, diagnostics. Diagnostics returns recorded compiler messages without compiling new variants. Modifying actions: create, update, delete.
 
 ## Parameters
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
-| `action` | `Literal['create', 'read', 'update', 'delete']` | yes | Perform CRUD operations on shader scripts. |
-| `name` | `str` | yes | Shader name (no .cs extension) |
-| `path` | `str` | yes | Asset path (default: "Assets/") |
+| `action` | `Literal['create', 'read', 'update', 'delete', 'diagnostics']` | yes | Manage shader source or read recorded compiler messages. |
+| `path` | `str` | yes | Shader directory for source operations; full project-relative shader asset path for diagnostics. |
+| `name` | `str \| None` | — | Shader filename without the .shader extension. Required except for diagnostics. |
 | `contents` | `str \| None` | — | Shader code for 'create'/'update' |
 
 ## Returns

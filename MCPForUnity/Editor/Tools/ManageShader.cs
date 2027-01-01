@@ -24,6 +24,11 @@ namespace MCPForUnity.Editor.Tools
             string action = @params["action"]?.ToString()?.ToLowerInvariant();
             string name = @params["name"]?.ToString();
             string path = @params["path"]?.ToString(); // Relative to Assets/
+            if (action == "diagnostics")
+            {
+                return ReadDiagnostics(path);
+            }
+
             string contents = null;
 
             // Check if we have base64 encoded contents
@@ -123,9 +128,37 @@ namespace MCPForUnity.Editor.Tools
                     return DeleteShader(fullPath, relativePath);
                 default:
                     return new ErrorResponse(
-                        $"Unknown action: '{action}'. Valid actions are: create, read, update, delete."
+                        $"Unknown action: '{action}'. Valid actions are: create, read, update, delete, diagnostics."
                     );
             }
+        }
+
+        private static object ReadDiagnostics(string path)
+        {
+            path = AssetPathUtility.NormalizeSeparators(path ?? "").Trim();
+            if (!(path.StartsWith("Assets/", StringComparison.Ordinal) ||
+                  path.StartsWith("Packages/", StringComparison.Ordinal)) ||
+                path.Split('/').Any(segment => segment == "." || segment == ".." || segment.Length == 0))
+            {
+                return new ErrorResponse("Provide a shader asset path under Assets/ or Packages/.");
+            }
+
+            var shader = AssetDatabase.LoadAssetAtPath<Shader>(path);
+            if (shader == null)
+            {
+                return new ErrorResponse($"Shader asset not found at '{path}'.");
+            }
+
+            var messages = ShaderUtil.GetShaderMessages(shader).Select(message => new
+            {
+                severity = message.severity.ToString(),
+                message = message.message,
+                file = message.file,
+                line = message.line,
+                platform = message.platform.ToString(),
+            }).ToArray();
+
+            return new SuccessResponse("Returned recorded shader compiler messages.", new { path, messages });
         }
 
         /// <summary>

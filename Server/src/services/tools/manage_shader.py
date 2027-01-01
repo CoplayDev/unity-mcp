@@ -12,18 +12,17 @@ from transport.legacy.unity_connection import async_send_command_with_retry
 
 @mcp_for_unity_tool(
     group="vfx",
-    description="Manages shader scripts in Unity (create, read, update, delete). Read-only action: read. Modifying actions: create, update, delete.",
+    description="Manages Unity shaders. Read-only actions: read, diagnostics. Diagnostics returns recorded compiler messages without compiling new variants. Modifying actions: create, update, delete.",
     annotations=ToolAnnotations(
         title="Manage Shader",
-        # Note: 'read' action is non-destructive; 'create', 'update', 'delete' are destructive
         destructiveHint=True,
     ),
 )
 async def manage_shader(
     ctx: Context,
-    action: Annotated[Literal['create', 'read', 'update', 'delete'], "Perform CRUD operations on shader scripts."],
-    name: Annotated[str, "Shader name (no .cs extension)"],
-    path: Annotated[str, "Asset path (default: \"Assets/\")"],
+    action: Annotated[Literal['create', 'read', 'update', 'delete', 'diagnostics'], "Manage shader source or read recorded compiler messages."],
+    path: Annotated[str, "Shader directory for source operations; full project-relative shader asset path for diagnostics."],
+    name: Annotated[str | None, "Shader filename without the .shader extension. Required except for diagnostics."] = None,
     contents: Annotated[str,
                         "Shader code for 'create'/'update'"] | None = None,
 ) -> dict[str, Any]:
@@ -34,12 +33,15 @@ async def manage_shader(
         # Prepare parameters for Unity
         params = {
             "action": action,
-            "name": name,
             "path": path,
         }
+        if action != 'diagnostics':
+            if not name:
+                return {"success": False, "message": "Name parameter is required."}
+            params["name"] = name
 
         # Base64 encode the contents if they exist to avoid JSON escaping issues
-        if contents is not None:
+        if contents is not None and action != 'diagnostics':
             if action in ['create', 'update']:
                 # Encode content for safer transmission
                 params["encodedContents"] = base64.b64encode(
