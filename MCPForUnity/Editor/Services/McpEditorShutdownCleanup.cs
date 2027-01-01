@@ -10,7 +10,7 @@ namespace MCPForUnity.Editor.Services
     /// <summary>
     /// Best-effort cleanup when the Unity Editor is quitting.
     /// - Stops active transports so clients don't see a "hung" session longer than necessary.
-    /// - Reports this editor's last local registration to the managed server.
+    /// - Reports this editor's registrations to each managed local server.
     ///   This runs on quit only, never on domain reload.
     /// </summary>
     [InitializeOnLoad]
@@ -23,7 +23,7 @@ namespace MCPForUnity.Editor.Services
             EditorApplication.quitting += OnEditorQuitting;
         }
 
-        // A -batchmode/CI instance resolves the interactive editor's server via the global
+        // A -batchmode/CI instance can resolve the interactive editor's server via the shared
         // pidfile+port handshake, so cleanup there would stop another user's server. Mirror the
         // sibling guards (HttpAutoStartHandler, StdioBridgeHost): skip in batch unless opted in.
         internal static bool ShouldRunCleanup() =>

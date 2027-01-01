@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using MCPForUnity.Editor.Constants;
@@ -17,11 +18,13 @@ namespace MCPForUnity.Editor.Helpers
     internal static class ProjectIdentityUtility
     {
         private const string SessionPrefKey = EditorPrefKeys.SessionId;
+        internal const string LocalPortsKey = SessionPrefKey + ".LocalPorts";
         private static bool _legacyKeyCleared;
         private static string _cachedProjectName = "Unknown";
         private static string _cachedProjectHash = "default";
         private static string _fallbackSessionId;
         private static readonly Dictionary<string, string> PendingLocalSessions = new();
+        private static readonly HashSet<int> PendingLocalPorts = new();
         private static string _pendingSessionId;
         private static bool _cacheScheduled;
 
@@ -147,7 +150,11 @@ namespace MCPForUnity.Editor.Helpers
             string key = LocalSessionKey(localOrigin);
             lock (PendingLocalSessions)
             {
-                if (key != null) PendingLocalSessions[key] = sessionId;
+                if (key != null)
+                {
+                    PendingLocalSessions[key] = sessionId;
+                    PendingLocalPorts.Add(localOrigin.Port);
+                }
                 _pendingSessionId = sessionId;
             }
 
@@ -165,6 +172,11 @@ namespace MCPForUnity.Editor.Helpers
                     if (latest == null) return;
                     foreach (var session in PendingLocalSessions)
                         SessionState.SetString(session.Key, session.Value);
+                    if (PendingLocalPorts.Count > 0)
+                    {
+                        SessionState.SetIntArray(LocalPortsKey, GetLocalSessionPorts());
+                        PendingLocalPorts.Clear();
+                    }
                     PendingLocalSessions.Clear();
                     _pendingSessionId = null;
                 }
@@ -174,6 +186,13 @@ namespace MCPForUnity.Editor.Helpers
             {
                 McpLog.Warn($"Failed to persist session ID: {ex.Message}");
             }
+        }
+
+        // Switching endpoints disconnects the socket but does not release its registration.
+        internal static int[] GetLocalSessionPorts()
+        {
+            lock (PendingLocalSessions)
+                return PendingLocalPorts.Union(SessionState.GetIntArray(LocalPortsKey, Array.Empty<int>())).ToArray();
         }
 
         internal static string GetLocalSessionId(Uri origin)

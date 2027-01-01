@@ -75,8 +75,10 @@ namespace MCPForUnityTests.Editor.Services
             string saved = EditorPrefs.HasKey(projectKey) ? EditorPrefs.GetString(projectKey) : null;
             const string key = EditorPrefKeys.SessionId + ".http.59994";
             string previous = SessionState.GetString(key, "");
+            int[] previousPorts = SessionState.GetIntArray(ProjectIdentityUtility.LocalPortsKey, Array.Empty<int>());
             try
             {
+                SessionState.SetIntArray(ProjectIdentityUtility.LocalPortsKey, new[] { 59993 });
                 SessionState.SetString(key, "before-reconnect");
                 Task.Run(() =>
                 {
@@ -86,8 +88,10 @@ namespace MCPForUnityTests.Editor.Services
                 }).GetAwaiter().GetResult();
 
                 string immediate = ProjectIdentityUtility.GetLocalSessionId(origin);
+                CollectionAssert.AreEquivalent(new[] { 59993, 59994 }, ProjectIdentityUtility.GetLocalSessionPorts());
                 ProjectIdentityUtility.PersistSessionIds();
                 Assert.AreEqual("latest", immediate);
+                CollectionAssert.AreEquivalent(new[] { 59993, 59994 }, ProjectIdentityUtility.GetLocalSessionPorts());
                 Assert.AreEqual("latest", SessionState.GetString(key, ""));
                 Assert.AreEqual("latest", ProjectIdentityUtility.GetLocalSessionId(new Uri("http://[::1]:59994")));
                 Assert.IsEmpty(ProjectIdentityUtility.GetLocalSessionId(new Uri("http://example.com:59994")));
@@ -98,6 +102,7 @@ namespace MCPForUnityTests.Editor.Services
             {
                 if (saved == null) EditorPrefs.DeleteKey(projectKey);
                 else EditorPrefs.SetString(projectKey, saved);
+                SessionState.SetIntArray(ProjectIdentityUtility.LocalPortsKey, previousPorts);
                 if (previous.Length == 0) SessionState.EraseString(key);
                 else SessionState.SetString(key, previous);
             }

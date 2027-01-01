@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Services;
@@ -40,6 +41,45 @@ namespace MCPForUnityTests.Editor.Services.Server
         {
             if (value == null) EditorPrefs.DeleteKey(key);
             else EditorPrefs.SetString(key, value);
+        }
+
+        [Test]
+        public void StoppingOnePortPreservesTheOtherPortsLaunch()
+        {
+            int port = 54101;
+            while (new PidFileManager(port).HasLaunchRecord || new PidFileManager(port + 1).HasLaunchRecord)
+            {
+                port += 2;
+                Assert.Less(port, 65535, "No unused pair of test ports");
+            }
+            var first = new PidFileManager(port);
+            var second = new PidFileManager(port + 1);
+            string dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))).FullName;
+            string path = Path.Combine(dir, $"mcp_http_{port}.pid");
+            string url = $"http://127.0.0.1:{port}";
+            try
+            {
+                File.WriteAllText(path, fixture.Pid.ToString());
+                first.StoreHandshake(path, fixture.Token);
+                EditorPrefs.SetString(first.OriginKey, url);
+                second.StoreHandshake(Path.Combine(dir, $"mcp_http_{port + 1}.pid"), "second");
+                EditorPrefs.SetString(second.OriginKey, $"http://127.0.0.1:{port + 1}");
+                EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, url);
+
+                var otherEditor = new ServerManagementService(fixture, processTerminator: fixture);
+                Assert.IsTrue(otherEditor.StopLocalHttpServer());
+                Assert.AreEqual(1, fixture.Terminations);
+                Assert.IsFalse(first.HasLaunchRecord);
+                Assert.IsFalse(File.Exists(path));
+                Assert.IsTrue(new PidFileManager(port + 1).TryGetHandshake(out _, out var token));
+                Assert.AreEqual("second", token);
+            }
+            finally
+            {
+                first.ClearTracking();
+                second.ClearTracking();
+                Directory.Delete(dir, true);
+            }
         }
 
         [TestCase(false, TransportMode.Http, false)]

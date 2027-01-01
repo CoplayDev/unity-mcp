@@ -63,29 +63,34 @@ namespace MCPForUnity.Editor.Services
             return _commandBuilder.QuoteIfNeeded(s);
         }
 
-        private void ClearLocalServerPidTracking()
+        private (IPidFileManager files, string originKey) TrackingFor(int port, bool launching = false)
         {
-            _pidFileManager.ClearTracking();
+            if (_pidFileManager.GetType() == typeof(PidFileManager))
+            {
+                var scoped = new PidFileManager(port);
+                // Read a pre-upgrade launch only as a complete record for this exact port.
+                if (launching || scoped.HasLaunchRecord
+                    || !_pidFileManager.TryGetHandshake(out var path, out _)
+                    || !_pidFileManager.TryGetPortFromPidFilePath(path, out int legacyPort)
+                    || legacyPort != port || !File.Exists(path))
+                    return (scoped, scoped.OriginKey);
+            }
+            return (_pidFileManager, EditorPrefKeys.LastLocalHttpServerOrigin);
         }
 
-        private void StoreLocalHttpServerHandshake(string pidFilePath, string instanceToken, Uri launchUri)
+        private static void StoreLocalHttpServerHandshake((IPidFileManager files, string originKey) tracking,
+            string pidFilePath, string instanceToken, Uri launchUri)
         {
-            _pidFileManager.StoreHandshake(pidFilePath, instanceToken);
-            // The next editor to quit may have a different local URL configured.
+            tracking.files.StoreHandshake(pidFilePath, instanceToken);
             try
             {
-                EditorPrefs.SetString(EditorPrefKeys.LastLocalHttpServerOrigin,
+                EditorPrefs.SetString(tracking.originKey,
                     launchUri.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped));
             }
             catch (Exception ex)
             {
                 McpLog.Debug($"Could not remember the managed server origin: {ex.Message}");
             }
-        }
-
-        private bool TryGetLocalHttpServerHandshake(out string pidFilePath, out string instanceToken)
-        {
-            return _pidFileManager.TryGetHandshake(out pidFilePath, out instanceToken);
         }
 
         private string GetLocalHttpServerPidFilePath(int port)
@@ -96,11 +101,6 @@ namespace MCPForUnity.Editor.Services
         private bool TryReadPidFromPidFile(string pidFilePath, out int pid)
         {
             return _pidFileManager.TryReadPid(pidFilePath, out pid);
-        }
-
-        private bool TryGetStoredLocalServerPid(int expectedPort, out int pid)
-        {
-            return _pidFileManager.TryGetStoredPid(expectedPort, out pid);
         }
 
         /// <summary>
@@ -281,7 +281,8 @@ namespace MCPForUnity.Editor.Services
             try
             {
                 // Clear any stale handshake state from prior launches.
-                ClearLocalServerPidTracking();
+                var tracking = TrackingFor(portForPid, launching: true);
+                tracking.files.ClearTracking();
                 _lastLaunchedProcess = null;
 
                 // Best-effort: delete stale pidfile if it exists.
@@ -327,7 +328,7 @@ namespace MCPForUnity.Editor.Services
                 _lastLaunchedProcess = System.Diagnostics.Process.Start(startInfo);
                 if (!string.IsNullOrEmpty(pidFilePath))
                 {
-                    StoreLocalHttpServerHandshake(pidFilePath, instanceToken, uriForPid);
+                    StoreLocalHttpServerHandshake(tracking, pidFilePath, instanceToken, uriForPid);
                 }
                 return true;
             }
@@ -350,13 +351,13 @@ namespace MCPForUnity.Editor.Services
         {
             var origin = HttpEndpointUtility.GetLocalOrigin(HttpEndpointUtility.GetLocalBaseUrl());
             if (origin == null) return false;
-            if (CanStopManualServer(out var stale))
+            if (CanStopManualServer(origin.Port, out var stale))
                 return StopUntrackedServerAsync(origin, stale, synchronous: true).GetAwaiter().GetResult();
             if (!TryVerifyLaunch(origin, out var launch) || !TerminateProcess(launch.pid)
                 || _processDetector.ProcessExists(launch.pid))
                 return false;
 
-            ClearStoppedLaunch(launch);
+            ClearStoppedLaunch(origin.Port, launch);
             return true;
         }
 
@@ -364,7 +365,7 @@ namespace MCPForUnity.Editor.Services
         {
             var origin = HttpEndpointUtility.GetLocalOrigin(HttpEndpointUtility.GetLocalBaseUrl());
             if (origin == null) return false;
-            if (CanStopManualServer(out var stale))
+            if (CanStopManualServer(origin.Port, out var stale))
                 return await StopUntrackedServerAsync(origin, stale);
             if (!TryVerifyLaunch(origin, out var launch)) return false;
 
@@ -386,27 +387,31 @@ namespace MCPForUnity.Editor.Services
                 await Task.Delay(100);
             }
 
-            ClearStoppedLaunch(launch);
+            ClearStoppedLaunch(origin.Port, launch);
             return true;
         }
 
-        private void ClearStoppedLaunch((string path, string token, int pid) launch)
+        private void ClearStoppedLaunch(int port, (string path, string token, int pid) launch)
         {
-            if (TryGetLocalHttpServerHandshake(out var path, out var token)
+            var files = TrackingFor(port).files;
+            if (files.TryGetHandshake(out var path, out var token)
                 && path == launch.path && token == launch.token
                 && TryReadPidFromPidFile(path, out int pid) && pid == launch.pid)
             {
                 DeletePidFile(path);
-                ClearLocalServerPidTracking();
+                files.ClearTracking();
             }
         }
 
         private bool TryVerifyLaunch(Uri origin, out (string path, string token, int pid) launch)
         {
             launch = default;
-            var saved = EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerOrigin, "");
-            if (origin == null || (saved.Length > 0 && HttpEndpointUtility.GetLocalOrigin(saved) != origin)
-                || !TryGetLocalHttpServerHandshake(out var path, out var token) || string.IsNullOrEmpty(token)
+            if (origin == null) return false;
+            var tracking = TrackingFor(origin.Port);
+            string saved = EditorPrefs.GetString(tracking.originKey, "");
+            if ((saved.Length == 0 && tracking.originKey != EditorPrefKeys.LastLocalHttpServerOrigin)
+                || (saved.Length > 0 && HttpEndpointUtility.GetLocalOrigin(saved) != origin)
+                || !tracking.files.TryGetHandshake(out var path, out var token) || string.IsNullOrEmpty(token)
                 || !TryGetPortFromPidFilePath(path, out int port) || origin.Port != port
                 || !TryReadPidFromPidFile(path, out int pid) || pid <= 1 || pid == GetCurrentProcessIdSafe())
                 return false;
@@ -425,13 +430,36 @@ namespace MCPForUnity.Editor.Services
         // sends the server-assigned registration ID, never a process termination request.
         public bool StopManagedLocalHttpServer()
         {
-            var origin = HttpEndpointUtility.GetLocalOrigin(
-                EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerOrigin, ""));
-            if (origin == null) return false;
-            string session = ProjectIdentityUtility.GetLocalSessionId(origin);
             string project = ProjectIdentityUtility.GetProjectHash();
-            return !string.IsNullOrEmpty(session) && !string.IsNullOrEmpty(project) && project != "default"
-                && TryVerifyLaunch(origin, out var launch) && NotifyQuit(origin, launch.token, project, session);
+            if (string.IsNullOrEmpty(project) || project == "default") return false;
+
+            var ports = ProjectIdentityUtility.GetLocalSessionPorts();
+            // An editor upgraded during a domain reload has session IDs but no port list.
+            if (ports.Length == 0)
+            {
+                var legacy = HttpEndpointUtility.GetLocalOrigin(EditorPrefs.GetString(EditorPrefKeys.LastLocalHttpServerOrigin, ""));
+                if (legacy == null) return false;
+                ports = new[] { legacy.Port };
+            }
+
+            // Share the HTTP wait budget. Process verification can itself take over
+            // 500 ms on Windows and must not prevent an otherwise valid notification.
+            var wait = new System.Diagnostics.Stopwatch();
+            bool notified = false;
+            foreach (int port in ports)
+            {
+                int remaining = 500 - (int)wait.ElapsedMilliseconds;
+                if (remaining <= 0) break;
+                string key = TrackingFor(port).originKey;
+                var origin = HttpEndpointUtility.GetLocalOrigin(EditorPrefs.GetString(key, ""));
+                if (origin?.Port != port) continue;
+                string session = ProjectIdentityUtility.GetLocalSessionId(origin);
+                if (string.IsNullOrEmpty(session) || !TryVerifyLaunch(origin, out var launch)) continue;
+                wait.Start();
+                notified |= NotifyQuit(origin, launch.token, project, session, remaining);
+                wait.Stop();
+            }
+            return notified;
         }
 
         private static HttpClient LocalClient() =>
@@ -441,7 +469,7 @@ namespace MCPForUnity.Editor.Services
                 MaxResponseContentBufferSize = 16384
             };
 
-        internal static bool NotifyQuit(Uri origin, string token, string project, string session)
+        internal static bool NotifyQuit(Uri origin, string token, string project, string session, int timeoutMs = 500)
         {
             try
             {
@@ -452,7 +480,7 @@ namespace MCPForUnity.Editor.Services
                 request.Headers.Add("X-Unity-Session-Id", session);
                 var send = client.SendAsync(request);
                 // Bound the editor wait even on Mono versions that ignore the connect timeout.
-                if (!send.Wait(500)) return false;
+                if (!send.Wait(timeoutMs)) return false;
                 using var response = send.Result;
                 return response.StatusCode == System.Net.HttpStatusCode.Accepted;
             }
@@ -511,7 +539,8 @@ namespace MCPForUnity.Editor.Services
                 int port = uri.Port;
 
                 // Handshake path: if we have a pidfile+token and the PID is still the listener, treat as running.
-                if (TryGetLocalHttpServerHandshake(out var pidFilePath, out var instanceToken)
+                var files = TrackingFor(port).files;
+                if (files.TryGetHandshake(out var pidFilePath, out _)
                     && TryReadPidFromPidFile(pidFilePath, out var pidFromFile)
                     && pidFromFile > 0)
                 {
@@ -529,7 +558,7 @@ namespace MCPForUnity.Editor.Services
                 }
 
                 // Strong signal: stored PID is still the listener.
-                if (TryGetStoredLocalServerPid(port, out int storedPid) && storedPid > 0)
+                if (files.TryGetStoredPid(port, out int storedPid) && storedPid > 0)
                 {
                     if (pids.Contains(storedPid))
                     {
@@ -694,10 +723,10 @@ namespace MCPForUnity.Editor.Services
 
         // A normal final quit can leave the old launch record behind. Ignore it only
         // while its exact PID is known to be gone, and never clear a different launch.
-        private bool CanStopManualServer(out (string path, string token, int pid) stale)
+        private bool CanStopManualServer(int port, out (string path, string token, int pid) stale)
         {
             stale = default;
-            if (!TryGetLocalHttpServerHandshake(out var path, out var token)) return true;
+            if (!TrackingFor(port).files.TryGetHandshake(out var path, out var token)) return true;
             if (!TryReadPidFromPidFile(path, out int pid) || pid <= 1 || _processDetector.ProcessExists(pid))
                 return false;
 
@@ -717,7 +746,7 @@ namespace MCPForUnity.Editor.Services
             }
             catch (Exception) { return false; }
             return HttpEndpointUtility.GetLocalOrigin(HttpEndpointUtility.GetLocalBaseUrl()) == origin
-                && CanStopManualServer(out var record) && record == stale
+                && CanStopManualServer(origin.Port, out var record) && record == stale
                 && TryGetManualListener(origin.Port, out int current) && current == pid
                 && TerminateProcess(pid) && !_processDetector.ProcessExists(pid);
         }
