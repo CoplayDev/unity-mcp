@@ -79,6 +79,28 @@ namespace MCPForUnityTests.Editor.Clients
                 "the shared MCP config tree is not evidence of a Pi install; detection must key on Pi's agent dir");
         }
 
+        /// <summary>AtomCode reads mcp.json from ATOMCODE_HOME, or ~/.atomcode when it is unset or empty.</summary>
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("atomcode-home")]
+        public void AtomCodeConfigurator_FollowsAtomCodeHome(string folder)
+        {
+            string previous = System.Environment.GetEnvironmentVariable("ATOMCODE_HOME");
+            string home = string.IsNullOrEmpty(folder) ? folder : Path.Combine(Path.GetTempPath(), folder);
+            string defaultHome = Path.Combine(
+                System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile), ".atomcode");
+            try
+            {
+                System.Environment.SetEnvironmentVariable("ATOMCODE_HOME", home);
+                Assert.AreEqual(Path.Combine(string.IsNullOrEmpty(home) ? defaultHome : home, "mcp.json"),
+                    new AtomCodeConfigurator().GetConfigPath());
+            }
+            finally
+            {
+                System.Environment.SetEnvironmentVariable("ATOMCODE_HOME", previous);
+            }
+        }
+
         private static string PiAgentDirectory()
         {
             string overrideDir = System.Environment.GetEnvironmentVariable("PI_CODING_AGENT_DIR");

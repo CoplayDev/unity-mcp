@@ -26,6 +26,7 @@ MCP for Unity auto-configures every client the package detects on your machine. 
 | **Gemini CLI** | HTTP | yes | yes | yes | Auto-connects. |
 | **OpenClaw** | HTTP / stdio | yes | yes | yes | Requires `openclaw-mcp-bridge` plugin enabled. Follows MCP for Unity's transport choice. |
 | **Antigravity** | HTTP | yes | yes | varies | Requires an MCP toggle in Antigravity settings. |
+| **AtomCode** | HTTP / stdio | yes | yes | yes | Terminal-based agent. Run `/mcp reload` or restart it after config. |
 | **Pi** | stdio / HTTP | yes | yes | yes | Needs an MCP extension (Pi ships no MCP client of its own): `pi install npm:pi-mcp-adapter`. Writes the shared `~/.config/mcp/mcp.json`. |
 
 ## How to pick
@@ -33,7 +34,7 @@ MCP for Unity auto-configures every client the package detects on your machine. 
 - **You want it to just work**: Claude Desktop. Stdio means no port conflicts and no firewall prompts.
 - **You're building a multi-agent or remote workflow**: anything HTTP. Multiple clients can share one Python server; see [Multi-Instance Routing](/guides/multi-instance).
 - **You're already in your IDE**: Cursor, VS Code Copilot, or Cline — keeps you in flow.
-- **You want a terminal**: Claude Code, Copilot CLI, Codex, Gemini CLI, Qwen Code, or Pi.
+- **You want a terminal**: Claude Code, Copilot CLI, Codex, Gemini CLI, Qwen Code, AtomCode, or Pi.
 
 ## Manual configuration
 
