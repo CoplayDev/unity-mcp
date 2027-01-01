@@ -18,7 +18,10 @@ from services.tools.preflight import preflight
 
 @mcp_for_unity_tool(
     description=(
-        "Performs asset operations (import, create, modify, delete, etc.) in Unity.\n\n"
+        "Performs asset operations (import, create, modify, delete, etc.) in Unity. "
+        "Read built AssetBundles with list_asset_bundles (directory navigation) or "
+        "get_asset_bundle_info (asset/scene names without loading assets). Both use "
+        "project-local paths and bounded page_size/page_number output.\n\n"
         "For search, set `path` to an existing folder (e.g. 'Assets') and put asset names or "
         "AssetDatabase queries in `search_pattern` (e.g. 'Player t:Prefab').\n"
         "Tip (payload safety): for `action=\"search\"`, prefer paging (`page_size`, `page_number`) and keep "
@@ -31,8 +34,9 @@ from services.tools.preflight import preflight
 )
 async def manage_asset(
     ctx: Context,
-    action: Annotated[Literal["import", "create", "modify", "delete", "duplicate", "move", "rename", "search", "get_info", "create_folder", "get_components"], "Perform CRUD operations on assets."],
-    path: Annotated[str, "Asset path (e.g., 'Materials/MyMaterial.mat'). For search, use an existing folder such as 'Assets'."],
+    action: Annotated[Literal["import", "create", "modify", "delete", "duplicate", "move", "rename", "search", "get_info", "create_folder", "get_components", "list_asset_bundles", "get_asset_bundle_info"], "Perform asset operations or read built AssetBundles."],
+    path: Annotated[str, "Asset path (e.g., 'Materials/MyMaterial.mat'). For search, use an existing folder such as 'Assets'. "
+                         "For bundles: a project-relative directory/file, e.g., 'Builds/AssetBundles' or 'Builds/AssetBundles/characters'. Symbolic links are not traversed."],
     asset_type: Annotated[str,
                           "Asset type (e.g., 'Material', 'Folder') - required for 'create'. Note: For ScriptableObjects, use manage_scriptable_object."] | None = None,
     properties: Annotated[dict[str, Any] | str,
@@ -49,15 +53,18 @@ async def manage_asset(
     filter_date_after: Annotated[str,
                                  "Date after which to filter"] | None = None,
     page_size: Annotated[int | float | str,
-                         "Positive page size for pagination. Recommended: 25 (smaller for LLM-friendly responses)."] | None = None,
+                         "Positive page size for pagination. Recommended: 25 (smaller for LLM-friendly responses). "
+                         "Bundle actions default to 25 and allow 1-200."] | None = None,
     page_number: Annotated[int | float | str,
                            "Positive page number for pagination (1-based)."] | None = None,
 ) -> dict[str, Any]:
     unity_instance = await get_unity_instance_from_context(ctx)
+    action_l = (action or "").lower()
 
     # Best-effort guard: if Unity is compiling/reloading or known external changes are pending,
     # wait/refresh to avoid stale reads and flaky timeouts.
-    gate = await preflight(ctx, wait_for_no_compile=True, refresh_if_dirty=True)
+    gate = await preflight(ctx, wait_for_no_compile=True,
+                           refresh_if_dirty=action_l not in {"list_asset_bundles", "get_asset_bundle_info"})
     if gate is not None:
         return gate.model_dump()
 
@@ -73,7 +80,6 @@ async def manage_asset(
     # --- Payload-safe normalization for common LLM mistakes (search) ---
     # Unity's C# handler requires `path` to be a valid folder scope. Normalize queries like
     # "t:MonoScript" misplaced in `path` into search_pattern + Assets scope before validation.
-    action_l = (action or "").lower()
     if action_l == "search":
         try:
             raw_path = (path or "").strip()
