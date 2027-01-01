@@ -69,6 +69,10 @@ namespace MCPForUnityTests.Editor.Services
             _guardOptions = SessionState.GetInt(GuardPrefix + "OriginalOptions", 0);
             _marker = File.Exists(MarkerPath) ? File.ReadAllBytes(MarkerPath) : null;
             _jobs.Clear();
+            // UnityTest coroutines yield to the bridge. Keep the outer run pollable by ID
+            // while the synthetic runner owns the current-job slot.
+            if (!string.IsNullOrEmpty(_originalCurrent) && _originalJobs.TryGetValue(_originalCurrent, out var outer))
+                _jobs.Add(_originalCurrent, outer);
             ManagerField("_currentJobId").SetValue(null, null);
             ServiceField.SetValue(null, null);
             TestRunStatus.MarkFinished();
@@ -154,7 +158,9 @@ namespace MCPForUnityTests.Editor.Services
             InvokeManager("PersistToSessionState", true);
             ManagerField("_lastPersistUnixMs").SetValue(null, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 1000);
             TestJobManager.OnLeafTestFinished("Fixture.LastTest", true, "assertion failed");
-            Assert.AreEqual(0, (int)JObject.Parse(SessionState.GetString(JobsKey, ""))["jobs"][0]["completed_tests"]);
+            var persisted = JObject.Parse(SessionState.GetString(JobsKey, ""))["jobs"]
+                .Single(j => (string)j["job_id"] == job.JobId);
+            Assert.AreEqual(0, (int)persisted["completed_tests"]);
 
             InvokeManager("BeforeAssemblyReload");
             _jobs.Clear();
@@ -276,6 +282,9 @@ namespace MCPForUnityTests.Editor.Services
 
             double deadline = EditorApplication.timeSinceStartup + 5;
             while (scheduled.Count < 2 && EditorApplication.timeSinceStartup < deadline) yield return null;
+            if (!string.IsNullOrEmpty(_originalCurrent) && _originalJobs.TryGetValue(_originalCurrent, out var outer))
+                Assert.AreSame(outer, TestJobManager.GetJob(_originalCurrent),
+                    "Polling the enclosing bridge run must still find its job while queued tests yield.");
             CollectionAssert.AreEqual(new[] { "A", "C" }, scheduled);
             Assert.IsTrue(stale.IsCanceled);
             service.RunFinished(ResultStub.Suite(new ResultStub("C", "Failed")));
