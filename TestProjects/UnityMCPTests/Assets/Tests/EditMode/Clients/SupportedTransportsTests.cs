@@ -43,8 +43,8 @@ namespace MCPForUnityTests.Editor.Clients
         [Test]
         public void Codex_ManualSnippet_RendersUrl_WhenHttpPreferred()
         {
-            const string scope = EditorPrefKeys.HttpTransportScope;
-            const string localUrl = EditorPrefKeys.HttpBaseUrl;
+            string scope = EditorPrefKeys.HttpTransportScope;
+            string localUrl = EditorPrefKeys.HttpBaseUrl;
             string priorScope = EditorPrefs.HasKey(scope) ? EditorPrefs.GetString(scope) : null;
             string priorUrl = EditorPrefs.HasKey(localUrl) ? EditorPrefs.GetString(localUrl) : null;
             try

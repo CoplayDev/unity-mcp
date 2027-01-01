@@ -69,8 +69,12 @@ namespace MCPForUnityTests.Editor.Helpers
                          EditorPrefKeys.HttpBaseUrl, EditorPrefKeys.HttpRemoteBaseUrl })
             {
                 _previousSettings[key] = EditorPrefs.HasKey(key) ? EditorPrefs.GetString(key) : null;
-                EditorPrefs.DeleteKey(key);
             }
+            EditorPrefs.DeleteKey(EditorPrefKeys.GitUrlOverride);
+            // Missing project keys can inherit the user's legacy endpoint.
+            EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "local");
+            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8080");
+            EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, "");
             // Default to stdio mode for existing tests unless specified otherwise
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, false);
             // Ensure deterministic uvx args ordering for these tests regardless of editor settings
