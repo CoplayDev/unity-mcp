@@ -170,6 +170,19 @@ namespace MCPForUnity.Editor.Helpers
             }
         }
 
+        internal static void ValidateHttpUrl(string httpUrl, WindowRefreshContext context)
+        {
+            if (!Uri.TryCreate(httpUrl, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+                string.IsNullOrEmpty(uri.Host))
+                throw new InvalidOperationException("Set a valid HTTP or HTTPS server URL before configuring Codex.");
+
+            if ((context?.Remote ?? HttpEndpointUtility.IsRemoteScope()) &&
+                !HttpEndpointUtility.IsRemoteUrlAllowed(uri,
+                    context?.AllowInsecureRemoteHttp ?? HttpEndpointUtility.AllowInsecureRemoteHttp(), out var error))
+                throw new InvalidOperationException(error);
+        }
+
         /// <summary>
         /// Creates a TomlTable for the unityMCP server configuration
         /// </summary>
@@ -182,16 +195,7 @@ namespace MCPForUnity.Editor.Helpers
             {
                 // Validate before serializing either a manual snippet or a replacement registration.
                 string httpUrl = context == null ? HttpEndpointUtility.GetMcpRpcUrl() : context.RpcUrl;
-                if (!Uri.TryCreate(httpUrl, UriKind.Absolute, out var uri) ||
-                    (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
-                    string.IsNullOrEmpty(uri.Host))
-                    throw new InvalidOperationException("Set a valid HTTP or HTTPS server URL before configuring Codex.");
-
-                if ((context?.Remote ?? HttpEndpointUtility.IsRemoteScope()) &&
-                    !HttpEndpointUtility.IsRemoteUrlAllowed(uri,
-                        context?.AllowInsecureRemoteHttp ?? HttpEndpointUtility.AllowInsecureRemoteHttp(), out var error))
-                    throw new InvalidOperationException(error);
-
+                ValidateHttpUrl(httpUrl, context);
                 unityMCP["url"] = new TomlString { Value = httpUrl };
             }
             else
