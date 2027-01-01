@@ -24,7 +24,7 @@ AllowedTools: Write(reports/**),ReadMcpResourceTool,mcp__unity__manage_editor,mc
   ]]></system-out>
 </testcase>
 
-- If test fails, include: `<failure message="reason"/>`
+- Keep evidence inside `<system-out>` or `<system-err>`. For a failed or unexecuted test, add a `<failure message="reason"/>` child. Do not put outcome attributes or bare text on `<testcase>`.
 - TESTID must be one of: GO-0, GO-1, GO-2, GO-3, GO-4, GO-5, GO-6, GO-7, GO-8, GO-9, GO-10
 
 ---

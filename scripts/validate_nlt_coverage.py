@@ -41,8 +41,15 @@ def read_case(test_id: str, paths: list[Path]) -> ET.Element:
         return failure(test_id, "Required test was skipped")
     if any(child.tag not in {"system-out", "system-err"} or len(child) for child in case):
         return failure(test_id, "Unexpected testcase content")
-    for key in ("status", "result"):
-        if key in case.attrib and case.get(key).lower() not in {"run", "passed", "success"}:
+    # Text is evidence only inside the output elements. T-I intentionally logs failures
+    # from invalid edits, so never infer a test result from words in those diagnostics.
+    if (case.text or "").strip() or any((child.tail or "").strip() for child in case):
+        return failure(test_id, "Unexpected text outside testcase output")
+    for attr, value in case.attrib.items():
+        key = attr.rsplit("}", 1)[-1].lower()
+        if key in {"skip", "skipped", "disabled", "failed", "failure", "failures", "error", "errors"}:
+            return failure(test_id, f"Unexpected outcome attribute: {key}")
+        if key in {"status", "result"} and value.lower() not in {"run", "passed", "success"}:
             return failure(test_id, f"Non-passing {key} attribute")
     return case
 

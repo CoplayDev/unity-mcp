@@ -28,7 +28,7 @@ AllowedTools: Write(reports/**),mcp__unity__apply_text_edits,mcp__unity__script_
 
 - Must end with the closing tag `</testcase>` (well‑formed XML only).
 
-- If test fails, include: `<failure message="reason"/>`
+- Keep evidence inside `<system-out>` or `<system-err>`. For a failed or unexecuted test, add a `<failure message="reason"/>` child. Do not put outcome attributes or bare text on `<testcase>`.
 - TESTID must be one of: NL-0, NL-1, NL-2, NL-3, NL-4
 5) **NO RESTORATION** - tests build additively on previous state.
 6) **STRICT FRAGMENT EMISSION** - After each test, immediately emit a clean XML file under `reports/<TESTID>_results.xml` with exactly one `<testcase>` whose `name` begins with the exact test id. No prologue/epilogue or fences. If the test fails, include a `<failure message="..."/>` and still emit.

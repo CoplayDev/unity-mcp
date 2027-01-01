@@ -55,6 +55,17 @@ def test_all_required_fragments_pass_including_staged_only(reports):
     '<testcase name="GO-1"><skipped/></testcase>',
     '<testcase name="GO-1" status="notrun"/>',
     '<testcase name="GO-1" result="failed"/>',
+    '<testcase name="GO-1" skipped="true"/>',
+    '<testcase name="GO-1" disabled="true" result="passed"/>',
+    '<testcase name="GO-1" failure="assertion failed"/>',
+    '<testcase name="GO-1" error="timeout"/>',
+    '<testcase name="GO-1" xmlns:r="urn:test" r:failed="1"/>',
+    '<testcase name="GO-1" status="passed" Result="failed"/>',
+    '<testcase name="GO-1">FAILED: assertion was false</testcase>',
+    '<testcase name="GO-1"><![CDATA[unexpected text]]><system-out>ok</system-out></testcase>',
+    '<testcase name="GO-1"><system-out>started</system-out>FAILED</testcase>',
+    '<testcase name="GO-1"><system-err/>aborted<system-out>ok</system-out></testcase>',
+    '<testcase name="GO-1" failure="yes"><failure message="original">trace</failure></testcase>',
     '<testcase name="GO-1"><failure message="original failure"/></testcase>',
     '<testcase name="GO-1"><error>original error</error></testcase>',
     '<testcase name="GO-1"><testcase name="GO-1"><failure/></testcase></testcase>',
@@ -72,6 +83,20 @@ def test_invalid_result_fails_the_gate_and_the_aggregate(reports, bad):
     assert case.find("failure") is not None or case.find("error") is not None
     if bad and "original" in bad:
         assert ET.tostring(case, encoding="unicode").replace(" />", "/>") == bad
+
+
+def test_passes_allow_minimal_cases_and_keep_diagnostics_as_text(reports):
+    (reports / "GO-1_results.xml").write_text('<testcase name="GO-1"/>')
+    (reports / "T-I_results.xml").write_text(
+        '<testcase name="T-I" status="run" result="Passed" time="0.1">\n'
+        '  <system-out><![CDATA[expected <failure/> on invalid input]]></system-out>\n'
+        '  <system-err>error &amp; warning captured</system-err>\n'
+        '</testcase>'
+    )
+    suite = run_gate(reports, 0)
+    case = suite.find("testcase[@name='T-I']")
+    assert case.findtext("system-out") == "expected <failure/> on invalid input"
+    assert case.findtext("system-err") == "error & warning captured"
 
 
 def test_staged_duplicate_cannot_be_hidden_by_a_passing_fragment(reports):
