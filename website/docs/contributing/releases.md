@@ -1,111 +1,53 @@
 # Releasing (Maintainers)
 
-This repo uses a two-branch flow to keep `main` stable for users:
+Feature PRs land on `beta`. The manual **Release** workflow promotes one tested beta commit to `main`, creates the release tag and publishes the artifacts.
 
-- `beta`: integration branch where feature PRs land
-- `main`: stable branch that should match the latest release tag
+## Before starting
 
-## Release checklist
+1. Confirm that `beta` contains the current `main` commit, including any fixes made directly on `main`. If needed, merge `main` into `beta` through a PR first.
+2. Check that Unity licensing is available to trusted workflows. Both release pipelines require the Unity matrix and Python tests. Missing license secrets still produce a visible skip on ordinary fork PRs.
+3. Finish pending beta merges and automated version bumps. Keep both branches stable while the release runs. The workflow creates its own promotion PR.
 
-### 1) Promote `beta` to `main` via PR
+Workflow changes take effect on the branch that runs them. Ensure the release workflow and its reusable test workflows are available together on `main` before relying on a new gate.
 
-- Create a PR with:
-  - base: `main`
-  - compare: `beta`
-- Ensure required CI checks are green.
-- Merge the PR.
+## Choose the release version
 
-Release note quality depends on how you merge:
+In **Actions → Release → Run workflow**, select the **main** branch. The workflow removes the prerelease suffix from the Unity package version on `beta`, then applies your selection.
 
-- Squash-merging feature PRs into `beta` is OK.
-- Avoid squash-merging the `beta -> main` promotion PR. Prefer a merge commit (or rebase merge) so GitHub can produce better auto-generated release notes.
+| Selection | Effect | From `10.4.2-beta.12` |
+| --- | --- | --- |
+| `none` | Release the existing version without the prerelease suffix | `10.4.2` |
+| `patch` (default) | Increment the patch number | `10.4.3` |
+| `minor` | Increment the minor number and reset the patch | `10.5.0` |
+| `major` | Increment the major number and reset the minor and patch | `11.0.0` |
 
-### 2) Run the Release workflow (manual)
+Check whether the desired tag already exists before dispatch. After a release the automated sync normally advances the beta package to the next patch with a `-beta.1` suffix, so select `none` to ship that patch.
 
-- Go to **GitHub → Actions → Release**
-- Click **Run workflow**
-- Select:
-  - `patch`, `minor`, or `major`
-- Run it on branch: `main`
+## What the workflow verifies
 
-What the workflow does:
+1. GitHub records the `main` SHA at dispatch. When the candidate job runs, it reads the current `beta` SHA once. Both test suites check out that beta SHA.
+2. The workflow checks that the branches still match and that the candidate includes the dispatch commit. It creates `release/vX.Y.Z-<run-id>-<attempt>` from the tested SHA. A new dispatch or rerun gets a new branch. The only permitted changes are version values in `MCPForUnity/package.json`, `manifest.json`, `Server/pyproject.toml`, `Server/uv.lock` and any existing server source URL pins in `Server/README.md`. Duplicate JSON keys in either manifest stop the release.
+3. While GitHub reports `BLOCKED` or `UNKNOWN`, the workflow waits up to 30 minutes for checks and approvals. Only `CLEAN` or `HAS_HOOKS` allow promotion. An `UNSTABLE` result stops the run before any merge request.
+4. The workflow rechecks both branches and requests one immediate merge of the verified PR head into `main`. It checks the returned commit's two parents and file tree before creating the annotated tag.
+5. Docker, PyPI and MCPB jobs build from the verified merge SHA. The workflow also opens a PR to sync `main` back into `beta` and dispatches the release notes update.
 
-1. Creates a temporary `release/vX.Y.Z` branch with the version bump commit
-2. Opens a PR from that branch into `main`
-3. Auto-merges the PR (or waits for required checks, then merges)
-4. Creates an annotated tag `vX.Y.Z` on the merged commit
-5. Creates a GitHub Release for the tag
-6. Publishes artifacts (Docker / PyPI / MCPB)
-7. Opens a PR to merge `main` back into `beta` (so `beta` gets the bump)
-8. Auto-merges the sync PR
-9. Cleans up the temporary release branch
+## Verify the release
 
-### 3) Verify release outputs
+- Confirm that the candidate summary matches the expected beta commit and the Unity and Python matrices succeeded.
+- Compare the release PR's merge SHA with the commit behind the annotated tag. For a local tag, use `git rev-parse 'vX.Y.Z^{commit}'`.
+- Confirm the GitHub Release, the attached `unity-mcp-X.Y.Z.mcpb`, the Docker image tagged `vX.Y.Z` and the PyPI distribution at `X.Y.Z`.
+- Check the beta sync and release notes jobs independently. These can finish after publication.
 
-- Confirm a new tag exists: `vX.Y.Z`
-- Confirm a GitHub Release exists for the tag
-- Confirm artifacts:
-  - Docker image published with version `X.Y.Z`
-  - PyPI package published (if configured)
-  - `unity-mcp-X.Y.Z.mcpb` attached to the GitHub Release
+## Beta prereleases
 
-## Required repo settings
+A push to `beta` touching `Server/` or `MCPForUnity/` starts the beta release pipeline. Its Unity and Python gates, Unity version PR and PyPI build all use the push SHA. The Unity beta counter and the timestamped Python prerelease are generated separately. A bot merge of the version PR does not start another publication.
 
-### Branch protection (Rulesets)
+## Repository settings and recovery
 
-The release workflow uses PRs instead of direct pushes, so it works with strict branch protection. No bypass actors are required.
+Allow merge commits and configure branch protection so the automation can merge once required checks and approvals are satisfied. The promotion PR requires a direct merge after those checks. It never schedules auto-merge or joins a merge queue. The separate post-release sync PR can use auto-merge when enabled.
 
-Recommended ruleset for `main`:
-
-- Require PR before merging
-- Allowed merge methods: `merge`, `rebase` (no squash for promotion PRs)
-- Required approvals: `0` (so automated PRs can merge without human review)
-- Optionally require status checks
-
-Recommended ruleset for `beta`:
-
-- Require PR before merging
-- Allowed merge methods: `squash` (for feature PRs)
-- Required approvals: `0` (so the sync PR can auto-merge)
-
-### Enable auto-merge (required)
-
-The workflow uses `gh pr merge --auto` to automatically merge PRs once checks pass.
-
-To enable:
-
-1. Go to **Settings → General**
-2. Scroll to **Pull Requests**
-3. Check **Allow auto-merge**
-
-Without this setting, the workflow will fall back to direct merge attempts, which may fail if branch protection requires checks.
-
-## Failure modes and recovery
-
-### Tag already exists
-
-The workflow fails if the computed tag already exists. Pick a different bump type or investigate why a tag already exists for that version.
-
-### Bump PR fails to merge
-
-If the version bump PR cannot be merged (e.g., required checks fail):
-
-- The workflow will fail before creating a tag.
-- Fix the issue, then either:
-  - Manually merge the PR and create the tag/release, or
-  - Close the PR, delete the `release/vX.Y.Z` branch, and re-run the workflow.
-
-### Sync PR (`main -> beta`) fails
-
-If the sync PR has merge conflicts:
-
-- The workflow will fail after the release is published (artifacts are already out).
-- Manually resolve conflicts in the sync PR and merge it.
-
-### Leftover release branch
-
-If the workflow fails mid-run, a `release/vX.Y.Z` branch may remain. Delete it manually before re-running:
-
-```bash
-git push origin --delete release/vX.Y.Z
-```
+- **The run stopped before promotion.** Inspect the previous attempt's PR, branch, `main` and tag. If the PR merged or the tag exists, follow the recovery steps below. Otherwise, close any superseded promotion PR without merging it. Resolve blocking checks and review any branch changes before starting a fresh release from `main`. The new PR needs its own checks and approvals.
+- **A temporary branch remains.** Failed attempts leave their branches for review, including when a push succeeded before PR creation. A retry can proceed without deleting them. To retire an obsolete branch, verify that no open PR uses it and its tip still matches the exact SHA logged by the original attempt. Delete only that ref with a lease on the reviewed SHA. If the SHA is missing or changed, leave the branch for manual review.
+- **A check failed after the PR merged.** Inspect the actual merge, both branch tips and existing tags before retrying. Reconcile any unexpected changes through review and run the gates again. Avoid tagging a later `main` tip by hand.
+- **A tag or artifact already exists.** Compare its commit and version to the intended release and recover the failed publication step. Preserve published versions and existing tags.
+- **The sync PR conflicts.** Check the publication jobs separately. Resolve the sync PR into `beta` before starting the next release.

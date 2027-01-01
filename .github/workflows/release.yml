@@ -19,190 +19,104 @@ on:
         required: true
 
 jobs:
+  candidate:
+    name: Pin the beta candidate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - name: Resolve beta once for both test suites and promotion
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Dispatch the release from main."
+            exit 1
+          fi
+          SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/beta" --jq .object.sha)
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Testing beta $SHA for promotion onto main $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
   unity_tests:
     name: Unity tests gate
+    needs: candidate
     uses: ./.github/workflows/unity-tests.yml
     with:
-      ref: beta
+      ref: ${{ needs.candidate.outputs.sha }}
+      require_execution: true
     secrets: inherit
 
   python_tests:
     name: Python tests gate
+    needs: candidate
     uses: ./.github/workflows/python-tests.yml
     with:
-      ref: beta
+      ref: ${{ needs.candidate.outputs.sha }}
 
   bump:
     name: Bump version, tag, and create release
     runs-on: ubuntu-latest
-    needs: [unity_tests, python_tests]
+    needs: [candidate, unity_tests, python_tests]
     permissions:
       contents: write
       pull-requests: write
+    env:
+      CANDIDATE_SHA: ${{ needs.candidate.outputs.sha }}
     outputs:
       new_version: ${{ steps.compute.outputs.new_version }}
-      tag: ${{ steps.tag.outputs.tag }}
+      tag: ${{ steps.compute.outputs.tag }}
+      merge_sha: ${{ steps.tag.outputs.merge_sha }}
       bump_branch: ${{ steps.bump_branch.outputs.name }}
     steps:
-      - name: Ensure workflow is running on main
+      - name: Check out the tested candidate
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.candidate.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Check release branches and compute version
+        id: compute
+        env:
+          BUMP: ${{ inputs.version_bump }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF_NAME}" != "main" ]]; then
-            echo "This workflow must be run on the main branch. Current ref: ${GITHUB_REF_NAME}" >&2
+          [[ "$(git rev-parse HEAD)" == "$CANDIDATE_SHA" ]]
+          python3 tools/verify_release.py branches "$CANDIDATE_SHA" "$GITHUB_SHA"
+          # Any main-only changes must go through the same tests as the rest of beta.
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "$CANDIDATE_SHA"; then
+            echo "::error::Sync main into beta and test the resulting candidate before promotion."
             exit 1
           fi
 
-      - name: Checkout repository
-        uses: actions/checkout@v6
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - name: Show current versions
-        id: preview
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "============================================"
-          echo "CURRENT VERSION STATUS"
-          echo "============================================"
-
-          # Get main version
-          MAIN_VERSION=$(jq -r '.version' "MCPForUnity/package.json")
-          MAIN_PYPI=$(grep -oP '(?<=version = ")[^"]+' Server/pyproject.toml)
-          echo "Main branch:"
-          echo "  Unity package: $MAIN_VERSION"
-          echo "  PyPI server:   $MAIN_PYPI"
-          echo ""
-
-          # Get beta version
-          git fetch origin beta
-          BETA_VERSION=$(git show origin/beta:MCPForUnity/package.json | jq -r '.version')
-          BETA_PYPI=$(git show origin/beta:Server/pyproject.toml | grep -oP '(?<=version = ")[^"]+')
-          echo "Beta branch:"
-          echo "  Unity package: $BETA_VERSION"
-          echo "  PyPI server:   $BETA_PYPI"
-          echo ""
-
-          # Compute stripped version (used for "none" bump option)
-          STRIPPED=$(echo "$BETA_VERSION" | sed -E 's/-[a-zA-Z]+\.[0-9]+$//')
-          echo "stripped_version=$STRIPPED" >> "$GITHUB_OUTPUT"
-
-          # Show what will happen
-          BUMP="${{ inputs.version_bump }}"
-          echo "Selected bump type: $BUMP"
-          echo "After stripping beta suffix: $STRIPPED"
-
-          if [[ "$BUMP" == "none" ]]; then
-            echo "Release version will be: $STRIPPED"
-          else
-            IFS='.' read -r MA MI PA <<< "$STRIPPED"
-            case "$BUMP" in
-              major) ((MA+=1)); MI=0; PA=0 ;;
-              minor) ((MI+=1)); PA=0 ;;
-              patch) ((PA+=1)) ;;
-            esac
-            echo "Release version will be: $MA.$MI.$PA"
+          CURRENT_VERSION=$(jq -r '.version' MCPForUnity/package.json)
+          STABLE=$(echo "$CURRENT_VERSION" | sed -E 's/-[a-zA-Z]+\.[0-9]+$//')
+          if ! [[ "$STABLE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Cannot parse version $CURRENT_VERSION"
+            exit 1
           fi
-          echo "============================================"
-
-      - name: Merge beta into main
-        shell: bash
-        run: |
-          set -euo pipefail
-          git config user.name "GitHub Actions"
-          git config user.email "actions@github.com"
-
-          # Fetch beta branch
-          git fetch origin beta
-
-          # Check if beta has changes not in main
-          if git merge-base --is-ancestor origin/beta HEAD; then
-            echo "beta is already merged into main. Nothing to merge."
-          else
-            echo "Merging beta into main..."
-            git merge origin/beta --no-edit -m "chore: merge beta into main for release"
-            echo "Beta merged successfully."
+          IFS='.' read -r MA MI PA <<< "$STABLE"
+          case "$BUMP" in
+            none) ;;
+            major) ((MA+=1)); MI=0; PA=0 ;;
+            minor) ((MI+=1)); PA=0 ;;
+            patch) ((PA+=1)) ;;
+            *) echo "::error::Unknown version bump $BUMP"; exit 1 ;;
+          esac
+          NEW_VERSION="$MA.$MI.$PA"
+          echo "$CURRENT_VERSION -> $NEW_VERSION ($BUMP)"
+          if git show-ref --verify --quiet "refs/tags/v$NEW_VERSION"; then
+            echo "::error::Tag v$NEW_VERSION already exists. Review the existing release before promotion."
+            exit 1
           fi
-
-      - name: Strip beta suffix from version if present
-        shell: bash
-        run: |
-          set -euo pipefail
-          CURRENT_VERSION=$(jq -r '.version' "MCPForUnity/package.json")
-          echo "Current version: $CURRENT_VERSION"
-
-          # Strip beta/alpha/rc suffix if present (e.g., "9.4.0-beta.1" -> "9.4.0")
-          if [[ "$CURRENT_VERSION" == *"-"* ]]; then
-            STABLE_VERSION=$(echo "$CURRENT_VERSION" | sed -E 's/-[a-zA-Z]+\.[0-9]+$//')
-            # Validate we have a proper X.Y.Z format after stripping
-            if ! [[ "$STABLE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "Error: Could not parse version '$CURRENT_VERSION' -> '$STABLE_VERSION'" >&2
-              exit 1
-            fi
-            echo "Stripping prerelease suffix: $CURRENT_VERSION -> $STABLE_VERSION"
-            jq --arg v "$STABLE_VERSION" '.version = $v' MCPForUnity/package.json > tmp.json
-            mv tmp.json MCPForUnity/package.json
-
-            # Also update pyproject.toml
-            sed -i "s/^version = .*/version = \"${STABLE_VERSION}\"/" Server/pyproject.toml
-          else
-            echo "Version is already stable: $CURRENT_VERSION"
-          fi
-
-      - name: Compute new version
-        id: compute
-        env:
-          PREVIEWED_STRIPPED: ${{ steps.preview.outputs.stripped_version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          BUMP="${{ inputs.version_bump }}"
-          CURRENT_VERSION=$(jq -r '.version' "MCPForUnity/package.json")
-          echo "Current version: $CURRENT_VERSION"
-
-          # Sanity check: ensure current version matches what was previewed
-          if [[ "$CURRENT_VERSION" != "$PREVIEWED_STRIPPED" ]]; then
-            echo "Warning: Current version ($CURRENT_VERSION) differs from previewed ($PREVIEWED_STRIPPED)"
-            echo "This may indicate an unexpected merge result. Proceeding with current version."
-          fi
-
-          if [[ "$BUMP" == "none" ]]; then
-            # Use the previewed stripped version to ensure consistency with what user saw
-            NEW_VERSION="$PREVIEWED_STRIPPED"
-          else
-            IFS='.' read -r MA MI PA <<< "$CURRENT_VERSION"
-            case "$BUMP" in
-              major)
-                ((MA+=1)); MI=0; PA=0
-                ;;
-              minor)
-                ((MI+=1)); PA=0
-                ;;
-              patch)
-                ((PA+=1))
-                ;;
-              *)
-                echo "Unknown version_bump: $BUMP" >&2
-                exit 1
-                ;;
-            esac
-            NEW_VERSION="$MA.$MI.$PA"
-          fi
-
-          echo "New version: $NEW_VERSION"
           echo "new_version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
-          echo "current_version=$CURRENT_VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Compute tag
-        id: tag
-        env:
-          NEW_VERSION: ${{ steps.compute.outputs.new_version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "tag=v${NEW_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v$NEW_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Update files to new version
         env:
@@ -221,8 +135,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BRANCH="release/v${NEW_VERSION}"
-          echo "name=$BRANCH" >> "$GITHUB_OUTPUT"
+          # A retry must not replace a branch left for review by a previous attempt.
+          BRANCH="release/v${NEW_VERSION}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
           git config user.name "GitHub Actions"
           git config user.email "actions@github.com"
@@ -234,8 +148,21 @@ jobs:
             git commit -m "chore: bump version to ${NEW_VERSION}"
           fi
 
-          echo "Pushing bump branch $BRANCH"
-          git push origin "$BRANCH"
+          python3 tools/verify_release.py bump "$CANDIDATE_SHA" "$NEW_VERSION"
+          python3 tools/verify_release.py branches "$CANDIDATE_SHA" "$GITHUB_SHA"
+          # An empty lease requires a new ref. Git still exits zero for an
+          # identical existing tip, so also require the new-ref status (*).
+          REF="refs/heads/$BRANCH"
+          PUSH=$(git push --porcelain --no-follow-tags --force-with-lease="$REF:" origin "HEAD:$REF")
+          echo "$PUSH"
+          if ! grep -q '^\*' <<< "$PUSH"; then
+            echo "::error::Did not create a new release branch at $REF."
+            exit 1
+          fi
+          HEAD_SHA=$(git rev-parse HEAD)
+          echo "Created $BRANCH at $HEAD_SHA"
+          echo "name=$BRANCH" >> "$GITHUB_OUTPUT"
+          echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Create PR for version bump into main
         id: bump_pr
@@ -250,68 +177,85 @@ jobs:
             --base main \
             --head "$BRANCH" \
             --title "chore: bump version to ${NEW_VERSION}" \
-            --body "Automated version bump to ${NEW_VERSION}.")
+            --body "Promote tested beta commit ${CANDIDATE_SHA} with version bump to ${NEW_VERSION}.")
           echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
           PR_NUMBER=$(echo "$PR_URL" | grep -oE '[0-9]+$')
           echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
 
-      - name: Enable auto-merge and merge PR
+      - name: Wait for protection rules and merge the verified release PR once
+        id: promote
+        timeout-minutes: 32
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.bump_pr.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.bump_branch.outputs.head }}
         shell: bash
         run: |
           set -euo pipefail
-          # Enable auto-merge (requires repo setting "Allow auto-merge")
-          gh pr merge "$PR_NUMBER" --merge --auto || true
-          # Wait for PR to be merged (poll up to 2 minutes)
-          for i in {1..24}; do
-            STATE=$(gh pr view "$PR_NUMBER" --json state -q '.state')
-            if [[ "$STATE" == "MERGED" ]]; then
-              echo "PR merged successfully."
-              exit 0
+          for attempt in {1..120}; do
+            PR=$(gh pr view "$PR_NUMBER" --json state,isDraft,baseRefName,baseRefOid,headRefOid,mergeStateStatus \
+              --jq '[.state, .isDraft, .baseRefName, .baseRefOid, .headRefOid, .mergeStateStatus] | @tsv')
+            read -r STATE DRAFT BASE BASE_SHA HEAD_OID STATUS <<< "$PR"
+            if [[ "$STATE" != OPEN || "$DRAFT" != false || "$BASE" != main ||
+                  "$BASE_SHA" != "$GITHUB_SHA" || "$HEAD_OID" != "$HEAD_SHA" ]]; then
+              echo "::error::Release PR state, base or head changed. Review it and rerun the gates."
+              exit 1
             fi
-            echo "Waiting for PR to merge... (state: $STATE)"
-            sleep 5
+            case "$STATUS" in
+              CLEAN|HAS_HOOKS) break ;;
+              BLOCKED|UNKNOWN) ;;
+              UNSTABLE) echo "::error::Release PR checks are not passing. No merge requested."; exit 1 ;;
+              *) echo "::error::Release PR cannot merge ($STATUS)."; exit 1 ;;
+            esac
+            if [[ "$attempt" == 120 ]]; then
+              echo "::error::Release PR still waiting for checks or approvals. No merge requested."
+              exit 1
+            fi
+            sleep 15
           done
-          echo "PR did not merge in time. Attempting direct merge..."
-          gh pr merge "$PR_NUMBER" --merge
 
-      - name: Fetch merged main and create tag
+          # Ask GitHub to enforce required checks and the exact head in one
+          # synchronous request. Never enqueue a merge that can outlive this run.
+          python3 tools/verify_release.py branches "$CANDIDATE_SHA" "$GITHUB_SHA"
+          MERGE_SHA=$(gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/merge" \
+            -f merge_method=merge -f sha="$HEAD_SHA" --jq 'select(.merged == true) | .sha')
+          if ! [[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::GitHub did not confirm a release merge commit."
+            exit 1
+          fi
+          echo "merge_sha=$MERGE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the release PR merge and tag that exact commit
+        id: tag
         env:
-          TAG: ${{ steps.tag.outputs.tag }}
+          MERGE_SHA: ${{ steps.promote.outputs.merge_sha }}
+          HEAD_SHA: ${{ steps.bump_branch.outputs.head }}
+          TAG: ${{ steps.compute.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
           git fetch origin main
-          git checkout main
-          git pull origin main
+          python3 tools/verify_release.py merge "$GITHUB_SHA" "$HEAD_SHA" "$MERGE_SHA"
+          python3 tools/verify_release.py branches "$CANDIDATE_SHA" "$MERGE_SHA"
+          # A normal tag push refuses to replace an existing remote tag.
+          git tag -a "$TAG" "$MERGE_SHA" -m "Version ${TAG#v}"
+          git push origin "refs/tags/$TAG"
+          echo "merge_sha=$MERGE_SHA" >> "$GITHUB_OUTPUT"
 
-          echo "Preparing to create tag $TAG"
-
-          if git ls-remote --tags origin | grep -q "refs/tags/$TAG$"; then
-            echo "Tag $TAG already exists on remote. Refusing to release." >&2
-            exit 1
-          fi
-
-          git tag -a "$TAG" -m "Version ${TAG#v}"
-          git push origin "$TAG"
-
-      - name: Clean up release branch
-        if: always()
+      - name: Clean up the merged release branch
+        if: steps.tag.outputs.merge_sha != ''
         env:
-          GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ steps.bump_branch.outputs.name }}
+          HEAD_SHA: ${{ steps.bump_branch.outputs.head }}
         shell: bash
         run: |
-          set -euo pipefail
-          git push origin --delete "$BRANCH" || true
+          git push --force-with-lease="refs/heads/$BRANCH:$HEAD_SHA" origin --delete "$BRANCH" || true
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.tag.outputs.tag }}
-          name: ${{ steps.tag.outputs.tag }}
+          tag_name: ${{ steps.compute.outputs.tag }}
+          name: ${{ steps.compute.outputs.tag }}
           generate_release_notes: true
 
   sync_beta:
@@ -482,7 +426,7 @@ jobs:
       - name: Check out the repo
         uses: actions/checkout@v6
         with:
-          ref: ${{ needs.bump.outputs.tag }}
+          ref: ${{ needs.bump.outputs.merge_sha }}
           fetch-depth: 0
 
       - name: Build and push Docker image
@@ -511,7 +455,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.bump.outputs.tag }}
+          ref: ${{ needs.bump.outputs.merge_sha }}
           fetch-depth: 0
 
       # Inlined from .github/actions/publish-pypi to avoid nested composite action issue
@@ -544,7 +488,7 @@ jobs:
       - name: Check out the repo
         uses: actions/checkout@v6
         with:
-          ref: ${{ needs.bump.outputs.tag }}
+          ref: ${{ needs.bump.outputs.merge_sha }}
           fetch-depth: 0
 
       - name: Set up Node.js
