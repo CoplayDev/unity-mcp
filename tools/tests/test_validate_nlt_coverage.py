@@ -61,6 +61,11 @@ def test_all_required_fragments_pass_including_staged_only(reports):
     '<testcase name="GO-1" error="timeout"/>',
     '<testcase name="GO-1" xmlns:r="urn:test" r:failed="1"/>',
     '<testcase name="GO-1" status="passed" Result="failed"/>',
+    '<testcase name="GO-1" outcome="failed"/>',
+    '<testcase name="GO-1" state="Skipped" status="passed"/>',
+    '<testcase name="GO-1" executed="false"/>',
+    '<testcase name="GO-1" Success="false"/>',
+    '<testcase name="GO-1" xmlns:r="urn:test" r:passed="0"/>',
     '<testcase name="GO-1">FAILED: assertion was false</testcase>',
     '<testcase name="GO-1"><![CDATA[unexpected text]]><system-out>ok</system-out></testcase>',
     '<testcase name="GO-1"><system-out>started</system-out>FAILED</testcase>',
@@ -97,6 +102,17 @@ def test_passes_allow_minimal_cases_and_keep_diagnostics_as_text(reports):
     case = suite.find("testcase[@name='T-I']")
     assert case.findtext("system-out") == "expected <failure/> on invalid input"
     assert case.findtext("system-err") == "error & warning captured"
+
+
+def test_error_and_failure_count_as_one_failed_case_with_both_diagnostics(reports: Path) -> None:
+    (reports / "NL-4_results.xml").write_text(
+        '<testcase name="NL-4"><failure>assertion</failure><error>trace</error></testcase>'
+    )
+    suite = run_gate(reports, 2)
+    assert suite.get("tests") == "26"
+    assert int(suite.get("failures")) + int(suite.get("errors")) == 1
+    assert suite.findtext("testcase[@name='NL-4']/failure") == "assertion"
+    assert suite.findtext("testcase[@name='NL-4']/error") == "trace"
 
 
 def test_staged_duplicate_cannot_be_hidden_by_a_passing_fragment(reports):

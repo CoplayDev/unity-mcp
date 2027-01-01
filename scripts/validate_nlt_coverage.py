@@ -20,6 +20,12 @@ def failure(test_id: str, message: str) -> ET.Element:
     return case
 
 
+def problem(case: ET.Element) -> ET.Element | None:
+    # Empty XML elements are falsey. Keep both diagnostics but count the case once.
+    failed = case.find("failure")
+    return failed if failed is not None else case.find("error")
+
+
 def read_case(test_id: str, paths: list[Path]) -> ET.Element:
     if not paths:
         return failure(test_id, "Missing fragment")
@@ -35,7 +41,7 @@ def read_case(test_id: str, paths: list[Path]) -> ET.Element:
         return failure(test_id, "Expected exactly one testcase root")
     if not re.match(rf"^{re.escape(test_id)}\b", case.get("name", "")):
         return failure(test_id, "Testcase ID does not match the fragment filename")
-    if case.find("failure") is not None or case.find("error") is not None:
+    if problem(case) is not None:
         return case  # Keep the original failure, stack trace and evidence.
     if case.find("skipped") is not None:
         return failure(test_id, "Required test was skipped")
@@ -47,7 +53,12 @@ def read_case(test_id: str, paths: list[Path]) -> ET.Element:
         return failure(test_id, "Unexpected text outside testcase output")
     for attr, value in case.attrib.items():
         key = attr.rsplit("}", 1)[-1].lower()
-        if key in {"skip", "skipped", "disabled", "failed", "failure", "failures", "error", "errors"}:
+        # The prompts require child nodes for outcomes. Only status/result have
+        # supported legacy spellings, so a custom marker cannot override them.
+        if key in {
+            "skip", "skipped", "disabled", "failed", "failure", "failures", "error", "errors",
+            "outcome", "state", "executed", "passed", "success",
+        }:
             return failure(test_id, f"Unexpected outcome attribute: {key}")
         if key in {"status", "result"} and value.lower() not in {"run", "passed", "success"}:
             return failure(test_id, f"Non-passing {key} attribute")
@@ -67,8 +78,9 @@ def collect(reports: Path) -> ET.Element:
         suite.append(failure(f"Unexpected-{index}", f"Unexpected fragment: {name!r}"))
 
     suite.set("tests", str(len(suite)))
-    suite.set("failures", str(sum(case.find("failure") is not None for case in suite)))
-    suite.set("errors", str(sum(case.find("error") is not None for case in suite)))
+    problems = [node.tag for case in suite if (node := problem(case)) is not None]
+    suite.set("failures", str(problems.count("failure")))
+    suite.set("errors", str(problems.count("error")))
     # Skipping a required case is a coverage failure, so it is reported as a failure above.
     suite.set("skipped", "0")
     return suite
@@ -88,12 +100,10 @@ def main() -> int:
 
     failed = 0
     for case in suite:
-        problem = case.find("failure")
-        if problem is None:
-            problem = case.find("error")
-        if problem is not None:
+        issue = problem(case)
+        if issue is not None:
             failed += 1
-            reason = problem.get("message") or problem.text or problem.tag
+            reason = issue.get("message") or issue.text or issue.tag
             print(f"FAIL {case.get('name')!r}: {reason!r}")
     print(f"NL/T/GO: {len(suite) - failed} passed, {failed} failed, {len(EXPECTED)} required.")
     return 2 if failed else 0
