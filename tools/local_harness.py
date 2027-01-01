@@ -955,13 +955,13 @@ def _read_status(status_file: str) -> dict[str, Any] | None:
         return None
 
 
-def _live_project_matches(port: int, project_path: Path) -> bool:
+def _live_project_matches(port: int, project_path: Path, status_file: Path) -> bool:
     """An old status file may point at a port now owned by a different editor."""
     _ensure_src_on_path()
     from transport.legacy.unity_connection import UnityConnection
 
     # Probe the advertised port directly, without falling back to another instance.
-    conn = UnityConnection(host="127.0.0.1", port=port)
+    conn = UnityConnection(host="127.0.0.1", port=port, status_file=status_file)
     try:
         response = conn.send_command("get_project_info", {}, max_attempts=0,
                                      deadline=time.monotonic() + 3)
@@ -1000,7 +1000,7 @@ def _ready_for_project(status_dir: Path, project_path: Path, launched_at: float 
             continue
         if updated < max(launched_at, now - HEARTBEAT_MAX_AGE_S) or updated > now + HEARTBEAT_MAX_AGE_S:
             continue
-        if _live_project_matches(port, project_path):
+        if _live_project_matches(port, project_path, path):
             return ReadyInfo(port, instance_id_from_status(path, data), str(path))
     return None
 
@@ -1450,7 +1450,25 @@ def run_playmode_with_retry(instance_id: str, deadline: float, max_retries: int,
     return second
 
 
-def write_reports(junit_path: Path, reports_dir: Path, outcomes: list[LegOutcome]) -> None:
+def _write_aggregate(reports_dir: Path, outcomes: list[LegOutcome],
+                     cancelled: threading.Event | None = None) -> None:
+    suites = [o.junit_suite for o in outcomes if o.junit_suite is not None]
+    if not suites:
+        return
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    # A timeout may interrupt a normal checkpoint. Never expose a partial XML file.
+    target = reports_dir / "junit-all.xml"
+    temporary = reports_dir / f".junit-all-{uuid.uuid4().hex}.tmp"
+    try:
+        merge_junit(suites).write(str(temporary), encoding="utf-8", xml_declaration=True)
+        if cancelled is None or not cancelled.is_set():
+            temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_reports(junit_path: Path, reports_dir: Path, outcomes: list[LegOutcome],
+                  cancelled: threading.Event | None = None) -> None:
     """Write merged + per-leg JUnit files: smoke -> --junit, others alongside."""
     reports_dir.mkdir(parents=True, exist_ok=True)
     per_leg_file = {
@@ -1464,10 +1482,7 @@ def write_reports(junit_path: Path, reports_dir: Path, outcomes: list[LegOutcome
         target = per_leg_file.get(o.name, reports_dir / f"junit-{o.name}.xml")
         target.parent.mkdir(parents=True, exist_ok=True)
         merge_junit([o.junit_suite]).write(str(target), encoding="utf-8", xml_declaration=True)
-    # Also write a combined report.
-    suites = [o.junit_suite for o in outcomes if o.junit_suite is not None]
-    if suites:
-        merge_junit(suites).write(str(reports_dir / "junit-all.xml"), encoding="utf-8", xml_declaration=True)
+    _write_aggregate(reports_dir, outcomes, cancelled)
 
 
 def _print_summary(outcomes: list[LegOutcome], exit_code: int) -> None:
@@ -1538,21 +1553,26 @@ def main(argv: list[str] | None = None) -> int:
         if handle is not None:
             preserve_editor_diagnostics(launcher, handle, reports_dir, stage)
 
-    # Only local XML writes share this lock with the watchdog. In particular,
-    # a hung bridge or Docker log request cannot block the timeout report.
-    report_lock = threading.RLock()
+    # The main thread must not hold this lock during file or bridge I/O.
+    state_lock = threading.Lock()
+    timed_out = threading.Event()
+
+    def checkpoint(outcome: LegOutcome) -> list[LegOutcome]:
+        if outcome.name == "setup":
+            completed = {previous.name for previous in outcomes}
+            for leg in legs:
+                if leg not in completed:
+                    suite = JUnitSuite(leg, [JUnitCase(f"{leg}.skipped", skipped=True)])
+                    outcomes.append(LegOutcome(leg, "skip", False, outcome.detail, junit_suite=suite))
+        outcomes.append(outcome)
+        return list(outcomes)
 
     def record_outcome(outcome: LegOutcome, *, diagnostics: bool = True) -> None:
-        with report_lock:
-            if outcome.name == "setup":
-                completed = {previous.name for previous in outcomes}
-                for leg in legs:
-                    if leg not in completed:
-                        suite = JUnitSuite(leg, [JUnitCase(f"{leg}.skipped", skipped=True)])
-                        outcomes.append(LegOutcome(leg, "skip", False, outcome.detail, junit_suite=suite))
-            outcomes.append(outcome)
-            # Preserve completed legs even if the next one stalls or restarts Unity.
-            write_reports(junit_path, reports_dir, outcomes)
+        with state_lock:
+            snapshot = checkpoint(outcome)
+        write_reports(junit_path, reports_dir, snapshot, timed_out)
+        if timed_out.is_set():
+            raise SystemExit(2)
         if diagnostics and outcome.status in ("fail", "error"):
             capture_diagnostics(outcome.name)
 
@@ -1602,15 +1622,32 @@ def main(argv: list[str] | None = None) -> int:
     # so a background daemon enforces --overall-timeout across ALL phases.
     _watchdog_stop = threading.Event()
 
+    def write_timeout_report(snapshot: list[LegOutcome]) -> None:
+        # Invalidate the previous pass even if serializing the failure also hangs.
+        try:
+            (reports_dir / "junit-all.xml").unlink(missing_ok=True)
+            _write_aggregate(reports_dir, snapshot)
+        except OSError:
+            pass  # Teardown and the exit status must not depend on report I/O.
+
     def _watchdog() -> None:  # pragma: no cover - timing/daemon path
         remaining = deadline - time.time()
         if remaining > 0:
             _watchdog_stop.wait(remaining)
-        with report_lock:
+        with state_lock:
             if _watchdog_stop.is_set():
                 return
+            timed_out.set()
+            detail = f"overall watchdog timed out after {args.overall_timeout}s"
+            snapshot = checkpoint(_failed_leg("setup", "timeout", detail, 2))
+
+            # The normal writer might be wedged. Attempt only a final aggregate
+            # on a separate daemon and bound the wait even if that write stalls.
+            reporter = threading.Thread(target=write_timeout_report, args=(snapshot,),
+                                        name="harness-timeout-report", daemon=True)
             try:
-                setup_failure("timeout", f"overall watchdog timed out after {args.overall_timeout}s")
+                reporter.start()
+                reporter.join(timeout=0.5)
             finally:
                 try:
                     do_teardown()
@@ -1728,9 +1765,10 @@ def main(argv: list[str] | None = None) -> int:
         detail = {3: "project does not compile", 4: "no Unity license"}.get(code, "editor bridge unavailable")
         return setup_failure("boot", detail, code)
     finally:
-        with report_lock:
+        with state_lock:
             _watchdog_stop.set()
-        do_teardown()
+        if not timed_out.is_set():
+            do_teardown()
 
 
 if __name__ == "__main__":

@@ -68,6 +68,7 @@ class UnityConnection:
     sock: socket.socket = None  # Socket for Unity communication
     use_framing: bool = False  # Negotiated per-connection
     instance_id: str | None = None  # Instance identifier for reconnection
+    status_file: Path | None = None  # Direct ownership probes must stay on the advertised port.
 
     def __post_init__(self):
         """Set port from discovery if not explicitly provided"""
@@ -344,22 +345,19 @@ class UnityConnection:
 
         def read_status_file(target_hash: str | None = None) -> dict | None:
             try:
-                base_path = Path.home().joinpath('.unity-mcp')
-                status_files = sorted(
-                    base_path.glob('unity-mcp-status-*.json'),
-                    key=lambda p: p.stat().st_mtime,
-                    reverse=True,
-                )
-                if not status_files:
+                path = self.status_file
+                if path is None:
+                    files = PortDiscovery.get_registry_dir().glob("unity-mcp-status-*.json")
+                    if target_hash:
+                        # Never borrow another project's reload state if our record disappeared.
+                        path = next((f for f in files if f.stem == f"unity-mcp-status-{target_hash}"), None)
+                    else:
+                        path = max(files, key=lambda f: f.stat().st_mtime, default=None)
+                if path is None:
                     return None
-                if target_hash:
-                    for status_path in status_files:
-                        if status_path.stem.endswith(target_hash):
-                            with status_path.open('r') as f:
-                                return json.load(f)
-                # Fallback: return most recent regardless of hash
-                with status_files[0].open('r') as f:
-                    return json.load(f)
+                with path.open(encoding="utf-8") as f:
+                    data = json.load(f)
+                return data if isinstance(data, dict) else None
             except FileNotFoundError:
                 logger.debug(
                     "Unity status file disappeared before it could be read")
@@ -457,13 +455,14 @@ class UnityConnection:
                             self.sock.settimeout(restore_timeout)
 
                     # Parse
+                    resp = json.loads(response_data.decode('utf-8'))
+                    if not isinstance(resp, dict):
+                        raise ValueError("Unity response must be a JSON object")
                     if command_type == 'ping':
-                        resp = json.loads(response_data.decode('utf-8'))
                         if resp.get('status') == 'success' and resp.get('result', {}).get('message') == 'pong':
                             return {"message": "pong"}
                         raise Exception("Ping unsuccessful")
 
-                    resp = json.loads(response_data.decode('utf-8'))
                     if resp.get('status') == 'error':
                         err = resp.get('error') or resp.get(
                             'message', 'Unknown Unity error')
@@ -477,6 +476,9 @@ class UnityConnection:
                     ) from e
                 logger.warning(
                     f"Unity communication attempt {attempt+1} failed: {e}")
+                if self.status_file is not None:
+                    # A direct probe must not rediscover or retry a different listener.
+                    raise
                 try:
                     if not self.instance_id:
                         stdio_port_registry.get_instances(force_refresh=True)

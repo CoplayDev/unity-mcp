@@ -46,7 +46,7 @@ def test_launch_waits_for_this_project_to_bind_the_fallback_port(tmp_path, monke
     ready = lh.wait_for_ready(launcher, lh.Handle(), tmp_path, 10, now - 1, now + 10, project)
     assert ready.instance_id == "Same@1234abcd"
     assert ready.port == 6401
-    probe.assert_called_once_with(6401, project.resolve())
+    probe.assert_called_once_with(6401, project.resolve(), tmp_path / "unity-mcp-status-1234abcd.json")
 
 
 def test_relaunch_cannot_use_the_previous_process_heartbeat(tmp_path, monkeypatch):
@@ -75,7 +75,8 @@ def test_reuse_verifies_live_owner_on_exact_port_before_smoke(tmp_path, monkeypa
                   "--junit", str(tmp_path / "smoke.xml")])
     assert rc == (0 if matches else 2)
     assert smoke.called is matches
-    factory.assert_called_once_with(host="127.0.0.1", port=6401)
+    factory.assert_called_once_with(host="127.0.0.1", port=6401,
+                                    status_file=tmp_path / "unity-mcp-status-1234abcd.json")
     assert conn.send_command.call_args.args == ("get_project_info", {})
     conn.disconnect.assert_called_once()
 
@@ -93,3 +94,23 @@ def test_docker_runs_never_force_remove_another_container(tmp_path, monkeypatch)
     assert argv[argv.index("--name") + 1] == handle.container
     launcher.teardown(handle)
     assert run.call_args.args[0] == ["docker", "rm", "-f", handle.container]
+
+
+def test_reuse_identity_error_fails_closed_and_writes_setup_report(tmp_path, monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    project = tmp_path / "Project"
+    _heartbeat(tmp_path, project)
+    conn = Mock()
+    conn.send_command.side_effect = ValueError("invalid bridge envelope")
+    monkeypatch.setitem(sys.modules, "transport.legacy.unity_connection",
+                        SimpleNamespace(UnityConnection=Mock(return_value=conn)))
+    monkeypatch.setattr(lh.signal, "signal", Mock())
+    smoke = Mock()
+    monkeypatch.setattr(lh, "run_smoke_leg", smoke)
+    rc = lh.main(["--reuse", "--project-path", str(project), "--legs", "smoke",
+                  "--status-dir", str(tmp_path), "--reports", str(tmp_path),
+                  "--junit", str(tmp_path / "smoke.xml")])
+    assert rc == 2
+    smoke.assert_not_called()
+    assert ET.parse(tmp_path / "junit-all.xml").find(".//testcase[@name='setup.reuse']/failure") is not None

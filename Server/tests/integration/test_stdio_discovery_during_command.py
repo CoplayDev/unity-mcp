@@ -278,9 +278,7 @@ async def test_cached_reload_returns_retry_without_reconnecting(
     pool = UnityConnectionPool()
     monkeypatch.setattr(unity_connection, "_unity_connection_pool", pool)
     conn = pool.get_connection()
-    status = tmp_path / ".unity-mcp"
-    status.mkdir()
-    (status / "unity-mcp-status-abc123.json").write_text('{"reloading":true}')
+    (tmp_path / "unity-mcp-status-abc123.json").write_text('{"reloading":true}')
     assert unity_connection._is_reloading_response(conn.send_command("get_editor_state", {}))
 
     with patch.object(socket, "create_connection", side_effect=ConnectionRefusedError) as dial:
@@ -327,3 +325,40 @@ def test_create_expiring_during_handshake_is_not_sent(bridge: SingleClientBridge
         with patch.object(socket, "create_connection", return_value=client), pytest.raises(TimeoutError):
             conn.send_command("manage_gameobject", {"action": "create"}, max_attempts=0, deadline=11.0)
         client.sendall.assert_not_called()
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_unrelated_reload_cannot_block_selected_editor(bridge, tmp_path, monkeypatch, explicit):
+    # The home registry and the selected registry both contain unrelated reloads.
+    home = tmp_path / ".unity-mcp"
+    home.mkdir()
+    target = tmp_path / "unity-mcp-status-abc123.json"
+    for folder in (home, tmp_path):
+        (folder / "unity-mcp-status-other.json").write_text('{"reloading":true}')
+    bridge.finish_command.set()
+    if explicit:
+        conn = unity_connection.UnityConnection(port=bridge.port, status_file=target)
+        monkeypatch.setattr(unity_connection.stdio_port_registry, "get_port",
+                            lambda *_: pytest.fail("direct probe must stay on the selected port"))
+    else:
+        conn = UnityConnectionPool().get_connection("Demo@abc123")
+    try:
+        assert conn.send_command("get_project_info", {}, max_attempts=0) == {"success": True}
+        assert bridge.commands == ["get_project_info"]
+        target.write_text('{"reloading":true}')
+        assert unity_connection._is_reloading_response(conn.send_command("get_project_info", {}))
+        assert bridge.commands == ["get_project_info"]
+    finally:
+        conn.disconnect()
+
+
+@pytest.mark.parametrize("reply", [b"null", b"[]", b'"text"'])
+def test_probe_rejects_non_object_envelopes(bridge, tmp_path, monkeypatch, reply):
+    conn = unity_connection.UnityConnection(port=bridge.port)
+    bridge.finish_command.set()
+    monkeypatch.setattr(conn, "receive_full_response", lambda *_: reply)
+    try:
+        with pytest.raises(ValueError, match="JSON object"):
+            conn.send_command("get_project_info", {}, max_attempts=0)
+    finally:
+        conn.disconnect()

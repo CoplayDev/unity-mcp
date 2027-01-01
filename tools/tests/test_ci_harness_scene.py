@@ -191,8 +191,14 @@ def test_watchdog_replaces_stale_reports_and_keeps_completed_legs(tmp_path, monk
     # Fire the actual watchdog at a deterministic point without starting a thread
     # or terminating the test process. Observe the report before editor teardown.
     watchdogs = []
-    monkeypatch.setattr(lh.threading, "Thread", lambda *, target, **_:
-                        SimpleNamespace(start=lambda: watchdogs.append(target)))
+    real_thread = lh.threading.Thread
+
+    def thread(*, target, name, **kwargs):
+        if name == "harness-watchdog":
+            return SimpleNamespace(start=lambda: watchdogs.append(target))
+        return real_thread(target=target, name=name, **kwargs)
+
+    monkeypatch.setattr(lh.threading, "Thread", thread)
     exit_process = Mock(side_effect=SystemExit(2))
     monkeypatch.setattr(lh.os, "_exit", exit_process)
     monkeypatch.setattr(lh.signal, "signal", Mock())
@@ -275,3 +281,51 @@ def test_docker_cleanup_failure_preserves_scenes_and_blocks_relaunch(tmp_path, m
     assert scene.read_text() == "still open" and meta.read_text() == "guid"
     root = ET.parse(tmp_path / "junit-all.xml").getroot()
     assert root.find(".//testcase[@name='setup.teardown']/failure") is not None
+
+
+@pytest.mark.parametrize("block_timeout_report", [False, True])
+def test_watchdog_tears_down_even_if_junit_cannot_be_written(tmp_path, block_timeout_report):
+    """A wedged filesystem must not keep either the Editor or the harness alive."""
+    import subprocess
+    import xml.etree.ElementTree as ET
+
+    script = """
+import sys, threading
+from pathlib import Path
+from unittest.mock import Mock
+sys.path.insert(0, sys.argv[1])
+import local_harness as h
+
+def hang(*args, **kwargs):
+    threading.Event().wait(30)
+
+def stop(*args):
+    with Path("stopped").open("a") as f:
+        f.write("x")
+
+launcher = Mock()
+launcher.teardown.side_effect = stop
+h.make_launcher = lambda args: launcher
+h.wait_for_ready = lambda *args: h.ReadyInfo(6401, "instance", "status")
+h.compile_probe = lambda *args: True
+h.run_smoke_leg = lambda *a, **kw: h.LegOutcome("smoke", "pass", True,
+    junit_suite=h.JUnitSuite("smoke", [h.JUnitCase("smoke.pass")]))
+h.write_reports = hang
+if sys.argv[2] == "True":
+    h.ET.ElementTree.write = hang
+sys.exit(h.main(["--no-warmup", "--overall-timeout", "1", "--legs", "smoke",
+                 "--reports", str(Path.cwd()), "--status-dir", str(Path.cwd() / "status")]))
+"""
+    report = tmp_path / "junit-all.xml"
+    lh.merge_junit([lh.JUnitSuite("old", [lh.JUnitCase("stale.pass")])]).write(report)
+    child = subprocess.run([sys.executable, "-c", script, str(Path(lh.__file__).parent),
+                            str(block_timeout_report)], cwd=tmp_path, timeout=5, capture_output=True)
+    assert child.returncode == 2, child.stderr
+    assert (tmp_path / "stopped").read_text() == "x"
+    if block_timeout_report:
+        assert not report.exists(), "do not publish an old pass while the timeout report is stuck"
+    else:
+        root = ET.parse(report)
+        assert root.find(".//testcase[@name='setup.timeout']/failure") is not None
+        assert root.find(".//testcase[@name='smoke.pass']") is not None
+        assert root.find(".//testcase[@name='stale.pass']") is None
