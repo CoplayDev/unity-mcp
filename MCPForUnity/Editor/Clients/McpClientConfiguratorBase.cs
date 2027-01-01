@@ -709,10 +709,14 @@ namespace MCPForUnity.Editor.Clients
 
                 if (!string.IsNullOrEmpty(url))
                 {
-                    client.configuredTransport = UrlsEqual(url, RemoteRpcUrl)
-                        ? ConfiguredTransport.HttpRemote : ConfiguredTransport.Http;
-                    client.SetStatus(UrlsEqual(url, RpcUrl)
-                        ? McpStatus.Configured : McpStatus.IncorrectPath);
+                    bool matchesRemote = UrlsEqual(url, RemoteRpcUrl);
+                    bool matches = RemoteScope ? matchesRemote : UrlsEqual(url, RpcUrl);
+                    // Configure returns early for a matching registration. Apply the same policy as a new write.
+                    if (matches && UseHttpTransport)
+                        CodexConfigHelper.ValidateHttpUrl(url, RefreshContext);
+
+                    client.configuredTransport = matchesRemote ? ConfiguredTransport.HttpRemote : ConfiguredTransport.Http;
+                    client.SetStatus(matches ? McpStatus.Configured : McpStatus.IncorrectPath);
                     return client.status;
                 }
 

@@ -1,9 +1,11 @@
 using System.Linq;
 using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Clients.Configurators;
+using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
 using NUnit.Framework;
+using UnityEditor;
 
 namespace MCPForUnityTests.Editor.Clients
 {
@@ -41,19 +43,27 @@ namespace MCPForUnityTests.Editor.Clients
         [Test]
         public void Codex_ManualSnippet_RendersUrl_WhenHttpPreferred()
         {
-            var cache = EditorConfigurationCache.Instance;
-            bool original = cache.UseHttpTransport;
+            string scope = EditorPrefKeys.HttpTransportScope;
+            string localUrl = EditorPrefKeys.HttpBaseUrl;
+            string priorScope = EditorPrefs.HasKey(scope) ? EditorPrefs.GetString(scope) : null;
+            string priorUrl = EditorPrefs.HasKey(localUrl) ? EditorPrefs.GetString(localUrl) : null;
             try
             {
-                cache.SetUseHttpTransport(true);
+                EditorPrefs.SetString(scope, "local");
+                EditorPrefs.SetString(localUrl, "http://127.0.0.1:9001");
+                EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+                EditorConfigurationCache.Instance.Refresh();
                 string snippet = new CodexConfigurator().GetManualSnippet();
 
-                StringAssert.Contains("url =", snippet, "Codex snippet must configure the HTTP url");
-                Assert.IsTrue(cache.UseHttpTransport, "The global transport pref must be restored");
+                StringAssert.Contains("url = \"http://127.0.0.1:9001/mcp\"", snippet);
+                Assert.IsTrue(EditorConfigurationCache.Instance.UseHttpTransport);
             }
             finally
             {
-                cache.SetUseHttpTransport(original);
+                if (priorScope == null) EditorPrefs.DeleteKey(scope);
+                else EditorPrefs.SetString(scope, priorScope);
+                if (priorUrl == null) EditorPrefs.DeleteKey(localUrl);
+                else EditorPrefs.SetString(localUrl, priorUrl);
             }
         }
 

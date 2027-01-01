@@ -89,6 +89,95 @@ namespace MCPForUnityTests.Editor.Clients
             }
         }
 
+        [TestCase(null)]
+        [TestCase(Stdio)]
+        [TestCase("[mcp_servers.unityMCP]\nurl = \"/mcp\"\n")]
+        public void MissingRemoteUrlCannotCreateOrReplaceUserRegistration(string existing)
+        {
+            EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "remote");
+            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+            EditorConfigurationCache.Instance.Refresh();
+            if (existing != null) File.WriteAllText(_user, existing);
+
+            Assert.IsEmpty(HttpEndpointUtility.GetRemoteMcpRpcUrl());
+            if (existing != Stdio) Assert.AreNotEqual(McpStatus.Configured, _client.CheckStatus(false));
+            StringAssert.StartsWith("# error:", _client.GetManualSnippet());
+            var error = Assert.Throws<InvalidOperationException>(() => _client.Configure());
+            StringAssert.Contains("server URL", error.Message);
+            if (existing == null) Assert.IsFalse(File.Exists(_user));
+            else Assert.AreEqual(existing, File.ReadAllText(_user));
+            Assert.IsFalse(File.Exists(_project));
+        }
+
+        [Test]
+        public void ConfiguredRemoteUrlIsNormalizedOnceAndRecognized()
+        {
+            EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "remote");
+            EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, "https://example.org/unity/mcp/");
+            EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+            EditorConfigurationCache.Instance.Refresh();
+
+            _client.Configure();
+
+            Assert.IsTrue(CodexConfigHelper.TryParseCodexServer(File.ReadAllText(_user), out _, out _, out var url));
+            Assert.AreEqual("https://example.org/unity/mcp", url);
+            Assert.AreEqual(McpStatus.Configured, _client.CheckStatus(false));
+            Assert.AreEqual(ConfiguredTransport.HttpRemote, _client.ConfiguredTransport);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ExistingRemoteHttpRegistrationRequiresExplicitOptIn(bool projectOwned)
+        {
+            const string key = EditorPrefKeys.AllowInsecureRemoteHttp;
+            bool? previous = EditorPrefs.HasKey(key) ? EditorPrefs.GetBool(key) : (bool?)null;
+            try
+            {
+                EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "remote");
+                EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, "http://example.org");
+                EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+                EditorPrefs.SetBool(key, false);
+                EditorConfigurationCache.Instance.Refresh();
+                string project = projectOwned ? Http : Unrelated;
+                string user = projectOwned ? Unrelated : Http;
+                File.WriteAllText(_project, project);
+                File.WriteAllText(_user, user);
+
+                Assert.AreEqual(McpStatus.Error, _client.CheckStatus(false));
+                Assert.AreEqual(ConfiguredTransport.Unknown, _client.ConfiguredTransport);
+                StringAssert.Contains("HTTPS", _client.Client.configStatus);
+                Assert.Throws<InvalidOperationException>(() => _client.Configure());
+                Assert.AreEqual(project, File.ReadAllText(_project));
+                Assert.AreEqual(user, File.ReadAllText(_user));
+
+                EditorPrefs.SetBool(key, true);
+                Assert.AreEqual(McpStatus.Configured, _client.CheckStatus());
+                Assert.AreEqual(ConfiguredTransport.HttpRemote, _client.ConfiguredTransport);
+                _client.Configure();
+                Assert.AreEqual(project, File.ReadAllText(_project));
+                Assert.AreEqual(user, File.ReadAllText(_user));
+            }
+            finally
+            {
+                if (previous.HasValue) EditorPrefs.SetBool(key, previous.Value);
+                else EditorPrefs.DeleteKey(key);
+            }
+        }
+
+        [Test]
+        public void ExistingLocalHttpRegistrationNeedsNoRemoteOptIn()
+        {
+            EditorConfigurationCache.Instance.SetUseHttpTransport(true);
+            string user = Http;
+            File.WriteAllText(_user, user);
+
+            Assert.AreEqual(McpStatus.Configured, _client.CheckStatus(false));
+            Assert.AreEqual(ConfiguredTransport.Http, _client.ConfiguredTransport);
+            _client.Configure();
+            Assert.AreEqual(user, File.ReadAllText(_user));
+            Assert.IsFalse(File.Exists(_project));
+        }
+
         [Test]
         public void ProjectHttpWinsWithoutAddingUserStdio()
         {
