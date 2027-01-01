@@ -261,14 +261,27 @@ GitHub withholds repository secrets from workflow runs triggered by a fork's pul
 | `Test in editmode on Unity <version>` | **Skipped** — no Editor booted, no C# compiled by this job. |
 | `e2e-bridge` | **Skipped** — no Editor booted, no tool call exercised. |
 
-If you need a real Unity run against fork code, ask a maintainer: once the diff is reviewed, pushing the branch into this repo makes the `push` trigger run the full suite in a trusted context. There is deliberately no `pull_request_target` trigger for the Unity workflows — running fork-authored C# with `UNITY_*` secrets in scope is the classic "pwn request" shape, since an `[InitializeOnLoad]` script in the PR would be enough to read them.
+### Verify a reviewed fork PR before merging
+
+Maintainers can run the full Unity matrix and E2E Bridge from a trusted checkout with Bash, Git, `jq` and `gh` signed in with repository write and Actions access. Replace `1234` with the open PR number.
+
+```bash
+tools/verify-fork-pr.sh 1234 --dry-run
+tools/verify-fork-pr.sh 1234
+```
+
+The dry run checks eligibility without creating a remote ref. **Review the exact head commit before entering its full SHA.** Unity can run editor code during import, and these jobs have access to license credentials. Review dependencies, scripts and test changes too. Never run the helper from a fork checkout or an automated PR event. For a noninteractive run, pass `--reviewed FULL_HEAD_SHA` with the SHA you already reviewed.
+
+The helper requires the workflows and Unity matrix to match the target branch. It dispatches both workflows on a temporary `ci-verify-pr-*` tag, prints run links and removes the tag on exit. A skipped or missing test job, a failed run or a changed PR head fails verification. The results cover the head commit only. Check the SHA again when merging the original PR.
+
+### Unity version selection
 
 **When the full matrix runs (all 4 versions in parallel):**
 
 - Push to `beta` (the release gate).
 - `workflow_call` from `beta-release.yml` / `release.yml`.
 - Manual `workflow_dispatch` from the Actions tab.
-- Any PR (in-repo or fork) labeled with **`full-matrix`** — apply when your change touches compat shims, conditional compilation, or anything else version-sensitive. Triggers a full-matrix run on the next `pull_request` event (the label is read when the workflow fires, so applying it to an open PR takes effect on the next push). Cost is ~6-8 min wall clock vs ~3 min for the default leg.
+- A same-repository PR labeled **`full-matrix`** on its next push. The label selects versions. Fork runs still lack license credentials.
 
 **Default (single leg)** — every other path runs only against `defaultVersion` from `tools/unity-versions.json` (currently Unity 6.0 LTS, `6000.0.75f1`). The `floor` role (`2021.3.45f2`) still identifies the package minimum and runs as part of the full matrix; it's no longer the default-leg version.
 
