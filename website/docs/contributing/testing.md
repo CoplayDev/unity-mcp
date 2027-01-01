@@ -68,13 +68,16 @@ uv run --project Server --locked --extra dev python tools/local_harness.py --reu
 uv run --project Server --locked --extra dev python tools/local_harness.py --help
 ```
 
-**Read the results.** Each completed leg updates `reports/junit-all.xml`. Smoke writes to `reports/junit-e2e-bridge.xml` by default. Set `--junit` for a different smoke file. Other reports and diagnostic logs go beside it unless you set `--reports`. PlayMode failures appear in the XML even when the default exit code is zero.
+**Read the results.** Each completed leg updates `reports/junit-all.xml`. Smoke writes to `reports/junit-e2e-bridge.xml` by default. Set `--junit` for a different smoke file. Other reports and diagnostic logs go beside it unless you set `--reports`. PlayMode assertion failures appear in the XML even when the default exit code is zero.
+The harness always blocks if it cannot confirm an idle editor, start a test job, retrieve its
+result or validate the report. A lost start reply may mean the job already started. Check the
+editor before retrying.
 
 | Exit | Meaning |
 |---|---|
-| `0` | All blocking legs passed. PlayMode only blocks with `--strict-playmode`. |
+| `0` | All blocking legs passed. PlayMode test failures block with `--strict-playmode`. |
 | `1` | A blocking test leg failed. |
-| `2` | Setup failed, the bridge was unavailable or the overall timeout expired. |
+| `2` | Setup or job tracking failed, the report was malformed, the bridge was unavailable or the overall timeout expired. |
 | `3` | The project failed to compile, including on a PlayMode-only run. |
 | `4` | Unity reported a license or Hub seat failure. |
 | `5` | No matching Editor was found. |

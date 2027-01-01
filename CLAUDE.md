@@ -180,7 +180,7 @@ Run from the repository root with a Hub-activated Editor. Close the test project
 uv run --project Server --locked --extra dev python tools/local_harness.py --strict-playmode
 ```
 
-The default legs are smoke, EditMode and PlayMode. Use `--legs smoke,editmode` to select a subset. PlayMode failures only block with `--strict-playmode`. Inspect `reports/junit-all.xml` for all results, including skipped legs.
+The default legs are smoke, EditMode and PlayMode. Use `--legs smoke,editmode` to select a subset. PlayMode test failures only block with `--strict-playmode`. Setup, job tracking and malformed report errors always block. Inspect `reports/junit-all.xml` for all results, including skipped legs.
 
 The harness verifies the selected project against a fresh stdio heartbeat and the live Editor. Only a run that starts and closes this checkout's `TestProjects/UnityMCPTests` with a Unity test leg creates a scratch scene. Dirty or unverifiable scenes block that setup. Custom projects, `--reuse` and `--keep-alive` skip scene preparation. Smoke still creates and deletes GameObjects. Use disposable projects and save work first.
 

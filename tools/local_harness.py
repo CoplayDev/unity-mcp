@@ -13,13 +13,11 @@ skip scene preparation. Smoke still creates and deletes objects, so use a
 disposable project with clean scenes.
 
 Exit-code contract:
-    0  All blocking legs passed. PlayMode non-blocking failures still 0
-       (surfaced in the report).
-    1  A blocking leg failed = real regression (smoke returncode 1; OR EditMode
-       status=="failed"; OR PlayMode failure under --strict-playmode).
-    2  Bridge unreachable / setup failure (smoke returncode 2; OR editor
-       PID/container died during wait with no license/compile signal; OR the
-       overall watchdog timed out).
+    0  All blocking legs passed. PlayMode test failures are reported but
+       do not block unless --strict-playmode is set.
+    1  A valid report showed a blocking test failure.
+    2  Setup, bridge or job tracking failed, a report was missing or
+       malformed, or the overall watchdog timed out.
     3  Project does not compile (read_console compile probe OR compile_fatal
        log-grep).
     4  No Unity license / Hub seat (license_fatal log-grep after warm-up grace).
@@ -56,7 +54,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 # ---------------------------------------------------------------------------
 # Repo geometry. This file lives at <repo>/tools/local_harness.py, so the repo
@@ -151,6 +149,7 @@ class LegOutcome:
     detail: str = ""
     exit_code: int = 0
     junit_suite: JUnitSuite | None = None
+    retry_reason: Literal["initialization", "wedge"] | None = None
 
 
 # ===========================================================================
@@ -620,9 +619,8 @@ def merge_junit(suites: list[JUnitSuite]) -> ET.ElementTree:
 def aggregate_exit(outcomes: list[LegOutcome]) -> int:
     """Top-level exit code = max-severity by precedence 5 > 4 > 3 > 2 > 1 > 0.
 
-    Setup/infra codes dominate test-result codes so CI can tell environment
-    problems from regressions. A non-blocking leg (PlayMode without
-    --strict-playmode) never raises the code above 0 on its own.
+    Infrastructure errors always block and take precedence over test failures.
+    Only a valid PlayMode test failure can be non-blocking.
     """
     code = 0
     precedence = {5: 5, 4: 4, 3: 3, 2: 2, 1: 1, 0: 0}
@@ -1135,9 +1133,9 @@ def compile_probe(instance_id: str, max_retries: int, retry_ms: int, send=None) 
     return True
 
 
-def _failed_leg(name: str, case: str, detail: str, code: int, blocking: bool = True) -> LegOutcome:
+def _failed_leg(name: str, case: str, detail: str, code: int) -> LegOutcome:
     suite = JUnitSuite(name, [JUnitCase(f"{name}.{case}", failure=detail)])
-    return LegOutcome(name, "fail" if code == 1 else "error", blocking, detail, code, suite)
+    return LegOutcome(name, "fail" if code == 1 else "error", True, detail, code, suite)
 
 
 def run_smoke_leg(instance_id: str, junit_path: Path, max_retries: int, retry_ms: int,
@@ -1171,14 +1169,26 @@ def run_smoke_leg(instance_id: str, junit_path: Path, max_retries: int, retry_ms
         suite = JUnitSuite("smoke")
         try:
             root = ET.parse(report).getroot()
+            if root.tag not in {"testsuite", "testsuites"}:
+                raise ValueError("invalid smoke report root")
             for group in root.iter():
+                if group.tag != "testsuite" and group.find("testcase") is not None:
+                    raise ValueError("smoke case outside a test suite")
+                if group.tag != "testcase" and any(
+                    child.tag in {"failure", "error", "skipped"} for child in group
+                ):
+                    raise ValueError("smoke outcome outside a test case")
                 if group.tag not in {"testsuite", "testsuites"}:
                     continue
+                if not 0 <= float(group.get("time", "0")) < float("inf"):
+                    raise ValueError("invalid smoke suite duration")
                 for attr, tag in (("tests", "testcase"), ("failures", "failure"),
                                   ("errors", "error"), ("skipped", "skipped")):
                     if attr in group.attrib and int(group.attrib[attr]) != sum(1 for _ in group.iter(tag)):
                         raise ValueError("inconsistent smoke report totals")
             for row in root.iter("testcase"):
+                if any(key in row.attrib for key in ("skipped", "failure", "error", "status", "result")):
+                    raise ValueError("smoke outcomes must be child elements")
                 failure = row.find("failure")
                 if failure is None:
                     failure = row.find("error")
@@ -1188,8 +1198,8 @@ def run_smoke_leg(instance_id: str, junit_path: Path, max_retries: int, retry_ms
                     raise ValueError("invalid smoke duration")
                 suite.cases.append(JUnitCase(row.attrib["name"], seconds, message,
                                             row.find("skipped") is not None))
-        except (OSError, ET.ParseError, KeyError, ValueError):
-            return _failed_leg("smoke", "results", f"missing or invalid smoke JUnit (exit {rc})", rc or 2)
+        except (OSError, ET.ParseError, LookupError, ValueError):
+            return _failed_leg("smoke", "results", f"missing or invalid smoke JUnit (exit {rc})", 2)
     if not any(not case.skipped for case in suite.cases):
         return _failed_leg("smoke", "results", "no smoke cases executed", 2)
     failed = any(case.failure is not None for case in suite.cases)
@@ -1280,9 +1290,8 @@ def _poll_utf(send, job_id: str, instance_id: str, deadline: float,
               max_retries: int, retry_ms: int) -> dict[str, Any] | Any:
     """Poll get_test_job until terminal {succeeded, failed} or deadline.
 
-    A returned MCPResponse / reason=="reloading" / hint=="retry" is treated as
-    non-terminal (keep polling). Returns the last response (terminal or a wedge
-    marker dict when the deadline expires).
+    Retry reloads and transient disconnects. Return an explicit lookup error
+    immediately, or a wedge marker if the deadline expires.
     """
     while time.time() < deadline:
         try:
@@ -1297,6 +1306,9 @@ def _poll_utf(send, job_id: str, instance_id: str, deadline: float,
             # frees up or the deadline expires (rather than crashing the harness).
             time.sleep(2)
             continue
+        # The transport returns MCPResponse for both wire errors and reloads.
+        if hasattr(poll, "model_dump"):
+            poll = poll.model_dump(exclude_none=True)
         if not isinstance(poll, dict):
             time.sleep(2)
             continue
@@ -1305,11 +1317,8 @@ def _poll_utf(send, job_id: str, instance_id: str, deadline: float,
         if reason == "reloading" or hint == "retry":
             time.sleep(2)
             continue
-        status = _dig(poll, "status")
-        if status in ("succeeded", "failed"):
+        if poll.get("success") is False or _dig(poll, "status") in ("succeeded", "failed"):
             return poll
-        if poll.get("success") is False:
-            return {"status": "failed", "error": redact(_message(poll) or "get_test_job failed")}
         time.sleep(2)
     return {"_wedge": True}
 
@@ -1320,19 +1329,22 @@ def _outcome_from_terminal(name: str, mode: str, terminal: dict[str, Any] | Any,
     status = _dig(terminal, "status")
     suite = JUnitSuite(name=name)
 
+    # A lookup error is not a test result, even if the envelope carries stale job data.
+    if isinstance(terminal, dict) and terminal.get("success") is False:
+        return _failed_leg(name, "poll", redact(_message(terminal) or "get_test_job failed"), 2)
     if isinstance(terminal, dict) and terminal.get("_wedge"):
         suite.cases.append(JUnitCase(name=f"{mode}.wedge", failure="no terminal status within budget"))
-        return LegOutcome(name, "fail", blocking=blocking, detail="wedge (no terminal status)",
-                          exit_code=1, junit_suite=suite)
+        return LegOutcome(name, "error", True, "wedge (no terminal status)", 2, suite, "wedge")
 
     result = _dig(terminal, "result")
-    if status == "succeeded" or (status == "failed" and isinstance(result, dict)):
-        summary = (result.get("summary") if isinstance(result, dict) else None) or {}
+    if status in ("succeeded", "failed") and isinstance(result, dict):
+        summary = result.get("summary") or {}
 
-        def invalid_results(detail: str) -> LegOutcome:
+        def reject_results(detail: str, *, suite_failure: bool = False) -> LegOutcome:
             suite.cases.append(JUnitCase(name=f"{mode}.results", failure=detail))
-            return LegOutcome(name, "fail", blocking=blocking, detail=detail,
-                              exit_code=1, junit_suite=suite)
+            if suite_failure:
+                return LegOutcome(name, "fail", blocking, detail, 1, suite)
+            return LegOutcome(name, "error", True, detail, 2, suite)
 
         def duration(payload: dict[str, Any]) -> float:
             seconds = payload.get("durationSeconds", 0.0)
@@ -1343,18 +1355,18 @@ def _outcome_from_terminal(name: str, mode: str, terminal: dict[str, Any] | Any,
         try:
             counts = [summary.get(key) for key in ("total", "passed", "failed", "skipped")]
             if any(type(count) is not int for count in counts):
-                return invalid_results("Unity test summary counts must be integers")
+                return reject_results("Unity test summary counts must be integers")
             total, passed, failed, skipped = counts
             if min(total, passed, failed, skipped) < 0 or total != passed + failed + skipped:
-                return invalid_results("inconsistent Unity test summary counts")
+                return reject_results("inconsistent Unity test summary counts")
             duration(summary)
-            rows = result.get("results") if isinstance(result, dict) else None
+            rows = result.get("results")
             if not isinstance(rows, list) or len(rows) != total:
-                return invalid_results("Unity test result rows do not match the complete summary")
+                return reject_results("Unity test result rows do not match the complete summary")
             recorded = {"passed": 0, "failed": 0, "skipped": 0}
             for r in rows:
                 if not isinstance(r, dict):
-                    return invalid_results("invalid Unity test result row")
+                    return reject_results("invalid Unity test result row")
                 rname = str(r.get("fullName") or r.get("name") or f"{mode}.test")
                 rtime = duration(r)
                 # NUnit ResultState can include a label/site, e.g. Skipped:Ignored.
@@ -1370,20 +1382,18 @@ def _outcome_from_terminal(name: str, mode: str, terminal: dict[str, Any] | Any,
                     recorded["passed"] += 1
                     suite.cases.append(JUnitCase(name=rname, time_s=rtime))
                 else:
-                    return invalid_results(f"unsupported Unity test state for {rname}: {state or '<missing>'}")
+                    return reject_results(f"unsupported Unity test state for {rname}: {state or '<missing>'}")
         except (AttributeError, TypeError, ValueError, OverflowError):
-            return invalid_results("invalid Unity test summary or duration")
+            return reject_results("invalid Unity test summary or duration")
 
         if recorded != {"passed": passed, "failed": failed, "skipped": skipped}:
-            return invalid_results("Unity test result states disagree with the summary counts")
+            return reject_results("Unity test result states disagree with the summary counts")
         if failed > 0:
             return LegOutcome(name, "fail", blocking=blocking,
                               detail=f"{failed}/{total} {mode} tests failed", exit_code=1,
                               junit_suite=suite)
         if status == "failed":
-            return invalid_results(str(_dig(terminal, "error") or "test job failed"))
-        if _dig(terminal, "success") is False:
-            return invalid_results(_message(terminal) or "get_test_job failed")
+            return reject_results(redact(str(_dig(terminal, "error") or "test job failed")))
         # TestRunResult.Create uses Unknown when only per-test callbacks survived.
         suite_state = str(summary.get("resultState", "Unknown"))
         # Unity 2021.3 can propagate an ignored child's label to a successful
@@ -1391,24 +1401,27 @@ def _outcome_from_terminal(name: str, mode: str, terminal: dict[str, Any] | Any,
         mixed_ignored = suite_state.lower() == "skipped:ignored" and passed > 0 and skipped > 0
         state = suite_state.lower().split(":", 1)[0].split("(", 1)[0]
         if not mixed_ignored and state not in ("passed", "unknown"):
-            return invalid_results(f"Unity test suite did not pass: {suite_state}")
+            return reject_results(f"Unity test suite did not pass: {suite_state}", suite_failure=True)
         if passed == 0:
-            return invalid_results("Unity did not execute any passing tests")
+            return reject_results("Unity did not execute any passing tests", suite_failure=True)
         return LegOutcome(name, "pass", blocking=blocking,
                           detail=f"{passed}/{total} {mode} tests passed", exit_code=0,
                           junit_suite=suite)
 
     # Initialization/runtime failures may have no result: surface error + capped failures.
-    error = _dig(terminal, "error") or "test job failed"
+    error = _dig(terminal, "error") or "test job returned no result"
     failures = _dig(terminal, "failures_so_far") or []
-    detail = str(error)
+    detail = redact(str(error))
     fail_text = detail
     if isinstance(failures, list) and failures:
         for fr in failures:
             if isinstance(fr, dict):
                 fail_text += "\n  - " + str(fr.get("full_name") or "") + ": " + str(fr.get("message") or "")
     suite.cases.append(JUnitCase(name=f"{mode}.job", failure=fail_text))
-    return LegOutcome(name, "fail", blocking=blocking, detail=detail, exit_code=1, junit_suite=suite)
+    outcome = LegOutcome(name, "error", True, detail, 2, suite)
+    if status == "failed" and "failed to initialize" in detail.lower():
+        outcome.retry_reason = "initialization"
+    return outcome
 
 
 def run_utf_leg(mode: str, instance_id: str, blocking: bool, deadline: float,
@@ -1420,7 +1433,7 @@ def run_utf_leg(mode: str, instance_id: str, blocking: bool, deadline: float,
     name = "editmode" if mode == "EditMode" else "playmode"
     job_id, start = _start_utf(send, mode, instance_id, init_timeout_ms, max_retries, retry_ms)
     if job_id is None:
-        return _failed_leg(name, "start", _message(start) or "run_tests start failed", 1, blocking)
+        return _failed_leg(name, "start", redact(_message(start) or "run_tests start failed"), 2)
     terminal = _poll_utf(send, job_id, instance_id, deadline, max_retries, retry_ms)
     return _outcome_from_terminal(name, mode, terminal, blocking)
 
@@ -1453,7 +1466,7 @@ def run_playmode_with_retry(instance_id: str, deadline: float, max_retries: int,
                             before_retry: Callable[[], None] | None = None) -> LegOutcome:
     """PlayMode state machine: start, poll, classify-can-rerun, retry ONCE.
 
-    Non-blocking by default; --strict-playmode promotes failure to blocking.
+    Test failures are non-blocking by default. Infrastructure failures always block.
     On a "can rerun" failure (error contains 'failed to initialize') or a wedge,
     re-establish clean EditMode and repeat once. A wedge may relaunch the editor
     (honoring the socket-release delay) before the single retry.
@@ -1465,19 +1478,14 @@ def run_playmode_with_retry(instance_id: str, deadline: float, max_retries: int,
 
     def attempt(inst: str, until: float) -> LegOutcome:
         if not _ensure_clean_editmode(send, inst, max_retries, retry_ms, until):
-            return _failed_leg("playmode", "ready", "editor did not return to idle EditMode", 1, blocking)
+            return _failed_leg("playmode", "ready", "could not confirm idle EditMode before PlayMode", 2)
         return run_utf_leg("PlayMode", inst, blocking, until, max_retries, retry_ms, init_timeout_ms)
 
     # A wedged first poll must leave time to restart the owned editor and retry.
     now = time.time()
     first_deadline = now + (deadline - now) / 2 if relaunch is not None else deadline
     first = attempt(instance_id, first_deadline)
-    if first.status == "pass":
-        return first
-
-    error_text = (first.detail or "").lower()
-    can_rerun = ("failed to initialize" in error_text) or ("wedge" in error_text)
-    if not can_rerun or time.time() >= deadline:
+    if first.retry_reason is None or time.time() >= deadline:
         return first
 
     if before_retry is not None:
@@ -1485,7 +1493,7 @@ def run_playmode_with_retry(instance_id: str, deadline: float, max_retries: int,
 
     # A wedge may need the editor relaunched (respecting the socket-release delay).
     inst = instance_id
-    if "wedge" in error_text and relaunch is not None:
+    if first.retry_reason == "wedge" and relaunch is not None:
         inst = relaunch()
 
     second = attempt(inst, deadline)
@@ -1777,7 +1785,7 @@ def main(argv: list[str] | None = None) -> int:
                                         deadline=deadline, max_retries=args.max_retries,
                                         retry_ms=args.retry_ms))
 
-        # --- PlayMode leg (default-ON, NON-BLOCKING unless --strict-playmode) ---
+        # --- PlayMode leg (assertion failures block only with --strict-playmode) ---
         if "playmode" in legs:
             def _relaunch() -> str:
                 nonlocal handle, ready, instance_id

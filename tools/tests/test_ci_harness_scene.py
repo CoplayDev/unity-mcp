@@ -1,4 +1,5 @@
 """Prevent an unnamed dirty smoke scene from silently cancelling UTF in batch mode."""
+import subprocess
 import sys
 from pathlib import Path
 
@@ -407,3 +408,27 @@ def test_unconfirmed_final_shutdown_cannot_report_success(tmp_path, monkeypatch,
                     "--status-dir", str(tmp_path / "status")]) == 2
     launcher.teardown.assert_called_once()
     assert ET.parse(tmp_path / "junit-all.xml").find(".//testcase[@name='setup.teardown']/failure") is not None
+
+
+@pytest.mark.parametrize("rc", [0, 1])
+@pytest.mark.parametrize("xml", [
+    '<?xml version="1.0" encoding="broken-charset"?><testsuite/>',
+    '<testsuites><testcase name="one"/></testsuites>',
+    '<testsuite><testcase name="one" status="failed"/></testsuite>',
+    '<report><testcase name="one"/></report>',
+    '<testsuite time="NaN"><testcase name="one"/></testsuite>',
+    '<testsuites time="-1"><testsuite><testcase name="one"/></testsuite></testsuites>',
+    '<testsuite errors="1"><error>setup</error><testcase name="one"/></testsuite>',
+    '<testsuite><failure>cleanup</failure><testcase name="one"/></testsuite>',
+    '<testsuite><testcase name="one" skipped="true"/></testsuite>',
+])
+def test_smoke_rejects_unrepresentable_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, xml: str, rc: int,
+) -> None:
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        Path(argv[argv.index("--junit") + 1]).write_text(xml)
+        return subprocess.CompletedProcess(argv, rc)
+
+    monkeypatch.setattr(lh.subprocess, "run", run)
+    outcome = lh.run_smoke_leg("id", tmp_path / "smoke.xml", 0, 0)
+    assert outcome.blocking and outcome.exit_code == 2

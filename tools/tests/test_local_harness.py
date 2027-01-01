@@ -813,6 +813,21 @@ class TestUtfTransportResilience:
         assert lh._dig(terminal, "status") == "succeeded"
         assert calls["n"] == 4  # 3 timeouts tolerated, then terminal
 
+    def test_typed_poll_errors_only_retry_a_reload(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from unittest.mock import Mock
+
+        monkeypatch.setattr(lh.time, "sleep", lambda *_: None)
+        reload_reply = Mock()
+        reload_reply.model_dump.return_value = {"success": False, "hint": "retry"}
+        lookup_error = Mock()
+        lookup_error.model_dump.return_value = {"success": False, "error": "Unknown job_id."}
+        stale = TestTerminalJUnit.terminal([{"state": "Passed"}], 1)
+        send = Mock(side_effect=[reload_reply, lookup_error, stale])
+        terminal = lh._poll_utf(send, "job", "instance", lh.time.time() + 5, 1, 10)
+        outcome = lh._outcome_from_terminal("playmode", "PlayMode", terminal, False)
+        assert send.call_count == 2
+        assert outcome.detail == "Unknown job_id." and lh.aggregate_exit([outcome]) == 2
+
     def test_poll_wedges_after_deadline_without_crashing(self, monkeypatch):
         monkeypatch.setattr(lh.time, "sleep", lambda *_a, **_k: None)
 
@@ -899,14 +914,13 @@ class TestEditorDiagnostics:
         monkeypatch.setattr(lh, "_start_utf", lambda *_a: ("job", {}))
         monkeypatch.setattr(lh.time, "sleep", lambda *_a: None)
         events = []
-        attempts = iter([lh.LegOutcome("playmode", "fail", False, "wedge", 1),
-                         lh.LegOutcome("playmode", "pass", False, "completed", 0)])
-        monkeypatch.setattr(lh, "_outcome_from_terminal", lambda *_a: next(attempts))
+        attempts = iter([{"_wedge": True}, TestTerminalJUnit.terminal([{"state": "Passed"}], 1)])
         deadlines = []
 
         def poll(_send, _job, _instance, deadline, *_args):
             events.append("poll")
             deadlines.append(deadline)
+            return next(attempts)
 
         monkeypatch.setattr(lh, "_poll_utf", poll)
 
@@ -949,7 +963,7 @@ class TestTerminalJUnit:
     def test_compact_nonpassing_rows_cannot_claim_complete_results(self):
         rows = [{"state": "Skipped:Ignored"} for _ in range(73)]
         outcome = lh._outcome_from_terminal("editmode", "EditMode", self.terminal(rows, 1244, skipped=73), True)
-        assert outcome.status == "fail"
+        assert outcome.status == "error" and outcome.exit_code == 2
         assert "do not match" in outcome.detail
 
     def test_failed_job_with_results_preserves_individual_failure_details(self):
@@ -978,20 +992,20 @@ class TestTerminalJUnit:
     def test_unrecognized_or_inconclusive_leaf_is_not_counted_as_a_pass(self, state):
         outcome = lh._outcome_from_terminal(
             "editmode", "EditMode", self.terminal([{"state": state}], 1), True)
-        assert outcome.status == "fail"
+        assert outcome.status == "error" and outcome.exit_code == 2
         assert "unsupported" in outcome.detail
 
     def test_row_buckets_must_match_summary(self):
         outcome = lh._outcome_from_terminal(
             "editmode", "EditMode", self.terminal([{"state": "Passed"}], 0, skipped=1), True)
-        assert outcome.status == "fail"
+        assert outcome.status == "error" and outcome.exit_code == 2
         assert "disagree" in outcome.detail
 
     def test_initialization_failure_without_results_retains_progress_errors(self):
         response = {"status": "failed", "result": None, "error": "initialization timed out",
                     "progress": {"failures_so_far": [{"full_name": "Suite.Start", "message": "callback error"}]}}
         outcome = lh._outcome_from_terminal("editmode", "EditMode", response, True)
-        assert outcome.status == "fail"
+        assert outcome.status == "error" and outcome.exit_code == 2
         assert "callback error" in outcome.junit_suite.cases[0].failure
 
     def test_poll_requests_complete_terminal_details(self):
@@ -1095,7 +1109,9 @@ def test_terminal_poll_error_is_reported_without_waiting_for_the_watchdog():
         return {"success": False, "error": "Unknown job_id."}
 
     terminal = lh._poll_utf(send, "gone", "instance", lh.time.time() + 1, 1, 10)
-    assert terminal == {"status": "failed", "error": "Unknown job_id."}
+    outcome = lh._outcome_from_terminal("editmode", "EditMode", terminal, True)
+    assert outcome.detail == "Unknown job_id."
+    assert lh.aggregate_exit([outcome]) == 2
 
 
 def test_uncertain_start_outcome_is_not_replayed():
@@ -1118,9 +1134,10 @@ class TestTerminalValidation:
         return response
 
     @staticmethod
-    def check_failure(response):
+    def check_failure(response: dict, expected: int = 2) -> None:
         outcome = lh._outcome_from_terminal("editmode", "EditMode", response, True)
-        assert outcome.status == "fail" and outcome.exit_code == 1
+        assert outcome.status == ("error" if expected == 2 else "fail")
+        assert lh.aggregate_exit([outcome]) == expected
         xml = lh.merge_junit([outcome.junit_suite]).getroot()
         assert xml.find(".//testcase/failure") is not None
         assert float(xml.get("time")) < float("inf")
@@ -1146,7 +1163,14 @@ class TestTerminalValidation:
     def test_suite_state_can_fail_even_when_leaves_pass(self, state):
         response = self.response()
         response["data"]["result"]["summary"]["resultState"] = state
-        self.check_failure(response)
+        self.check_failure(response, expected=1)
+
+    @pytest.mark.parametrize("count", [0, 1])
+    def test_incomplete_playmode_results_block_even_when_not_strict(self, count: int) -> None:
+        response = self.response()
+        response["data"]["result"]["results"] = response["data"]["result"]["results"][:count]
+        outcome = lh._outcome_from_terminal("playmode", "PlayMode", response, False)
+        assert outcome.blocking and lh.aggregate_exit([outcome]) == 2
 
     def test_failed_envelope_overrides_succeeded_job(self):
         response = self.response()
@@ -1179,3 +1203,64 @@ class TestTerminalValidation:
         root = lh.merge_junit([outcome.junit_suite]).getroot()
         assert int(root.get("skipped")) == skipped
         assert int(root.get("failures")) == expected
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("fault", [
+    "not-idle", "lost-start", "missing-id", "lookup", "misleading-lookup", "failed-job",
+])
+def test_playmode_infrastructure_errors_always_block(
+    monkeypatch: pytest.MonkeyPatch, strict: bool, fault: str,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    idle = {"success": True, "tests": {"is_running": False},
+            "play_mode": {"is_playing": False, "is_changing": False}}
+    start = {"success": True, "job_id": "job"}
+    replies = {
+        "not-idle": [],
+        "lost-start": [idle, ConnectionError("run_tests outcome unknown")],
+        "missing-id": [idle, {"success": True}],
+        "lookup": [idle, start, {"success": False, "error": "Unknown job_id."}],
+        "misleading-lookup": [idle, start, {"success": False, "error": "wedged transport failed to initialize"}],
+        "failed-job": [idle, start, {"success": True, "data": {"status": "failed", "error": "job orphaned"}}],
+    }
+    if fault == "not-idle":
+        monkeypatch.setattr(lh, "_ensure_clean_editmode", lambda *_: False)
+    send = Mock(side_effect=replies[fault])
+    monkeypatch.setitem(sys.modules, "transport.legacy.unity_connection",
+                        SimpleNamespace(send_command_with_retry=send))
+    relaunch = Mock()
+    outcome = lh.run_playmode_with_retry("instance", lh.time.time() + 60, 1, 10, 1000, strict,
+                                         relaunch=relaunch)
+    assert outcome.status == "error" and outcome.blocking
+    assert lh.aggregate_exit([outcome]) == 2
+    assert lh.merge_junit([outcome.junit_suite]).getroot().get("failures") == "1"
+    relaunch.assert_not_called()
+    assert sum(c.args[0] == "run_tests" for c in send.call_args_list) == int(fault != "not-idle")
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_playmode_initialization_can_retry_once_and_report_real_failures(
+    monkeypatch: pytest.MonkeyPatch, strict: bool,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    start = {"success": True, "job_id": "job"}
+    failed = TestTerminalJUnit.terminal([{"state": "Failed", "message": "assertion"}], 0,
+                                       failed=1, status="failed")
+    send = Mock(side_effect=[
+        start, {"success": True, "data": {"status": "failed", "error": "Test job failed to initialize"}},
+        start, {"success": False, "data": {"reason": "reloading", "hint": "retry"}}, failed,
+    ])
+    monkeypatch.setitem(sys.modules, "transport.legacy.unity_connection",
+                        SimpleNamespace(send_command_with_retry=send))
+    monkeypatch.setattr(lh, "_ensure_clean_editmode", lambda *_: True)
+    monkeypatch.setattr(lh.time, "sleep", lambda *_: None)
+    outcome = lh.run_playmode_with_retry("instance", lh.time.time() + 60, 1, 10, 1000, strict)
+    assert outcome.status == "fail" and outcome.blocking is strict
+    assert lh.aggregate_exit([outcome]) == int(strict)
+    assert [c.args[0] for c in send.call_args_list] == [
+        "run_tests", "get_test_job", "run_tests", "get_test_job", "get_test_job"]
