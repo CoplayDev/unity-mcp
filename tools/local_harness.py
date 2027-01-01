@@ -1,67 +1,49 @@
 #!/usr/bin/env python3
 """Local headless test harness for MCP for Unity.
 
-A single, stdlib-only, cross-platform Python orchestrator that, from one command,
-boots a headless Hub-licensed Unity Editor, reuses the resident route-B stdio
-bridge, runs up to three test legs (bridge smoke + Unity EditMode + Unity
-PlayMode over the Unity Test Framework wire protocol), aggregates a JUnit report,
-and tears down. The same entry point is callable from CI so
-``.github/workflows/e2e-bridge.yml`` can collapse its boot/wait/discover/run-smoke
-shell into one invocation.
+Run from the repository root with the dependencies pinned by Server/uv.lock.
+Local runs need an activated Unity Editor. The Python unit tests use doubles
+for the editor and transport. CI invokes this entry point in e2e-bridge.yml.
 
-Design: ``docs/superpowers/specs/2026-06-07-local-headless-test-harness-design.md``.
-
-The pure (filesystem/Unity-free) helpers sit at the top of this module and are
-importable + unit-testable without Unity. The reused server modules
-(``transport.legacy.unity_connection`` / ``transport.legacy.port_discovery``)
-are imported INSIDE the live functions (after prepending ``Server/src`` to
-``sys.path``, mirroring ``Server/tests/e2e/bridge_smoke.py``), so importing this
-module never requires ``Server/src`` on ``sys.path``.
+The harness starts an isolated stdio bridge unless --reuse is set. Both paths
+verify a fresh ready heartbeat and the live project root before running tests.
+Only a harness-owned launch of TestProjects/UnityMCPTests with a Unity test
+leg creates a scratch scene. Shared editors, --keep-alive, and other projects
+skip scene preparation. Smoke still creates and deletes objects, so use a
+disposable project with clean scenes.
 
 Exit-code contract:
-    0  All blocking legs passed. PlayMode non-blocking failures still 0
-       (surfaced in the report).
-    1  A blocking leg failed = real regression (smoke returncode 1; OR EditMode
-       status=="failed"; OR PlayMode failure under --strict-playmode).
-    2  Bridge unreachable / setup failure (smoke returncode 2; OR editor
-       PID/container died during wait with no license/compile signal; OR the
-       overall watchdog timed out).
+    0  All blocking legs passed. PlayMode test failures are reported but
+       do not block unless --strict-playmode is set.
+    1  A valid report showed a blocking test failure.
+    2  Setup, bridge or job tracking failed, a report was missing or
+       malformed, or the overall watchdog timed out.
     3  Project does not compile (read_console compile probe OR compile_fatal
        log-grep).
     4  No Unity license / Hub seat (license_fatal log-grep after warm-up grace).
     5  Editor binary/version not found (discovery layer, before any boot; lists
        every searched path).
 
-Run locally (against TestProjects/UnityMCPTests, default isolated tmp status dir)::
+From the repository root::
 
-    python tools/local_harness.py --legs smoke,editmode,playmode \
-        --project-path TestProjects/UnityMCPTests
+    # Run smoke, EditMode and PlayMode. Make PlayMode failures blocking.
+    uv run --project Server --locked --extra dev python tools/local_harness.py --strict-playmode
 
-    # Attach to an already-resident bridge instead of booting one:
-    python tools/local_harness.py --reuse --legs smoke \
-        --project-path TestProjects/UnityMCPTests
+    # Attach to the default test project's existing stdio bridge.
+    uv run --project Server --locked --extra dev python tools/local_harness.py --reuse --legs smoke
 
-    # Point at an arbitrary consumer project with an explicit editor binary:
-    python tools/local_harness.py --editor /path/to/Unity \
-        --project-path ~/TestbedMCP --legs smoke,editmode
-
-    # CI parity (DockerLauncher; license threaded as an opaque editor arg):
-    python tools/local_harness.py --ci --no-warmup \
-        --legs smoke,editmode,playmode \
-        --project-path TestProjects/UnityMCPTests --status-dir .unity-mcp \
-        --editor-arg -manualLicenseFile --editor-arg /root/.../Unity_lic.ulf
+    # Run the offline harness tests without launching an editor.
+    uv run --project Server --locked --extra dev python -m pytest tools/tests/test_local_harness.py
 """
 
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import os
 import re
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -70,8 +52,9 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 # ---------------------------------------------------------------------------
 # Repo geometry. This file lives at <repo>/tools/local_harness.py, so the repo
@@ -92,6 +75,11 @@ SOCKET_RELEASE_MS = 2000
 # License-fatal grace: tolerate transient Licensing chatter for this long after
 # boot (matches claude-nl-suite.yml fatal_after = boot_start + 120 s).
 LICENSE_GRACE_S = 120
+
+# StdioBridgeHost publishes every 500 ms. Allow for slow editor updates while
+# rejecting a previous session's status even when its port has been reused.
+HEARTBEAT_MAX_AGE_S = 10
+SMOKE_REAP_GRACE_S = 0.2
 
 # PlayMode init-timeout (ms). C# default is 15000; 120000 is only a docstring
 # recommendation, so the harness passes it explicitly.
@@ -161,6 +149,7 @@ class LegOutcome:
     detail: str = ""
     exit_code: int = 0
     junit_suite: JUnitSuite | None = None
+    retry_reason: Literal["initialization", "wedge"] | None = None
 
 
 # ===========================================================================
@@ -423,28 +412,11 @@ def discover_editor(version: str,
 # ===========================================================================
 # Pure helpers: status-file discovery
 # ===========================================================================
-def newest_status_file(status_dir: str | Path,
-                       glob_fn: Callable[[str], list[str]] | None = None,
-                       mtime_fn: Callable[[str], float] | None = None) -> str | None:
-    """Return the path to the newest unity-mcp-status-*.json under status_dir, or None."""
-    pattern = str(Path(status_dir) / "unity-mcp-status-*.json")
-    g = glob_fn or glob.glob
-    files = list(g(pattern))
-    if not files:
-        return None
-    m = mtime_fn or (lambda p: os.path.getmtime(p))
-    try:
-        return max(files, key=m)
-    except OSError:
-        # If stat races a deletion, fall back to lexical newest.
-        return sorted(files)[-1]
-
-
 def instance_id_from_status(status_file: str | Path, data: dict[str, Any] | None = None) -> str:
     """Derive the <name>@<hash> instance id from a status file path + payload.
 
     hash = the filename segment between 'unity-mcp-status-' and '.json'
-    (= sha1(Application.dataPath)[:8]). Glob the newest file rather than
+    (= sha1(Application.dataPath)[:8]). Use the matching file rather than
     recomputing the hash so the harness is robust to /Users vs /private/var
     symlink canonicalization. name = project root folder name, derived from the
     status payload's project_path (strip trailing /Assets) when available, else
@@ -462,7 +434,7 @@ def instance_id_from_status(status_file: str | Path, data: dict[str, Any] | None
         project_path = data.get("project_path")
         if isinstance(project_path, str) and project_path:
             p = project_path.rstrip("/\\")
-            if p.lower().endswith("assets"):
+            if os.path.basename(p).lower() == "assets":
                 p = p[:-6].rstrip("/\\")
             base = os.path.basename(p)
             if base:
@@ -479,7 +451,7 @@ def port_from_status(data: dict[str, Any] | None) -> int | None:
     if not isinstance(data, dict):
         return None
     port = data.get("unity_port")
-    return port if isinstance(port, int) else None
+    return port if type(port) is int and 0 < port <= 65535 else None
 
 
 # ===========================================================================
@@ -594,6 +566,11 @@ def _dig(resp: Any, key: str) -> Any:
 # ===========================================================================
 # Pure helpers: JUnit merge + exit aggregation
 # ===========================================================================
+def _xml_text(value: str) -> str:
+    # ElementTree escapes markup but allows control characters forbidden by XML 1.0.
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "\ufffd", value)
+
+
 def merge_junit(suites: list[JUnitSuite]) -> ET.ElementTree:
     """Merge JUnitSuites into a single <testsuites> ElementTree."""
     root = ET.Element("testsuites")
@@ -624,13 +601,14 @@ def merge_junit(suites: list[JUnitSuite]) -> ET.ElementTree:
             case_el = ET.SubElement(
                 suite_el,
                 "testcase",
-                {"name": case.name, "classname": suite.name, "time": f"{case.time_s:.3f}"},
+                {"name": _xml_text(case.name), "classname": suite.name, "time": f"{case.time_s:.3f}"},
             )
             if case.skipped:
                 ET.SubElement(case_el, "skipped")
             if case.failure is not None:
-                fail_el = ET.SubElement(case_el, "failure", {"message": case.failure[:200]})
-                fail_el.text = case.failure
+                failure = _xml_text(case.failure)
+                fail_el = ET.SubElement(case_el, "failure", {"message": failure[:200]})
+                fail_el.text = failure
     root.set("tests", str(total_tests))
     root.set("failures", str(total_failures))
     root.set("skipped", str(total_skipped))
@@ -641,9 +619,8 @@ def merge_junit(suites: list[JUnitSuite]) -> ET.ElementTree:
 def aggregate_exit(outcomes: list[LegOutcome]) -> int:
     """Top-level exit code = max-severity by precedence 5 > 4 > 3 > 2 > 1 > 0.
 
-    Setup/infra codes dominate test-result codes so CI can tell environment
-    problems from regressions. A non-blocking leg (PlayMode without
-    --strict-playmode) never raises the code above 0 on its own.
+    Infrastructure errors always block and take precedence over test failures.
+    Only a valid PlayMode test failure can be non-blocking.
     """
     code = 0
     precedence = {5: 5, 4: 4, 3: 3, 2: 2, 1: 1, 0: 0}
@@ -667,7 +644,9 @@ def aggregate_exit(outcomes: list[LegOutcome]) -> int:
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="local_harness.py",
-        description="Local headless test harness: boot Unity, run smoke/EditMode/PlayMode legs, aggregate, teardown.",
+        description="Run Unity bridge smoke, EditMode and PlayMode tests and write JUnit reports.",
+        epilog=("Use a disposable project. Smoke creates and deletes objects.\n"
+                "Only owned test-project runs with EditMode or PlayMode prepare a scratch scene."),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument(
@@ -678,24 +657,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--project-path",
         default=DEFAULT_PROJECT_PATH,
-        help="Unity project to boot (repo-relative or absolute). Default: TestProjects/UnityMCPTests.",
+        help="Project to launch or verify for --reuse (repo-relative or absolute). Default: TestProjects/UnityMCPTests.",
     )
     p.add_argument("--editor", default=None, help="Explicit Unity binary (discovery precedence 1).")
     p.add_argument("--unity-version", default=None, help="Override the resolved Unity version.")
     p.add_argument("--ci", action="store_true", help="Use DockerLauncher + repo .unity-mcp status dir; implies --no-warmup semantics.")
-    p.add_argument("--status-dir", default=None, help="Status-file directory. Default: fresh tmp dir (local) / <workspace>/.unity-mcp (--ci).")
-    p.add_argument("--reuse", action="store_true", help="Attach to an already-resident bridge via ~/.unity-mcp; owns_editor=False.")
-    p.add_argument("--keep-alive", action="store_true", help="Leave the editor running after legs (no teardown of an owned editor).")
+    p.add_argument("--status-dir", default=None, help="Bridge registry. Defaults to a new temporary directory, ~/.unity-mcp for --reuse, or .unity-mcp for --ci.")
+    p.add_argument("--reuse", action="store_true", help="Attach to a verified stdio bridge for the selected project. Leave the editor running.")
+    p.add_argument("--keep-alive", action="store_true", help="Leave the editor running and print the registry directory for --reuse.")
     p.add_argument("--no-warmup", action="store_true", help="Skip the warm-up phase.")
     p.add_argument("--strict-playmode", action="store_true", help="Promote a PlayMode failure to a blocking failure (exit 1).")
-    p.add_argument("--native-editmode", action="store_true", help="Optional CI-parity native -runTests EditMode leg, serialized after resident teardown.")
     p.add_argument(
         "--junit",
         default="reports/junit-e2e-bridge.xml",
-        help="Smoke JUnit path. EditMode/PlayMode write reports/junit-editmode.xml / reports/junit-playmode.xml alongside.",
+        help="Smoke JUnit path, relative to the repository root or absolute. Default: reports/junit-e2e-bridge.xml.",
     )
-    p.add_argument("--reports", default=None, help="Reports directory. Default: dirname(--junit) or reports/.")
-    p.add_argument("--boot-timeout", type=int, default=900, help="Warm-up + resident-boot budget (s).")
+    p.add_argument("--reports", default=None, help="Directory for merged JUnit, Unity test reports and diagnostics. Defaults to the parent of --junit.")
+    p.add_argument("--boot-timeout", type=int, default=900, help="Warm-up import timeout in seconds.")
     p.add_argument("--bridge-wait", type=int, default=600, help="Bridge-ready budget (s).")
     p.add_argument(
         "--playmode-init-timeout",
@@ -706,7 +684,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--overall-timeout", type=int, default=2400, help="Wall-clock watchdog (s); on expiry kill owned PID, exit 2.")
     p.add_argument("--max-retries", type=int, default=8, help="Reload retries per wire command.")
     p.add_argument("--retry-ms", type=int, default=250, help="Reload retry delay (ms).")
-    p.add_argument("--editor-arg", action="append", default=[], dest="editor_args", help="Opaque extra editor arg appended to the resident argv (repeatable).")
+    p.add_argument("--editor-arg", action="append", default=[], dest="editor_args", help="Extra editor argument (repeatable). Use --editor-arg=-flag for a leading dash.")
     return p
 
 
@@ -833,9 +811,6 @@ class LocalLauncher:
         except OSError:
             return ""
 
-    def fixup_permissions(self, status_dir: Path) -> None:
-        return  # local: no-op
-
     def teardown(self, handle: Handle, grace_s: float = 10.0) -> None:
         proc = handle.proc
         pid = handle.pid
@@ -855,24 +830,20 @@ class LocalLauncher:
                 while time.time() < deadline:
                     try:
                         os.kill(pid, 0)
-                    except OSError:
+                    except ProcessLookupError:
                         return
                     time.sleep(0.2)
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
-        except OSError:
+                os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
             pass
 
 
 class DockerLauncher:
     """Reproduces e2e-bridge.yml's docker run exactly; docker-based liveness."""
 
-    CONTAINER = "unity-mcp"
-
     def __init__(self, args: argparse.Namespace):
         self.args = args
+        self.container = f"unity-mcp-{uuid.uuid4().hex}"
 
     def resolve_editor(self, project_path: Path) -> EditorSpec:
         # CI short-circuits to the fixed image entrypoint; never touches Hub.
@@ -921,18 +892,16 @@ class DockerLauncher:
         workspace = Path(os.environ.get("GITHUB_WORKSPACE", str(REPO_ROOT)))
         runner_temp = os.environ.get("RUNNER_TEMP")
         container_log = "/root/.config/unity3d/Editor.log"
-        subprocess.run(["docker", "rm", "-f", self.CONTAINER],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         argv = self.docker_run_argv(image, workspace, project_path, status_dir,
-                                     container_log, extra_editor_args, self.CONTAINER,
+                                     container_log, extra_editor_args, self.container,
                                      runner_temp)
         subprocess.run(argv, check=True)
-        return Handle(container=self.CONTAINER, log_path=container_log)
+        return Handle(container=self.container, log_path=container_log)
 
     def is_alive(self, handle: Handle) -> bool:
         try:
             out = subprocess.run(
-                ["docker", "inspect", "-f", "{{.State.Status}}", self.CONTAINER],
+                ["docker", "inspect", "-f", "{{.State.Status}}", handle.container],
                 capture_output=True, text=True, check=False,
             )
             return out.stdout.strip() == "running"
@@ -940,7 +909,7 @@ class DockerLauncher:
             return False
 
     def tail_log(self, handle: Handle, n: int) -> str:
-        container = handle.container or self.CONTAINER
+        container = handle.container or self.container
         try:
             # Unity uses -logFile, so its diagnostics are not on Docker stdout.
             if handle.log_path:
@@ -960,13 +929,13 @@ class DockerLauncher:
         except (OSError, subprocess.TimeoutExpired):
             return ""
 
-    def fixup_permissions(self, status_dir: Path) -> None:
-        subprocess.run(["docker", "exec", self.CONTAINER, "chmod", "-R", "a+rwx", str(status_dir)],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-
-    def teardown(self, handle: Handle, grace_s: float = 10.0) -> None:
-        subprocess.run(["docker", "rm", "-f", self.CONTAINER],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    def teardown(self, handle: Handle, grace_s: float = 10.0) -> bool:
+        if handle.container != self.container:
+            return False
+        removed = subprocess.run(["docker", "rm", "-f", handle.container],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 check=False, timeout=grace_s)
+        return removed.returncode == 0
 
 
 def make_launcher(args: argparse.Namespace):
@@ -991,17 +960,59 @@ def _read_status(status_file: str) -> dict[str, Any] | None:
         return None
 
 
-def _tcp_probe(port: int, timeout: float = 0.5) -> bool:
+def _live_project_matches(port: int, project_path: Path, status_file: Path) -> bool:
+    """An old status file may point at a port now owned by a different editor."""
+    _ensure_src_on_path()
+    from transport.legacy.unity_connection import UnityConnection
+
+    # Probe the advertised port directly, without falling back to another instance.
+    conn = UnityConnection(host="127.0.0.1", port=port, status_file=status_file)
     try:
-        with socket.create_connection(("127.0.0.1", int(port)), timeout):
-            return True
-    except OSError:
+        response = conn.send_command("get_project_info", {}, max_attempts=0,
+                                     deadline=time.monotonic() + 3)
+        root = _dig(response, "projectRoot")
+        return _ok(response) and isinstance(root, str) and bool(root) and Path(root).resolve() == project_path
+    except (OSError, ValueError, RuntimeError):
         return False
+    finally:
+        conn.disconnect()
+
+
+def _ready_for_project(status_dir: Path, project_path: Path, launched_at: float = 0) -> ReadyInfo | None:
+    """Select a recent ready heartbeat for this project, then verify the live owner."""
+    project_path = project_path.resolve()
+    now = time.time()
+    for path in status_dir.glob("unity-mcp-status-*.json"):
+        data = _read_status(str(path))
+        port = port_from_status(data)
+        if not port or data.get("reason") != "ready" or data.get("reloading") is not False:
+            continue
+        assets = data.get("project_path")
+        stamp = data.get("last_heartbeat")
+        if not isinstance(assets, str) or not isinstance(stamp, str):
+            continue
+        try:
+            if Path(assets).resolve() != project_path / "Assets":
+                continue
+            # C# round-trip timestamps have seven fractional digits. Python 3.10
+            # fromisoformat only accepts three or six, and needs an explicit offset.
+            stamp = re.sub(r"(\.\d{6})\d+", r"\1", stamp)
+            heartbeat = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if heartbeat.tzinfo is None:
+                continue
+            updated = heartbeat.timestamp()
+        except (OSError, ValueError, OverflowError, RuntimeError):
+            continue
+        if updated < max(launched_at, now - HEARTBEAT_MAX_AGE_S) or updated > now + HEARTBEAT_MAX_AGE_S:
+            continue
+        if _live_project_matches(port, project_path, path):
+            return ReadyInfo(port, instance_id_from_status(path, data), str(path))
+    return None
 
 
 def wait_for_ready(launcher, handle: Handle, status_dir: Path, bridge_wait_s: int,
-                   boot_start: float, deadline: float) -> ReadyInfo:
-    """Poll status-file discovery + TCP probe up to bridge_wait_s.
+                   boot_start: float, deadline: float, project_path: Path) -> ReadyInfo:
+    """Poll for a verified project heartbeat up to bridge_wait_s.
 
     Liveness (launcher.is_alive) is the authoritative death signal: a slow-but-
     healthy cold boot may show zero discoverable instances for a while, which is
@@ -1032,14 +1043,9 @@ def wait_for_ready(launcher, handle: Handle, status_dir: Path, bridge_wait_s: in
                 raise SystemExit(3)
             raise SystemExit(2)
 
-        status_file = newest_status_file(status_dir)
-        if status_file:
-            data = _read_status(status_file)
-            port = port_from_status(data)
-            if port and _tcp_probe(port):
-                instance_id = instance_id_from_status(status_file, data)
-                launcher.fixup_permissions(status_dir)
-                return ReadyInfo(port=port, instance_id=instance_id, status_file=status_file)
+        ready = _ready_for_project(status_dir, project_path, boot_start)
+        if ready:
+            return ready
 
         time.sleep(2)
 
@@ -1127,6 +1133,11 @@ def compile_probe(instance_id: str, max_retries: int, retry_ms: int, send=None) 
     return True
 
 
+def _failed_leg(name: str, case: str, detail: str, code: int) -> LegOutcome:
+    suite = JUnitSuite(name, [JUnitCase(f"{name}.{case}", failure=detail)])
+    return LegOutcome(name, "fail" if code == 1 else "error", True, detail, code, suite)
+
+
 def run_smoke_leg(instance_id: str, junit_path: Path, max_retries: int, retry_ms: int,
                   deadline: float | None = None, python_exe: str | None = None) -> LegOutcome:
     """Run bridge_smoke.py as a subprocess; honor its 0/1/2 exit contract.
@@ -1138,41 +1149,100 @@ def run_smoke_leg(instance_id: str, junit_path: Path, max_retries: int, retry_ms
     """
     smoke = REPO_ROOT / "Server" / "tests" / "e2e" / "bridge_smoke.py"
     py = python_exe or sys.executable
-    argv = [py, str(smoke), "--instance", instance_id, "--junit", str(junit_path),
-            "--max-retries", str(max_retries), "--retry-ms", str(retry_ms)]
-    timeout = max(1.0, deadline - time.time()) if deadline is not None else None
-    try:
-        rc = subprocess.run(argv, check=False, timeout=timeout).returncode
-    except subprocess.TimeoutExpired:
-        return LegOutcome("smoke", "error", blocking=True,
-                          detail="bridge smoke timed out (overall budget)", exit_code=2)
-    if rc == 0:
-        return LegOutcome("smoke", "pass", blocking=True, detail="bridge smoke passed", exit_code=0)
-    if rc == 1:
-        return LegOutcome("smoke", "fail", blocking=True, detail="bridge smoke assertion regression", exit_code=1)
-    # rc == 2 (or anything else) -> bridge unreachable / setup failure.
-    return LegOutcome("smoke", "error", blocking=True, detail="no bridge reachable", exit_code=2)
+    # Always use a new file. A crashed smoke process may leave no report, or
+    # the previous run's passing report could mask a failure on this run.
+    with tempfile.TemporaryDirectory(prefix="unity-mcp-smoke-") as tmp:
+        report = Path(tmp) / junit_path.name
+        argv = [py, str(smoke), "--instance", instance_id, "--junit", str(report),
+                "--max-retries", str(max_retries), "--retry-ms", str(retry_ms)]
+        # Leave time for subprocess.run to kill and reap the child before os._exit.
+        timeout = deadline - time.time() - SMOKE_REAP_GRACE_S if deadline is not None else None
+        if timeout is not None and timeout <= 0:
+            return _failed_leg("smoke", "timeout", "bridge smoke timed out (overall budget)", 2)
+        try:
+            rc = subprocess.run(argv, check=False, timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            return _failed_leg("smoke", "timeout", "bridge smoke timed out (overall budget)", 2)
+        if rc not in (0, 1):
+            return _failed_leg("smoke", "bridge", f"bridge smoke unavailable (exit {rc})", 2)
+
+        suite = JUnitSuite("smoke")
+        try:
+            root = ET.parse(report).getroot()
+            if root.tag not in {"testsuite", "testsuites"}:
+                raise ValueError("invalid smoke report root")
+            for group in root.iter():
+                if group.tag != "testsuite" and group.find("testcase") is not None:
+                    raise ValueError("smoke case outside a test suite")
+                if group.tag != "testcase" and any(
+                    child.tag in {"failure", "error", "skipped"} for child in group
+                ):
+                    raise ValueError("smoke outcome outside a test case")
+                if group.tag not in {"testsuite", "testsuites"}:
+                    continue
+                if not 0 <= float(group.get("time", "0")) < float("inf"):
+                    raise ValueError("invalid smoke suite duration")
+                for attr, tag in (("tests", "testcase"), ("failures", "failure"),
+                                  ("errors", "error"), ("skipped", "skipped")):
+                    if attr in group.attrib and int(group.attrib[attr]) != sum(1 for _ in group.iter(tag)):
+                        raise ValueError("inconsistent smoke report totals")
+            for row in root.iter("testcase"):
+                if any(key in row.attrib for key in ("skipped", "failure", "error", "status", "result")):
+                    raise ValueError("smoke outcomes must be child elements")
+                failure = row.find("failure")
+                if failure is None:
+                    failure = row.find("error")
+                message = None if failure is None else (failure.text or failure.get("message") or "failed")
+                seconds = float(row.get("time", "0"))
+                if not 0 <= seconds < float("inf"):
+                    raise ValueError("invalid smoke duration")
+                suite.cases.append(JUnitCase(row.attrib["name"], seconds, message,
+                                            row.find("skipped") is not None))
+        except (OSError, ET.ParseError, LookupError, ValueError):
+            return _failed_leg("smoke", "results", f"missing or invalid smoke JUnit (exit {rc})", 2)
+    if not any(not case.skipped for case in suite.cases):
+        return _failed_leg("smoke", "results", "no smoke cases executed", 2)
+    failed = any(case.failure is not None for case in suite.cases)
+    if rc == 1 and not failed:
+        suite.cases.append(JUnitCase("smoke.exit", failure="smoke exited with code 1"))
+    if rc or failed:
+        return LegOutcome("smoke", "fail", True, "bridge smoke assertion regression", 1, suite)
+    return LegOutcome("smoke", "pass", True, "bridge smoke passed", 0, suite)
 
 
-def prepare_ci_scene(args: argparse.Namespace, instance_id: str, *, send=None) -> bool:
-    """Name the disposable CI scene before smoke can dirty it and block UTF's save task."""
-    if not args.ci or args.reuse:
+def prepare_harness_scene(args: argparse.Namespace, instance_id: str,
+                          scratch_scenes: list[Path], *, send=None) -> bool:
+    """Create a named scratch scene only in our disposable test project."""
+    project = (REPO_ROOT / args.project_path).resolve()
+    if args.reuse or args.keep_alive or project != (REPO_ROOT / DEFAULT_PROJECT_PATH).resolve():
         return True
     if send is None:
         _ensure_src_on_path()
         from transport.legacy.unity_connection import send_command_with_retry as send
+
+    options = dict(instance_id=instance_id, max_retries=args.max_retries,
+                   retry_ms=args.retry_ms, retry_on_reload=True)
     try:
-        response = send(
-            "manage_scene",
-            {"action": "save", "path": "Assets/__MCPHarness", "name": f"Scene_{uuid.uuid4().hex}"},
-            instance_id=instance_id, max_retries=args.max_retries,
-            retry_ms=args.retry_ms, retry_on_reload=True,
-        )
+        current = send("manage_scene", {"action": "get_loaded_scenes"}, **options)
+        scenes = _dig(current, "scenes")
+        if (not _ok(current) or not isinstance(scenes, list) or not scenes
+                or any(not isinstance(scene, dict) or scene.get("isDirty") is not False for scene in scenes)):
+            print("::error:: Cannot verify all open scenes are clean. UTF tests were not started.")
+            return False
+        name = f"__MCPHarness_{uuid.uuid4().hex}"
+        scene = project / "Assets" / "Scenes" / f"{name}.unity"
+        if os.path.lexists(scene) or os.path.lexists(scene.with_suffix(".unity.meta")):
+            print("::error:: Disposable scene path is already in use. UTF tests were not started.")
+            return False
+        # Unity may save both files before the bridge loses its reply.
+        scratch_scenes.append(scene)
+        response = send("manage_scene", {"action": "create", "path": "Assets/Scenes", "name": name},
+                        **options)
         if _ok(response):
             return True
     except Exception:
         pass
-    print("::error:: Could not save the disposable CI scene; UTF tests were not started.")
+    print("::error:: Could not create the disposable test scene. UTF tests were not started.")
     return False
 
 
@@ -1184,26 +1254,33 @@ def _start_utf(send, mode: str, instance_id: str, init_timeout_ms: int | None,
         params["initTimeout"] = init_timeout_ms
     # tests_running back-off: a "tests already running" reply is an ErrorResponse
     # (success:false), so it must be detected BEFORE the _ok() gate, not after.
-    for _ in range(5):
+    for attempt in range(5):
         try:
             start = send("run_tests", params, instance_id=instance_id,
                          max_retries=max_retries, retry_ms=retry_ms, retry_on_reload=True)
-        except Exception:
-            # Transport hiccup starting the job (editor briefly busy / reloading);
-            # back off and retry rather than crashing.
+        except Exception as exc:
+            # A lost reply may mean the job has already started. Do not submit
+            # the same write a second time when the transport cannot tell.
+            detail = redact(f"{type(exc).__name__}: {exc}")
+            if attempt == 4 or "outcome unknown" in detail.lower():
+                return None, {"error": detail}
             time.sleep(min(float(retry_ms) / 1000.0 * 2, 2.0))
             continue
         err = None
         if isinstance(start, dict):
             err = start.get("error") or start.get("code") or _dig(start, "error")
         if err == "tests_running":
-            back = _dig(start, "retry_after_ms") or 1000
-            time.sleep(min(float(back) / 1000.0, 5.0))
+            back = _dig(start, "retry_after_ms")
+            try:
+                delay = float(back) if not isinstance(back, bool) else 0
+            except (TypeError, ValueError, OverflowError):
+                delay = 0
+            time.sleep(min(delay / 1000.0, 5.0) if 0 < delay < float("inf") else 1.0)
             continue
         if not _ok(start):
             return None, start
         job_id = _dig(start, "job_id")
-        if isinstance(job_id, (str, int)):
+        if type(job_id) is int or (isinstance(job_id, str) and job_id.strip()):
             return str(job_id), start
         return None, start
     return None, {"error": "tests_running (exhausted)"}
@@ -1213,9 +1290,8 @@ def _poll_utf(send, job_id: str, instance_id: str, deadline: float,
               max_retries: int, retry_ms: int) -> dict[str, Any] | Any:
     """Poll get_test_job until terminal {succeeded, failed} or deadline.
 
-    A returned MCPResponse / reason=="reloading" / hint=="retry" is treated as
-    non-terminal (keep polling). Returns the last response (terminal or a wedge
-    marker dict when the deadline expires).
+    Retry reloads and transient disconnects. Return an explicit lookup error
+    immediately, or a wedge marker if the deadline expires.
     """
     while time.time() < deadline:
         try:
@@ -1230,6 +1306,9 @@ def _poll_utf(send, job_id: str, instance_id: str, deadline: float,
             # frees up or the deadline expires (rather than crashing the harness).
             time.sleep(2)
             continue
+        # The transport returns MCPResponse for both wire errors and reloads.
+        if hasattr(poll, "model_dump"):
+            poll = poll.model_dump(exclude_none=True)
         if not isinstance(poll, dict):
             time.sleep(2)
             continue
@@ -1238,8 +1317,7 @@ def _poll_utf(send, job_id: str, instance_id: str, deadline: float,
         if reason == "reloading" or hint == "retry":
             time.sleep(2)
             continue
-        status = _dig(poll, "status")
-        if status in ("succeeded", "failed"):
+        if poll.get("success") is False or _dig(poll, "status") in ("succeeded", "failed"):
             return poll
         time.sleep(2)
     return {"_wedge": True}
@@ -1251,35 +1329,46 @@ def _outcome_from_terminal(name: str, mode: str, terminal: dict[str, Any] | Any,
     status = _dig(terminal, "status")
     suite = JUnitSuite(name=name)
 
+    # A lookup error is not a test result, even if the envelope carries stale job data.
+    if isinstance(terminal, dict) and terminal.get("success") is False:
+        return _failed_leg(name, "poll", redact(_message(terminal) or "get_test_job failed"), 2)
     if isinstance(terminal, dict) and terminal.get("_wedge"):
         suite.cases.append(JUnitCase(name=f"{mode}.wedge", failure="no terminal status within budget"))
-        return LegOutcome(name, "fail", blocking=blocking, detail="wedge (no terminal status)",
-                          exit_code=1, junit_suite=suite)
+        return LegOutcome(name, "error", True, "wedge (no terminal status)", 2, suite, "wedge")
 
     result = _dig(terminal, "result")
-    if status == "succeeded" or (status == "failed" and isinstance(result, dict)):
-        summary = (result.get("summary") if isinstance(result, dict) else None) or {}
+    if status in ("succeeded", "failed") and isinstance(result, dict):
+        summary = result.get("summary") or {}
 
-        def invalid_results(detail: str) -> LegOutcome:
+        def reject_results(detail: str, *, suite_failure: bool = False) -> LegOutcome:
             suite.cases.append(JUnitCase(name=f"{mode}.results", failure=detail))
-            return LegOutcome(name, "fail", blocking=blocking, detail=detail,
-                              exit_code=1, junit_suite=suite)
+            if suite_failure:
+                return LegOutcome(name, "fail", blocking, detail, 1, suite)
+            return LegOutcome(name, "error", True, detail, 2, suite)
+
+        def duration(payload: dict[str, Any]) -> float:
+            seconds = payload.get("durationSeconds", 0.0)
+            if type(seconds) not in (int, float) or not 0 <= seconds < float("inf"):
+                raise ValueError("invalid Unity test duration")
+            return float(seconds)
 
         try:
-            total, passed, failed, skipped = (
-                int(summary.get(key, 0) or 0) for key in ("total", "passed", "failed", "skipped")
-            )
+            counts = [summary.get(key) for key in ("total", "passed", "failed", "skipped")]
+            if any(type(count) is not int for count in counts):
+                return reject_results("Unity test summary counts must be integers")
+            total, passed, failed, skipped = counts
             if min(total, passed, failed, skipped) < 0 or total != passed + failed + skipped:
-                return invalid_results("inconsistent Unity test summary counts")
-            rows = result.get("results") if isinstance(result, dict) else None
+                return reject_results("inconsistent Unity test summary counts")
+            duration(summary)
+            rows = result.get("results")
             if not isinstance(rows, list) or len(rows) != total:
-                return invalid_results("Unity test result rows do not match the complete summary")
+                return reject_results("Unity test result rows do not match the complete summary")
             recorded = {"passed": 0, "failed": 0, "skipped": 0}
             for r in rows:
                 if not isinstance(r, dict):
-                    return invalid_results("invalid Unity test result row")
+                    return reject_results("invalid Unity test result row")
                 rname = str(r.get("fullName") or r.get("name") or f"{mode}.test")
-                rtime = float(r.get("durationSeconds", 0.0) or 0.0)
+                rtime = duration(r)
                 # NUnit ResultState can include a label/site, e.g. Skipped:Ignored.
                 state = str(r.get("state") or "").lower().split(":", 1)[0].split("(", 1)[0]
                 if state in ("failed", "error"):
@@ -1293,35 +1382,46 @@ def _outcome_from_terminal(name: str, mode: str, terminal: dict[str, Any] | Any,
                     recorded["passed"] += 1
                     suite.cases.append(JUnitCase(name=rname, time_s=rtime))
                 else:
-                    return invalid_results(f"unsupported Unity test state for {rname}: {state or '<missing>'}")
+                    return reject_results(f"unsupported Unity test state for {rname}: {state or '<missing>'}")
         except (AttributeError, TypeError, ValueError, OverflowError):
-            return invalid_results("invalid Unity test summary or duration")
+            return reject_results("invalid Unity test summary or duration")
 
         if recorded != {"passed": passed, "failed": failed, "skipped": skipped}:
-            return invalid_results("Unity test result states disagree with the summary counts")
+            return reject_results("Unity test result states disagree with the summary counts")
         if failed > 0:
             return LegOutcome(name, "fail", blocking=blocking,
                               detail=f"{failed}/{total} {mode} tests failed", exit_code=1,
                               junit_suite=suite)
         if status == "failed":
-            return invalid_results(str(_dig(terminal, "error") or "test job failed"))
+            return reject_results(redact(str(_dig(terminal, "error") or "test job failed")))
+        # TestRunResult.Create uses Unknown when only per-test callbacks survived.
+        suite_state = str(summary.get("resultState", "Unknown"))
+        # Unity 2021.3 can propagate an ignored child's label to a successful
+        # mixed suite. Both counts must already agree with the complete rows.
+        mixed_ignored = suite_state.lower() == "skipped:ignored" and passed > 0 and skipped > 0
+        state = suite_state.lower().split(":", 1)[0].split("(", 1)[0]
+        if not mixed_ignored and state not in ("passed", "unknown"):
+            return reject_results(f"Unity test suite did not pass: {suite_state}", suite_failure=True)
         if passed == 0:
-            return invalid_results("Unity did not execute any passing tests")
+            return reject_results("Unity did not execute any passing tests", suite_failure=True)
         return LegOutcome(name, "pass", blocking=blocking,
                           detail=f"{passed}/{total} {mode} tests passed", exit_code=0,
                           junit_suite=suite)
 
     # Initialization/runtime failures may have no result: surface error + capped failures.
-    error = _dig(terminal, "error") or "test job failed"
+    error = _dig(terminal, "error") or "test job returned no result"
     failures = _dig(terminal, "failures_so_far") or []
-    detail = str(error)
+    detail = redact(str(error))
     fail_text = detail
     if isinstance(failures, list) and failures:
         for fr in failures:
             if isinstance(fr, dict):
                 fail_text += "\n  - " + str(fr.get("full_name") or "") + ": " + str(fr.get("message") or "")
     suite.cases.append(JUnitCase(name=f"{mode}.job", failure=fail_text))
-    return LegOutcome(name, "fail", blocking=blocking, detail=detail, exit_code=1, junit_suite=suite)
+    outcome = LegOutcome(name, "error", True, detail, 2, suite)
+    if status == "failed" and "failed to initialize" in detail.lower():
+        outcome.retry_reason = "initialization"
+    return outcome
 
 
 def run_utf_leg(mode: str, instance_id: str, blocking: bool, deadline: float,
@@ -1333,28 +1433,31 @@ def run_utf_leg(mode: str, instance_id: str, blocking: bool, deadline: float,
     name = "editmode" if mode == "EditMode" else "playmode"
     job_id, start = _start_utf(send, mode, instance_id, init_timeout_ms, max_retries, retry_ms)
     if job_id is None:
-        suite = JUnitSuite(name=name, cases=[JUnitCase(name=f"{name}.start", failure=_message(start) or "run_tests start failed")])
-        return LegOutcome(name, "fail", blocking=blocking, detail="run_tests start failed", exit_code=1, junit_suite=suite)
+        return _failed_leg(name, "start", redact(_message(start) or "run_tests start failed"), 2)
     terminal = _poll_utf(send, job_id, instance_id, deadline, max_retries, retry_ms)
     return _outcome_from_terminal(name, mode, terminal, blocking)
 
 
 def _ensure_clean_editmode(send, instance_id: str, max_retries: int, retry_ms: int,
-                           deadline: float) -> None:
-    """Best-effort: wait until no PlayMode/test job is running (S0)."""
+                           deadline: float) -> bool:
+    """Require an idle test runner in EditMode before starting PlayMode."""
     end = min(time.time() + 30, deadline)
     while time.time() < end:
         try:
-            resp = send("get_test_job", {"job_id": ""}, instance_id=instance_id,
+            resp = send("get_editor_state", {}, instance_id=instance_id,
                         max_retries=max_retries, retry_ms=retry_ms, retry_on_reload=True)
         except Exception:
             # Editor busy/unresponsive; best-effort wait, treat as still settling.
             time.sleep(2)
             continue
-        status = _dig(resp, "status")
-        if status not in ("running",):
-            return
+        tests = _dig(resp, "tests")
+        play = _dig(resp, "play_mode")
+        if (_ok(resp) and isinstance(tests, dict) and tests.get("is_running") is False
+                and isinstance(play, dict) and play.get("is_playing") is False
+                and play.get("is_changing") is False):
+            return True
         time.sleep(2)
+    return False
 
 
 def run_playmode_with_retry(instance_id: str, deadline: float, max_retries: int, retry_ms: int,
@@ -1363,7 +1466,7 @@ def run_playmode_with_retry(instance_id: str, deadline: float, max_retries: int,
                             before_retry: Callable[[], None] | None = None) -> LegOutcome:
     """PlayMode state machine: start, poll, classify-can-rerun, retry ONCE.
 
-    Non-blocking by default; --strict-playmode promotes failure to blocking.
+    Test failures are non-blocking by default. Infrastructure failures always block.
     On a "can rerun" failure (error contains 'failed to initialize') or a wedge,
     re-establish clean EditMode and repeat once. A wedge may relaunch the editor
     (honoring the socket-release delay) before the single retry.
@@ -1373,22 +1476,16 @@ def run_playmode_with_retry(instance_id: str, deadline: float, max_retries: int,
 
     blocking = bool(strict)
 
-    def attempt(inst: str) -> LegOutcome:
-        _ensure_clean_editmode(send, inst, max_retries, retry_ms, deadline)
-        job_id, start = _start_utf(send, "PlayMode", inst, init_timeout_ms, max_retries, retry_ms)
-        if job_id is None:
-            suite = JUnitSuite(name="playmode", cases=[JUnitCase(name="playmode.start", failure=_message(start) or "run_tests start failed")])
-            return LegOutcome("playmode", "fail", blocking=blocking, detail="run_tests start failed", exit_code=1, junit_suite=suite)
-        terminal = _poll_utf(send, job_id, inst, deadline, max_retries, retry_ms)
-        return _outcome_from_terminal("playmode", "PlayMode", terminal, blocking)
+    def attempt(inst: str, until: float) -> LegOutcome:
+        if not _ensure_clean_editmode(send, inst, max_retries, retry_ms, until):
+            return _failed_leg("playmode", "ready", "could not confirm idle EditMode before PlayMode", 2)
+        return run_utf_leg("PlayMode", inst, blocking, until, max_retries, retry_ms, init_timeout_ms)
 
-    first = attempt(instance_id)
-    if first.status == "pass":
-        return first
-
-    error_text = (first.detail or "").lower()
-    can_rerun = ("failed to initialize" in error_text) or ("wedge" in error_text)
-    if not can_rerun:
+    # A wedged first poll must leave time to restart the owned editor and retry.
+    now = time.time()
+    first_deadline = now + (deadline - now) / 2 if relaunch is not None else deadline
+    first = attempt(instance_id, first_deadline)
+    if first.retry_reason is None or time.time() >= deadline:
         return first
 
     if before_retry is not None:
@@ -1396,16 +1493,38 @@ def run_playmode_with_retry(instance_id: str, deadline: float, max_retries: int,
 
     # A wedge may need the editor relaunched (respecting the socket-release delay).
     inst = instance_id
-    if "wedge" in error_text and relaunch is not None:
-        time.sleep(SOCKET_RELEASE_MS / 1000.0)
+    if first.retry_reason == "wedge" and relaunch is not None:
         inst = relaunch()
 
-    second = attempt(inst)
+    second = attempt(inst, deadline)
     second.detail = f"retry-once: {second.detail}"
     return second
 
 
-def write_reports(junit_path: Path, reports_dir: Path, outcomes: list[LegOutcome]) -> None:
+def _write_aggregate(reports_dir: Path, outcomes: list[LegOutcome],
+                     cancelled: threading.Event | None = None, pending: Path | None = None) -> None:
+    suites = [o.junit_suite for o in outcomes if o.junit_suite is not None]
+    if not suites:
+        return
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    # A timeout may interrupt a normal checkpoint. Never expose a partial XML file.
+    target = reports_dir / "junit-all.xml"
+    temporary = pending or reports_dir / f".junit-all-{uuid.uuid4().hex}.tmp"
+    try:
+        merge_junit(suites).write(str(temporary), encoding="utf-8", xml_declaration=True)
+        if cancelled is None or not cancelled.is_set():
+            try:
+                temporary.replace(target)
+            except FileNotFoundError:
+                # The watchdog can revoke this source between the check and rename.
+                if cancelled is None or not cancelled.is_set():
+                    raise
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_reports(junit_path: Path, reports_dir: Path, outcomes: list[LegOutcome],
+                  cancelled: threading.Event | None = None, pending: Path | None = None) -> None:
     """Write merged + per-leg JUnit files: smoke -> --junit, others alongside."""
     reports_dir.mkdir(parents=True, exist_ok=True)
     per_leg_file = {
@@ -1417,11 +1536,9 @@ def write_reports(junit_path: Path, reports_dir: Path, outcomes: list[LegOutcome
         if o.junit_suite is None:
             continue
         target = per_leg_file.get(o.name, reports_dir / f"junit-{o.name}.xml")
+        target.parent.mkdir(parents=True, exist_ok=True)
         merge_junit([o.junit_suite]).write(str(target), encoding="utf-8", xml_declaration=True)
-    # Also write a combined report.
-    suites = [o.junit_suite for o in outcomes if o.junit_suite is not None]
-    if suites:
-        merge_junit(suites).write(str(reports_dir / "junit-all.xml"), encoding="utf-8", xml_declaration=True)
+    _write_aggregate(reports_dir, outcomes, cancelled, pending)
 
 
 def _print_summary(outcomes: list[LegOutcome], exit_code: int) -> None:
@@ -1486,41 +1603,70 @@ def main(argv: list[str] | None = None) -> int:
     handle: Handle | None = None
     owns_editor = not (args.reuse or args.keep_alive)
     outcomes: list[LegOutcome] = []
+    scratch_scenes: list[Path] = []
 
     def capture_diagnostics(stage: str) -> None:
         if handle is not None:
             preserve_editor_diagnostics(launcher, handle, reports_dir, stage)
 
-    def record_outcome(outcome: LegOutcome) -> None:
+    # The main thread must not hold this lock during file or bridge I/O.
+    state_lock = threading.Lock()
+    timed_out = threading.Event()
+    # Only the main thread writes normal checkpoints, one at a time.
+    pending = reports_dir / f".junit-all-{uuid.uuid4().hex}.tmp"
+    main_owns_teardown = False
+    teardown_done = threading.Event()
+
+    def checkpoint(outcome: LegOutcome) -> list[LegOutcome]:
+        if outcome.name == "setup":
+            completed = {previous.name for previous in outcomes}
+            for leg in legs:
+                if leg not in completed:
+                    suite = JUnitSuite(leg, [JUnitCase(f"{leg}.skipped", skipped=True)])
+                    outcomes.append(LegOutcome(leg, "skip", False, outcome.detail, junit_suite=suite))
         outcomes.append(outcome)
-        if outcome.status in ("fail", "error"):
+        return list(outcomes)
+
+    def record_outcome(outcome: LegOutcome, *, diagnostics: bool = True) -> None:
+        with state_lock:
+            snapshot = checkpoint(outcome)
+        write_reports(junit_path, reports_dir, snapshot, timed_out, pending)
+        if timed_out.is_set():
+            raise SystemExit(2)
+        if diagnostics and outcome.status in ("fail", "error"):
             capture_diagnostics(outcome.name)
 
-    def record_scene_setup_failure() -> None:
-        detail = "could not prepare CI scene"
-        record_outcome(LegOutcome(
-            "setup", "error", blocking=True, detail=detail, exit_code=2,
-            junit_suite=JUnitSuite(name="setup", cases=[JUnitCase(name="setup.scene", failure=detail)]),
-        ))
-        write_reports(junit_path, reports_dir, outcomes)
+    def setup_failure(stage: str, detail: str, code: int = 2) -> int:
+        print(f"::error:: {detail}", flush=True)
+        record_outcome(_failed_leg("setup", stage, detail, code), diagnostics=stage not in {"timeout", "teardown"})
+        return code
 
-    def do_teardown() -> None:
-        # Only kill the editor we started; clean only our own status files.
-        if handle is not None and owns_editor and not args.keep_alive:
+    def stop_owned_editor() -> bool:
+        nonlocal handle
+        if handle is None or not owns_editor:
+            return True
+        try:
+            if launcher.teardown(handle) is not False:
+                handle = None
+                return True
+        except Exception:
+            pass
+        print("::warning:: Could not confirm editor shutdown. Preserving scratch scenes and registry.")
+        return False
+
+    def do_teardown() -> bool:
+        if not stop_owned_editor():
+            return False
+        # Never remove an existing project asset or an entire directory.
+        for scene in scratch_scenes:
             try:
-                launcher.teardown(handle)
-            except Exception:
-                pass
-        if owns_status_dir:
-            try:
-                for p in glob.glob(str(status_dir / "unity-mcp-status-*.json")):
-                    try:
-                        os.remove(p)
-                    except OSError:
-                        pass
-                shutil.rmtree(status_dir, ignore_errors=True)
+                scene.unlink(missing_ok=True)
+                scene.with_suffix(".unity.meta").unlink(missing_ok=True)
             except OSError:
-                pass
+                print(f"::warning:: Could not remove disposable scene {scene}")
+        if owns_status_dir and (not args.keep_alive or handle is None):
+            shutil.rmtree(status_dir, ignore_errors=True)
+        return True
 
     def _signal_handler(signum, frame):  # pragma: no cover - signal path
         do_teardown()
@@ -1537,41 +1683,65 @@ def main(argv: list[str] | None = None) -> int:
     # so a background daemon enforces --overall-timeout across ALL phases.
     _watchdog_stop = threading.Event()
 
+    def write_timeout_report(snapshot: list[LegOutcome]) -> None:
+        # Revoke any approved but unfinished rename before publishing the timeout.
+        # A still-open writer (e.g. on Windows) checks timed_out after closing.
+        try:
+            pending.unlink(missing_ok=True)
+        except OSError:
+            pass
+        # Invalidate the previous pass even if serializing the failure also hangs.
+        try:
+            (reports_dir / "junit-all.xml").unlink(missing_ok=True)
+            _write_aggregate(reports_dir, snapshot)
+        except OSError:
+            pass  # Teardown and the exit status must not depend on report I/O.
+
+    def final_teardown() -> bool:
+        try:
+            return do_teardown()
+        finally:
+            teardown_done.set()
+
     def _watchdog() -> None:  # pragma: no cover - timing/daemon path
         remaining = deadline - time.time()
         if remaining > 0:
             _watchdog_stop.wait(remaining)
-        if _watchdog_stop.is_set():
-            return
-        print(f"::error:: overall watchdog timed out after {args.overall_timeout}s -- killing editor", flush=True)
-        try:
-            do_teardown()
-        finally:
-            os._exit(2)
+        with state_lock:
+            if _watchdog_stop.is_set():
+                return
+            timed_out.set()
+            detail = f"overall watchdog timed out after {args.overall_timeout}s"
+            snapshot = checkpoint(_failed_leg("setup", "timeout", detail, 2))
+
+            # The normal writer might be wedged. Attempt only a final aggregate
+            # on a separate daemon and bound the wait even if that write stalls.
+            reporter = threading.Thread(target=write_timeout_report, args=(snapshot,),
+                                        name="harness-timeout-report", daemon=True)
+            try:
+                reporter.start()
+                reporter.join(timeout=0.5)
+            finally:
+                try:
+                    # Never stop the same editor twice or remove an unconfirmed
+                    # run's files. Allow the launcher's 10s shutdown grace period.
+                    if not main_owns_teardown:
+                        threading.Thread(target=final_teardown, name="harness-timeout-teardown",
+                                         daemon=True).start()
+                    teardown_done.wait(timeout=11)
+                finally:
+                    os._exit(2)
 
     threading.Thread(target=_watchdog, name="harness-watchdog", daemon=True).start()
 
     try:
         # --- Reuse path: attach to a resident bridge via ~/.unity-mcp ---
         if args.reuse:
-            # Read the user's default registry without our own STATUS_DIR override.
-            prev = os.environ.pop("UNITY_MCP_STATUS_DIR", None)
-            try:
-                status_file = _find_reuse_status(status_dir, project_path)
-            finally:
-                if prev is not None:
-                    os.environ["UNITY_MCP_STATUS_DIR"] = prev
-            if not status_file:
-                print(f"::error:: --reuse: no resident bridge found for {project_path} under {status_dir}")
-                return 2
-            data = _read_status(status_file)
-            port = port_from_status(data)
-            if not port or not _tcp_probe(port):
-                print(f"::error:: --reuse: resident bridge for {project_path} is not reachable")
-                return 2
+            ready = _ready_for_project(status_dir, project_path)
+            if ready is None:
+                return setup_failure("reuse", f"--reuse: no verified ready bridge for {project_path} under {status_dir}")
             os.environ["UNITY_MCP_STATUS_DIR"] = str(status_dir)
-            instance_id = instance_id_from_status(status_file, data)
-            ready = ReadyInfo(port=port, instance_id=instance_id, status_file=status_file)
+            instance_id = ready.instance_id
         else:
             # --- Boot path ---
             try:
@@ -1584,7 +1754,7 @@ def main(argv: list[str] | None = None) -> int:
                 want = args.unity_version or resolve_version(project_path) or "<unknown>"
                 maj_min = ".".join(str(x) for x in parse_version(want)[:2])
                 print(f"  install a matching {maj_min}.x editor or pass --editor (wanted {want})")
-                return 5
+                return setup_failure("editor", "no matching Unity editor found", 5)
 
             os.environ["UNITY_MCP_STATUS_DIR"] = str(status_dir)
 
@@ -1597,121 +1767,98 @@ def main(argv: list[str] | None = None) -> int:
                     kind = classify_log(tail, license_grace_elapsed=(time.time() - boot_start) >= LICENSE_GRACE_S)
                     if kind == "license_fatal":
                         print(redact(tail))
-                        return 4
+                        return setup_failure("license", "no Unity license during warm-up", 4)
                     if kind == "compile_fatal":
                         print(redact(tail))
-                        return 3
+                        return setup_failure("compile", "project does not compile", 3)
                     # Non-zero warm-up without a clear signal: continue to resident boot.
 
             # Phase 2 -- resident (NO -quit).
             editor_log = status_dir / "editor.log"
+            launched_at = time.time()
             handle = launcher.launch(spec.binary, project_path, status_dir, editor_log, args.editor_args)
-            ready = wait_for_ready(launcher, handle, status_dir, args.bridge_wait, boot_start, deadline)
+            ready = wait_for_ready(launcher, handle, status_dir, args.bridge_wait,
+                                   launched_at, deadline, project_path)
             instance_id = ready.instance_id
 
         # Pin the instance so smoke + UTF target our own editor.
         os.environ["UNITY_MCP_DEFAULT_INSTANCE"] = instance_id
         print(f"== bridge ready: instance={instance_id} port={ready.port} ==")
+        if args.keep_alive:
+            print(f'== reuse this editor with --reuse --status-dir "{status_dir}" ==')
 
-        # --- Compile probe before any UTF leg (exit 3 on compile failure) ---
-        wants_utf = ("editmode" in legs) or ("playmode" in legs)
-        compile_ok = True
-        if wants_utf:
-            compile_ok = compile_probe(instance_id, args.max_retries, args.retry_ms)
-            if not compile_ok:
-                print("::error:: project does not compile -- skipping UTF legs")
+        # Compilation is a setup prerequisite independent of PlayMode strictness.
+        if not compile_probe(instance_id, args.max_retries, args.retry_ms):
+            return setup_failure("compile", "project does not compile", 3)
 
         # Creating and deleting smoke objects leaves an untitled scene dirty. UTF
         # cancels its save dialog in batch mode without firing test callbacks.
-        if wants_utf and compile_ok and not prepare_ci_scene(args, instance_id):
-            record_scene_setup_failure()
-            return 2
+        wants_utf = "editmode" in legs or "playmode" in legs
+        if wants_utf and not prepare_harness_scene(args, instance_id, scratch_scenes):
+            return setup_failure("scene", "could not prepare disposable test scene")
 
         # --- Smoke leg ---
         if "smoke" in legs:
-            record_outcome(run_smoke_leg(instance_id, junit_path, args.max_retries,
-                                          args.retry_ms, deadline=deadline))
+            smoke = run_smoke_leg(instance_id, junit_path, args.max_retries,
+                                  args.retry_ms, deadline=deadline)
+            record_outcome(smoke)
+            if smoke.exit_code == 2 and time.time() >= deadline - SMOKE_REAP_GRACE_S:
+                return setup_failure("timeout", "overall budget exhausted during bridge smoke")
 
         # --- EditMode leg ---
         if "editmode" in legs:
-            if not compile_ok:
-                outcomes.append(LegOutcome("editmode", "fail", blocking=True,
-                                           detail="project does not compile", exit_code=3))
-            else:
-                record_outcome(run_utf_leg("EditMode", instance_id, blocking=True,
-                                            deadline=deadline, max_retries=args.max_retries,
-                                            retry_ms=args.retry_ms))
+            record_outcome(run_utf_leg("EditMode", instance_id, blocking=True,
+                                        deadline=deadline, max_retries=args.max_retries,
+                                        retry_ms=args.retry_ms))
 
-        # --- PlayMode leg (default-ON, NON-BLOCKING unless --strict-playmode) ---
+        # --- PlayMode leg (assertion failures block only with --strict-playmode) ---
         if "playmode" in legs:
-            if not compile_ok:
-                outcomes.append(LegOutcome("playmode", "fail", blocking=bool(args.strict_playmode),
-                                           detail="project does not compile", exit_code=3))
-            else:
-                def _relaunch() -> str:
-                    nonlocal handle, ready, instance_id
-                    if handle is not None and owns_editor:
-                        launcher.teardown(handle)
-                    time.sleep(SOCKET_RELEASE_MS / 1000.0)
-                    editor_log = status_dir / "editor.log"
-                    handle = launcher.launch(spec.binary, project_path, status_dir, editor_log, args.editor_args)
-                    ready = wait_for_ready(launcher, handle, status_dir, args.bridge_wait, time.time(), deadline)
-                    instance_id = ready.instance_id
-                    os.environ["UNITY_MCP_DEFAULT_INSTANCE"] = instance_id
-                    if not prepare_ci_scene(args, instance_id):
-                        record_scene_setup_failure()
-                        raise SystemExit(2)
-                    return instance_id
+            def _relaunch() -> str:
+                nonlocal handle, ready, instance_id
+                if not stop_owned_editor():
+                    raise SystemExit(setup_failure("teardown", "could not stop editor before retry"))
+                time.sleep(SOCKET_RELEASE_MS / 1000.0)
+                editor_log = status_dir / "editor.log"
+                launched_at = time.time()
+                handle = launcher.launch(spec.binary, project_path, status_dir, editor_log, args.editor_args)
+                ready = wait_for_ready(launcher, handle, status_dir, args.bridge_wait,
+                                       launched_at, deadline, project_path)
+                instance_id = ready.instance_id
+                os.environ["UNITY_MCP_DEFAULT_INSTANCE"] = instance_id
+                if not prepare_harness_scene(args, instance_id, scratch_scenes):
+                    raise SystemExit(setup_failure("scene", "could not prepare disposable test scene"))
+                return instance_id
 
-                relaunch = _relaunch if (owns_editor and not args.reuse) else None
-                record_outcome(run_playmode_with_retry(
-                    instance_id, deadline, args.max_retries, args.retry_ms,
-                    args.playmode_init_timeout, bool(args.strict_playmode), relaunch=relaunch,
-                    before_retry=lambda: capture_diagnostics("playmode-before-retry")))
-
-        # Aggregate + write reports.
-        write_reports(junit_path, reports_dir, outcomes)
-        exit_code = aggregate_exit(outcomes)
-        # If a compile failure surfaced, it dominates (precedence keeps 3).
-        _print_summary(outcomes, exit_code)
-        return exit_code
+            relaunch = _relaunch if owns_editor else None
+            record_outcome(run_playmode_with_retry(
+                instance_id, deadline, args.max_retries, args.retry_ms,
+                args.playmode_init_timeout, bool(args.strict_playmode), relaunch=relaunch,
+                before_retry=lambda: capture_diagnostics("playmode-before-retry")))
 
     except SystemExit as e:
-        return int(e.code) if isinstance(e.code, int) else 2
+        code = int(e.code) if isinstance(e.code, int) else 2
+        if any(o.name == "setup" for o in outcomes):
+            return code
+        detail = {3: "project does not compile", 4: "no Unity license"}.get(code, "editor bridge unavailable")
+        return setup_failure("boot", detail, code)
     finally:
-        _watchdog_stop.set()
-        do_teardown()
+        with state_lock:
+            # Decide ownership once. The watchdog can fire as soon as we unlock.
+            main_owns_teardown = not timed_out.is_set()
+        try:
+            stopped = not main_owns_teardown or final_teardown()
+            if not stopped and not any(o.name == "setup" for o in outcomes):
+                setup_failure("teardown", "could not confirm editor shutdown")
+        finally:
+            # The final failure report can block just like an ordinary checkpoint.
+            with state_lock:
+                _watchdog_stop.set()
 
-
-def _norm_project_root(p: str) -> str:
-    """Normalize a project path for comparison: strip a trailing Assets, case, sep."""
-    p = p.rstrip("/\\")
-    if p.lower().endswith("assets"):
-        p = p[:-6].rstrip("/\\")
-    return os.path.normcase(os.path.normpath(p))
-
-
-def _find_reuse_status(status_dir: Path, project_path: Path) -> str | None:
-    """Find a status file under status_dir whose project root matches project_path.
-
-    Matches on the full normalized project root (not just the leaf folder name) so
-    two projects sharing a folder name never attach to the wrong resident editor.
-    Refuses (returns None) rather than attach to a non-matching instance.
-    """
-    want = _norm_project_root(str(project_path))
-    files = sorted(
-        glob.glob(str(status_dir / "unity-mcp-status-*.json")),
-        key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0,
-        reverse=True,
-    )
-    for f in files:
-        data = _read_status(f)
-        if not data:
-            continue
-        pp = data.get("project_path") or ""
-        if isinstance(pp, str) and pp and _norm_project_root(pp) == want:
-            return f
-    return None  # refuse rather than attach to a non-matching instance
+    if not stopped:
+        return 2
+    exit_code = aggregate_exit(outcomes)
+    _print_summary(outcomes, exit_code)
+    return exit_code
 
 
 if __name__ == "__main__":

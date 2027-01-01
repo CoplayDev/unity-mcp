@@ -55,6 +55,7 @@ def _write_reloading_status(tmp_path):
 
 @pytest.fixture
 def silent_bridge(monkeypatch, tmp_path):
+    monkeypatch.delenv("UNITY_MCP_STATUS_DIR", raising=False)
     srv, port, stop, accepted = _start_silent_bridge()
     monkeypatch.setattr(uc.Path, "home", lambda: Path(tmp_path))
     monkeypatch.setattr(uc.stdio_port_registry, "get_port", lambda instance_id=None: port)
