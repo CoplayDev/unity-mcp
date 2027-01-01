@@ -33,35 +33,32 @@ mcpforunity://{category}/{resource_path}[?query_params]
 
 **Purpose:** Editor readiness snapshot - check before tool operations.
 
-**Returns:**
+**Example response** (selected fields)
+
 ```json
 {
-  "unity_version": "2022.3.10f1",
-  "is_compiling": false,
-  "is_domain_reload_pending": false,
-  "play_mode": {
-    "is_playing": false,
-    "is_paused": false
-  },
-  "active_scene": {
-    "path": "Assets/Scenes/Main.unity",
-    "name": "Main"
-  },
-  "ready_for_tools": true,
-  "blocking_reasons": [],
-  "recommended_retry_after_ms": null,
-  "staleness": {
-    "age_ms": 150,
-    "is_stale": false
+  "success": true,
+  "data": {
+    "schema_version": "unity-mcp/editor_state@2",
+    "observed_at_unix_ms": 1730000000000,
+    "sequence": 1,
+    "unity": {"unity_version": "2022.3.10f1"},
+    "editor": {
+      "play_mode": {"is_playing": false, "is_paused": false},
+      "active_scene": {"path": "Assets/Scenes/Main.unity", "name": "Main"}
+    },
+    "compilation": {"is_compiling": false, "is_domain_reload_pending": false},
+    "advice": {
+      "ready_for_tools": true,
+      "blocking_reasons": [],
+      "recommended_retry_after_ms": 0
+    },
+    "staleness": {"age_ms": 150, "is_stale": false}
   }
 }
 ```
 
-**Key Fields:**
-- `ready_for_tools`: Only proceed if `true`
-- `is_compiling`: Wait if `true`
-- `blocking_reasons`: Array explaining why tools might fail
-- `recommended_retry_after_ms`: Suggested wait time
+Check `success` first. Proceed only when `data.advice.ready_for_tools` is true. Otherwise inspect `data.advice.blocking_reasons`, wait `data.advice.recommended_retry_after_ms` milliseconds and read again. Compilation and domain reload flags live under `data.compilation`.
 
 ### mcpforunity://editor/selection
 
@@ -290,26 +287,30 @@ mcpforunity://{category}/{resource_path}[?query_params]
 **Parameters:**
 - `instance_id` (int): GameObject instance ID from `find_gameobjects`
 
-**Returns:**
+**Example response** (selected fields)
+
 ```json
 {
-  "instanceID": 12345,
-  "name": "Player",
-  "tag": "Player",
-  "layer": 8,
-  "layerName": "Player",
-  "active": true,
-  "activeInHierarchy": true,
-  "isStatic": false,
-  "transform": {
-    "position": [0, 1, 0],
-    "rotation": [0, 0, 0],
-    "scale": [1, 1, 1]
-  },
-  "parent": {"instanceID": 0},
-  "children": [{"instanceID": 67890}],
-  "componentTypes": ["Transform", "Rigidbody", "PlayerController"],
-  "path": "/Player"
+  "success": true,
+  "data": {
+    "instanceID": 12345,
+    "name": "Player",
+    "tag": "Player",
+    "layer": 8,
+    "layerName": "Player",
+    "active": true,
+    "activeInHierarchy": true,
+    "isStatic": false,
+    "transform": {
+      "position": {"x": 0, "y": 1, "z": 0},
+      "rotation": {"x": 0, "y": 0, "z": 0},
+      "scale": {"x": 1, "y": 1, "z": 1}
+    },
+    "parent": null,
+    "children": [67890],
+    "componentTypes": ["Transform", "Rigidbody"],
+    "path": "Player"
+  }
 }
 ```
 
@@ -323,31 +324,33 @@ mcpforunity://{category}/{resource_path}[?query_params]
 - `cursor` (int): Pagination cursor
 - `include_properties` (bool): Default true, set false for just types
 
-**Returns:**
+**Example response** (selected fields)
+
 ```json
 {
-  "gameObjectID": 12345,
-  "gameObjectName": "Player",
-  "components": [
-    {
-      "type": "Transform",
-      "properties": {
-        "position": {"x": 0, "y": 1, "z": 0},
-        "rotation": {"x": 0, "y": 0, "z": 0, "w": 1}
+  "success": true,
+  "data": {
+    "gameObjectID": 12345,
+    "gameObjectName": "Player",
+    "components": [
+      {
+        "typeName": "UnityEngine.Transform",
+        "instanceID": 12346,
+        "childCount": 1
+      },
+      {
+        "typeName": "UnityEngine.Rigidbody",
+        "instanceID": 12347,
+        "properties": {"mass": 1.0, "useGravity": true}
       }
-    },
-    {
-      "type": "Rigidbody",
-      "properties": {
-        "mass": 1.0,
-        "useGravity": true
-      }
-    }
-  ],
-  "cursor": 0,
-  "pageSize": 25,
-  "nextCursor": null,
-  "hasMore": false
+    ],
+    "cursor": 0,
+    "pageSize": 25,
+    "nextCursor": null,
+    "totalCount": 2,
+    "hasMore": false,
+    "includeProperties": true
+  }
 }
 ```
 
@@ -359,19 +362,18 @@ mcpforunity://{category}/{resource_path}[?query_params]
 - `instance_id` (int): GameObject instance ID
 - `component_name` (string): e.g., "Rigidbody", "Camera", "Transform"
 
-**Returns:**
+**Example response** (selected fields)
+
 ```json
 {
-  "gameObjectID": 12345,
-  "gameObjectName": "Player",
-  "component": {
-    "type": "Rigidbody",
-    "properties": {
-      "mass": 1.0,
-      "drag": 0,
-      "angularDrag": 0.05,
-      "useGravity": true,
-      "isKinematic": false
+  "success": true,
+  "data": {
+    "gameObjectID": 12345,
+    "gameObjectName": "Player",
+    "component": {
+      "typeName": "UnityEngine.Rigidbody",
+      "instanceID": 12347,
+      "properties": {"mass": 1.0, "useGravity": true}
     }
   }
 }
@@ -619,7 +621,7 @@ Assets/Prefabs/Player.prefab → Assets%2FPrefabs%2FPlayer.prefab
 ```python
 # Before any complex operation:
 # Read mcpforunity://editor/state
-# Check ready_for_tools == true
+# Check success and data.advice.ready_for_tools == true
 ```
 
 ### 2. Use Find Then Read Pattern
@@ -627,6 +629,7 @@ Assets/Prefabs/Player.prefab → Assets%2FPrefabs%2FPlayer.prefab
 ```python
 # 1. find_gameobjects to get IDs
 result = find_gameobjects(search_term="Player")
+# On success, select an id from result["data"]["instanceIDs"]
 
 # 2. Read resource for full data
 # mcpforunity://scene/gameobject/{id}

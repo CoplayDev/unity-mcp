@@ -15,6 +15,8 @@ on:
       - manifest.json
       - unity-mcp-skill/**
       - .claude/skills/**
+      - .claude/prompts/nl-*.md
+      - scripts/*nlt*
       - .github/workflows/**
   pull_request:
     branches: [main, beta]
@@ -26,6 +28,8 @@ on:
       - manifest.json
       - unity-mcp-skill/**
       - .claude/skills/**
+      - .claude/prompts/nl-*.md
+      - scripts/*nlt*
       - .github/workflows/**
   workflow_dispatch: {}
   workflow_call:
