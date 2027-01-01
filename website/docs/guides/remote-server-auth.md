@@ -20,7 +20,7 @@ See [Validation Contract](#validation-contract) for the full request/response sp
 
 ### Transport Mode
 
-API key authentication is only available when running with HTTP transport (`--transport http`). It has no effect in stdio mode.
+API key authentication requires HTTP transport. The server uses `--transport` when supplied, then `UNITY_MCP_TRANSPORT`, and otherwise defaults to stdio. Remote-hosted mode alone does not switch transports.
 
 ## Server Configuration
 
@@ -45,10 +45,12 @@ The server validates its configuration at startup:
 
 ### Example
 
+Run the installed `mcp-for-unity` command behind an HTTPS reverse proxy on the same host. Forward requests to `127.0.0.1:8080` and enable WebSocket upgrades for `/hub/plugin`. Replace the example URLs with your own. From a source checkout, use `uv run mcp-for-unity` in `Server/`.
+
 ```bash
-python -m src.main \
+mcp-for-unity \
   --transport http \
-  --http-host 0.0.0.0 \
+  --http-host 127.0.0.1 \
   --http-port 8080 \
   --http-remote-hosted \
   --api-key-validation-url https://auth.example.com/api/validate-key \
@@ -60,13 +62,13 @@ Or using environment variables:
 
 ```bash
 export UNITY_MCP_TRANSPORT=http
-export UNITY_MCP_HTTP_HOST=0.0.0.0
+export UNITY_MCP_HTTP_HOST=127.0.0.1
 export UNITY_MCP_HTTP_PORT=8080
 export UNITY_MCP_HTTP_REMOTE_HOSTED=true
 export UNITY_MCP_API_KEY_VALIDATION_URL=https://auth.example.com/api/validate-key
 export UNITY_MCP_API_KEY_LOGIN_URL=https://app.example.com/api-keys
 
-python -m src.main
+mcp-for-unity
 ```
 
 ### Service Token (Optional)
@@ -87,7 +89,7 @@ We strongly recommend using this feature because it ensures that the entity requ
 When connecting to a remote-hosted server, Unity users need to provide their API key:
 
 1. Open the MCP for Unity window in the Unity Editor.
-2. Select HTTP Remote as the connection mode.
+2. Select HTTP Remote and enter the public HTTPS base URL, such as `https://mcp.example.com`.
 3. Enter the API key in the API Key field. The key is stored in `EditorPrefs` (per-machine, not source-controlled).
 4. Click **Get API Key** to open the login URL in a browser if you need a new key. This fetches the URL from the server's `/api/auth/login-url` endpoint.
 
@@ -103,7 +105,7 @@ Example generated config for **Cursor** (`~/.cursor/mcp.json`):
 {
   "mcpServers": {
     "mcp-for-unity": {
-      "url": "http://remote-server:8080/mcp",
+      "url": "https://mcp.example.com/mcp",
       "headers": {
         "X-API-Key": "<your-api-key>"
       }
@@ -115,7 +117,7 @@ Example generated config for **Cursor** (`~/.cursor/mcp.json`):
 Example for **Claude Code** (CLI):
 
 ```bash
-claude mcp add --transport http mcp-for-unity http://remote-server:8080/mcp \
+claude mcp add --transport http mcp-for-unity https://mcp.example.com/mcp \
   --header "X-API-Key: <your-api-key>"
 ```
 

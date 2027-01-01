@@ -20,7 +20,9 @@ MCP for Unity supports two transports between the MCP client and the Python serv
 | Remote-hosted server (cloud, Docker) | **HTTP** |
 | Marketplace distribution that can't ship Python | **HTTP** (remote URL) |
 
-## HTTP (default)
+## HTTP (Unity Editor default)
+
+The standalone server defaults to stdio. Launch it with `mcp-for-unity --transport http` or set `UNITY_MCP_TRANSPORT=http`. An explicit `--transport` takes precedence.
 
 **Architecture:** one Python process, one shared WebSocket hub at `/hub/plugin`, multiple MCP clients can connect concurrently. Each client gets a `client_id` and session-keyed state.
 
@@ -89,7 +91,7 @@ Claude Desktop is the exception — it's always written as stdio regardless of y
 
 By default, HTTP binds to loopback (`127.0.0.1` / `::1`). Binding to all interfaces (`0.0.0.0` / `::`) requires explicit opt-in: **Advanced Settings → Allow LAN Bind (HTTP Local)**.
 
-Remote endpoints require `https://`. To allow plaintext `http://` for a remote URL, opt in via **Allow Insecure Remote HTTP**. Both guards are fail-closed: if you don't flip the switch, the server refuses the unsafe configuration.
+Remote endpoints require `https://`. To allow plaintext `http://` for a remote URL, opt in via **Allow Insecure Remote HTTP**. These settings apply to endpoints managed by the Unity Editor. When starting the server directly, keep local ports bound to loopback and use [remote authentication](/guides/remote-server-auth) for a shared deployment.
 
 ## Where this is implemented
 
