@@ -97,3 +97,31 @@ async def test_split_uri_plain_path(monkeypatch):
 
     assert captured['params']['name'] == 'Thing'
     assert captured['params']['path'] == 'Assets/Scripts'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, extra", [
+    ("delete_script", {}),
+    ("get_sha", {}),
+    ("validate_script", {}),
+    ("apply_text_edits", {"edits": []}),
+    ("find_in_file", {"pattern": "x"}),
+])
+async def test_other_extensions_do_not_select_the_script_next_to_them(monkeypatch, tool, extra):
+    """Unity opens f"{name}.cs", so the name "Menu" for Menu.uxml would read or delete Menu.cs."""
+    import services.tools.find_in_file as find_in_file
+    import transport.legacy.unity_connection
+    sent = []
+
+    async def fake_send(_cmd, params, **kwargs):
+        sent.append((params["path"], params["name"]))
+        return {"success": False, "error": f"Invalid script name: '{params['name']}'."}
+
+    monkeypatch.setattr(transport.legacy.unity_connection, "async_send_command_with_retry", fake_send)
+    monkeypatch.setattr(find_in_file, "async_send_command_with_retry", fake_send)
+
+    fn = {**setup_script_tools(), "find_in_file": find_in_file.find_in_file}[tool]
+    resp = await fn(DummyContext(), uri="Assets/UI/Menu.uxml", **extra)
+
+    assert resp["success"] is False
+    assert sent == [("Assets/UI", "Menu.uxml")]
