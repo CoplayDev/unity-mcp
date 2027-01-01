@@ -2,6 +2,12 @@ using System;
 using System.Linq;
 using System.Reflection;
 
+// This shim is where the legacy assembly APIs are allowed: before Unity 7 they are the fallback
+// for CurrentAssemblies and AssemblyExtension. Unity 6.7's analyzers flag them (UAC0005
+// AppDomain.GetAssemblies, UAC0007 Assembly.Location, UAC0020 Assembly.Load(byte[])) once this
+// assembly is Editor-only, which put four warnings in the console after every compile.
+#pragma warning disable UAC0005, UAC0007, UAC0020
+
 namespace MCPForUnity.Runtime.Helpers
 {
     // Part of MCP for Unity's compat-shim family. See UnityCompatShims.cs in this
