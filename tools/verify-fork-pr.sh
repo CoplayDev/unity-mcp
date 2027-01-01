@@ -51,8 +51,13 @@ unity_jobs=$(git show "$tip:tools/unity-versions.json" | jq -ce '
 # A temporary lightweight tag avoids duplicate push jobs (branch-only triggers).
 tag="ci-verify-pr-$pr-${sha:0:12}-$$-$RANDOM"
 ref="refs/tags/$tag"
+remote_tag() { git ls-remote --refs "$remote" "$ref"; }
 cleanup() {
-  local status=$?
+  local status=$? current
+  if [[ $status != 0 ]]; then
+    current=$(remote_tag) || die "Could not check $ref. Inspect the remote tag."
+    [[ -n $current ]] || return 0
+  fi
   # Compare-and-delete. Never remove a ref someone else has since moved.
   git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push \
     --quiet --no-follow-tags --force-with-lease="$ref:$sha" "$remote" ":$ref" ||
@@ -66,10 +71,13 @@ check_head() {
   current=$(candidate) && [[ $current == "$snapshot" ]] || die "PR changed or unavailable. Check the reviewed SHA."
 }
 check_head
-api git/refs -f "ref=$ref" -f "sha=$sha" --silent
+existing=$(remote_tag)
+[[ -z $existing ]] || die "Refusing to reuse $ref."
+# GitHub may create the tag even if the response never reaches gh.
+echo "Creating $ref at $sha"
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
-echo "Created $ref at $sha"
+api git/refs -f "ref=$ref" -f "sha=$sha" --silent
 
 dispatch() {
   api "actions/workflows/$1.yml/dispatches" -H 'X-GitHub-Api-Version: 2026-03-10' -f "ref=$tag" |

@@ -39,7 +39,8 @@ case "$2" in
   */git/ref/heads/beta) echo "$BASE" ;;
   */git/refs)
     git update-ref "${4#ref=}" "${6#sha=}"
-    touch ../started ;;
+    touch ../started
+    if [[ $CASE == lost_response ]]; then exit 1; fi ;;
   */unity-tests.yml/dispatches) echo '{"workflow_run_id":1}' ;;
   */e2e-bridge.yml/dispatches) echo '{"workflow_run_id":2}' ;;
   */runs/1|*/runs/2)
@@ -72,7 +73,7 @@ def test_workflow_guard_from_subdirectory(verify):
     assert result.returncode and not Path("started").exists(), result.stderr
 
 
-@pytest.mark.parametrize("case", ["success", "skipped", "changed"])
+@pytest.mark.parametrize("case", ["success", "skipped", "changed", "lost_response"])
 def test_requires_test_jobs_and_unchanged_head(verify, case):
     result = verify(case)
     assert Path("started").exists(), result.stderr
