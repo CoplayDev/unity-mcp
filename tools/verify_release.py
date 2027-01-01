@@ -10,7 +10,17 @@ import sys
 
 
 def git(*args: str) -> str:
-    return subprocess.check_output(["git", *args], text=True).rstrip("\n")
+    # git show returns the blob itself. Preserve its line endings and trailing whitespace.
+    return subprocess.check_output(["git", *args]).decode("utf-8")
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key {key!r} in a release manifest.")
+        result[key] = value
+    return result
 
 
 def check_branches(candidate: str, main: str | None = None) -> None:
@@ -29,15 +39,16 @@ def check_branches(candidate: str, main: str | None = None) -> None:
 VERSION_FIELDS = {
     "MCPForUnity/package.json": None,
     "manifest.json": None,
-    "Server/pyproject.toml": r'(?m)^(version = ")[^"]+(")$',
-    "Server/uv.lock": r'(?m)^(name = "mcpforunityserver"\nversion = ")[^"]+(")$',
+    "Server/pyproject.toml": r'(?m)^(version = ")[^"\r\n]+("\r?)$',
+    "Server/uv.lock": r'(?m)^(name = "mcpforunityserver"\r?\nversion = ")[^"\r\n]+("\r?)$',
     "Server/README.md": r'(git\+https://github\.com/CoplayDev/unity-mcp@v)\d+\.\d+\.\d+(#subdirectory=Server)',
 }
 
 
 def check_bump(candidate: str, version: str) -> None:
     # With "none", a fully aligned stable candidate may need no version commit.
-    if git("rev-parse", "HEAD") != candidate and git("show", "-s", "--format=%P", "HEAD") != candidate:
+    if (git("rev-parse", "HEAD").strip() != candidate
+            and git("show", "-s", "--format=%P", "HEAD").strip() != candidate):
         raise ValueError("Expected the tested candidate or a single version commit on it.")
     changed = git("diff", "--no-renames", "--name-only", candidate, "HEAD").splitlines()
     unexpected = set(changed) - VERSION_FIELDS.keys()
@@ -47,18 +58,22 @@ def check_bump(candidate: str, version: str) -> None:
         before = git("show", f"{candidate}:{path}")
         after = git("show", f"HEAD:{path}")
         if pattern is None:
-            expected = json.loads(before)
+            expected = json.loads(before, object_pairs_hook=_unique_object)
             expected["version"] = version
-            matches = json.loads(after) == expected
+            actual = json.loads(after, object_pairs_hook=_unique_object)
+            # Comparing Python objects directly would equate true with 1 and false with 0.
+            matches = json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True)
         else:
-            expected, count = re.subn(pattern, lambda m: m[1] + version + m[2], before, count=1)
-            matches = count == 1 and after == expected
+            # update_versions.py updates every server source URL if the README has any.
+            readme = path == "Server/README.md"
+            expected, count = re.subn(pattern, lambda m: m[1] + version + m[2], before, count=0 if readme else 1)
+            matches = (readme or count == 1) and after == expected
         if not matches:
             raise ValueError(f"Expected only the version change to {version} in {path}.")
 
 
 def check_merge(base: str, head: str, merge: str) -> None:
-    if git("show", "-s", "--format=%P", merge) != f"{base} {head}":
+    if git("show", "-s", "--format=%P", merge).strip() != f"{base} {head}":
         raise ValueError("Release PR base or head changed before merge.")
     if git("rev-parse", f"{merge}^{{tree}}") != git("rev-parse", f"{head}^{{tree}}"):
         raise ValueError("Merged content differs from the verified release PR.")

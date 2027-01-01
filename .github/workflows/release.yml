@@ -191,8 +191,9 @@ jobs:
               exit 1
             fi
             case "$STATUS" in
-              CLEAN|HAS_HOOKS|UNSTABLE) break ;;
+              CLEAN|HAS_HOOKS) break ;;
               BLOCKED|UNKNOWN) ;;
+              UNSTABLE) echo "::error::Release PR checks are not passing. No merge requested."; exit 1 ;;
               *) echo "::error::Release PR cannot merge ($STATUS)."; exit 1 ;;
             esac
             if [[ "$attempt" == 120 ]]; then

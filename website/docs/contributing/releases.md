@@ -26,9 +26,10 @@ Check whether the desired tag already exists before dispatch. After a release th
 ## What the workflow verifies
 
 1. The candidate job records the beta SHA and the main SHA at dispatch. Both test suites check out that beta SHA.
-2. The workflow checks that the branches still match and that the candidate includes the dispatch commit. It prepares `release/vX.Y.Z` from the tested SHA. The only permitted changes are version values in `MCPForUnity/package.json`, `manifest.json`, `Server/pyproject.toml`, `Server/uv.lock` and the pinned source URL in `Server/README.md`.
-3. The workflow waits up to 30 minutes for the promotion PR's checks and approvals. It rechecks both branches and requests one immediate merge of the verified PR head into `main`. It checks the returned commit's two parents and file tree before creating the annotated tag.
-4. Docker, PyPI and MCPB jobs build from the verified merge SHA. The workflow also opens a PR to sync `main` back into `beta` and dispatches the release notes update.
+2. The workflow checks that the branches still match and that the candidate includes the dispatch commit. It prepares `release/vX.Y.Z` from the tested SHA. The only permitted changes are version values in `MCPForUnity/package.json`, `manifest.json`, `Server/pyproject.toml`, `Server/uv.lock` and any existing server source URL pins in `Server/README.md`. Duplicate JSON keys in either manifest stop the release.
+3. While GitHub reports `BLOCKED` or `UNKNOWN`, the workflow waits up to 30 minutes for checks and approvals. Only `CLEAN` or `HAS_HOOKS` allow promotion. An `UNSTABLE` result stops the run before any merge request.
+4. The workflow rechecks both branches and requests one immediate merge of the verified PR head into `main`. It checks the returned commit's two parents and file tree before creating the annotated tag.
+5. Docker, PyPI and MCPB jobs build from the verified merge SHA. The workflow also opens a PR to sync `main` back into `beta` and dispatches the release notes update.
 
 ## Verify the release
 

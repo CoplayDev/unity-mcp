@@ -73,7 +73,8 @@ def test_merge_must_have_exact_parents_and_release_tree(monkeypatch):
         release.check_merge("base", "verified", "merge")
 
 
-def test_version_commit_rejects_changes_even_inside_a_manifest(monkeypatch):
+@pytest.fixture
+def bump_files(monkeypatch):
     before = {
         "MCPForUnity/package.json": '{"version":"1.0.1-beta.2"}',
         "manifest.json": '{"version":"1.0.0"}',
@@ -84,11 +85,9 @@ def test_version_commit_rejects_changes_even_inside_a_manifest(monkeypatch):
     after = {path: text.replace("1.0.0", "1.0.1") for path, text in before.items()}
     after["MCPForUnity/package.json"] = json.dumps({"version": "1.0.1"})
 
-    head = "version-commit"
-
     def fake_git(*args):
         if args[0] == "rev-parse":
-            return head
+            return "candidate" if before == after else "version-commit"
         if args[0] == "diff":
             return "\n".join(after) if "--name-only" in args else ""
         if args[1] == "-s":
@@ -97,14 +96,17 @@ def test_version_commit_rejects_changes_even_inside_a_manifest(monkeypatch):
         return (before if ref == "candidate" else after)[path]
 
     monkeypatch.setattr(release, "git", fake_git)
+    return before, after
+
+
+def test_version_commit_rejects_changes_even_inside_a_manifest(bump_files):
+    before, after = bump_files
     release.check_bump("candidate", "1.0.1")
     # A stable candidate with no version changes can still be promoted with "none".
-    head = "candidate"
-    before = after.copy()
+    before.update(after)
     release.check_bump("candidate", "1.0.1")
     with pytest.raises(ValueError, match="package.json"):
         release.check_bump("candidate", "1.0.2")
-    head = "version-commit"
     after["Server/pyproject.toml"] += '\nother = "changed"'
     with pytest.raises(ValueError, match="pyproject.toml"):
         release.check_bump("candidate", "1.0.1")
@@ -113,8 +115,61 @@ def test_version_commit_rejects_changes_even_inside_a_manifest(monkeypatch):
         release.check_bump("candidate", "1.0.1")
 
 
+@pytest.mark.parametrize("side", [0, 1], ids=["candidate", "release"])
+@pytest.mark.parametrize("path", ["manifest.json", "MCPForUnity/package.json"])
+def test_version_commit_rejects_duplicate_json_keys(bump_files, side, path):
+    # A normal JSON decoder silently hides the earlier value, even in nested objects.
+    for files in bump_files:
+        files[path] = files[path].replace("{", '{"options":{"mode":"safe"},', 1)
+    files = bump_files[side]
+    files[path] = files[path].replace('"mode":', '"mode":"changed","mode":')
+    with pytest.raises(ValueError, match="Duplicate JSON key"):
+        release.check_bump("candidate", "1.0.1")
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_readme_must_update_all_and_only_existing_pins(bump_files, count):
+    before, after = bump_files
+    path = "Server/README.md"
+    for files in bump_files:
+        files[path] = "Usage\n" + (files[path] + "\n") * count
+    release.check_bump("candidate", "1.0.1")
+    after[path] = after[path].replace("1.0.1", "1.0.0", 1) if count else "changed"
+    with pytest.raises(ValueError, match="README"):
+        release.check_bump("candidate", "1.0.1")
+
+
+def test_version_commit_cannot_coerce_a_boolean_to_a_number(bump_files):
+    before, after = bump_files
+    path = "manifest.json"
+    before[path] = '{"flag":true,"version":"1.0.0"}'
+    after[path] = '{"flag":1,"version":"1.0.1"}'
+    with pytest.raises(ValueError, match="manifest.json"):
+        release.check_bump("candidate", "1.0.1")
+
+
+def test_verifier_preserves_trailing_newlines_in_git_blobs(monkeypatch):
+    def output(*args, **kwargs):
+        return "file\n\n" if kwargs.get("text") else b"file\n\n"
+
+    monkeypatch.setattr(subprocess, "check_output", output)
+    assert release.git("show", "HEAD:Server/README.md") == "file\n\n"
+
+
+def test_lockfile_crlf_is_preserved(bump_files):
+    before, after = bump_files
+    path = "Server/uv.lock"
+    for files in (before, after):
+        files[path] = files[path].replace("\n", "\r\n") + "\r\n"
+    release.check_bump("candidate", "1.0.1")
+    after[path] += "\r\n"
+    with pytest.raises(ValueError, match="uv.lock"):
+        release.check_bump("candidate", "1.0.1")
+
+
 @pytest.mark.parametrize("scenario", [
     "ready", "timeout", "head_moved", "base_moved", "beta_moved", "denied", "unmerged",
+    "hooks", "unstable", "unknown_timeout", "dirty", "unrecognized",
 ])
 def test_promotion_waits_then_requests_at_most_one_immediate_merge(tmp_path, scenario):
     """Run the real Bash step with only shell builtins and local command doubles."""
@@ -144,6 +199,14 @@ def test_promotion_waits_then_requests_at_most_one_immediate_merge(tmp_path, sce
           head=changed
         elif [[ "$SCENARIO" == base_moved ]]; then
           base=changed
+        else
+          case "$SCENARIO" in
+            hooks) status=HAS_HOOKS ;;
+            unstable) status=UNSTABLE ;;
+            unknown_timeout) status=UNKNOWN ;;
+            dirty) status=DIRTY ;;
+            unrecognized) status=NEW_STATE ;;
+          esac
         fi
         printf 'OPEN\tfalse\tmain\t%s\t%s\t%s\n' "$base" "$head" "$status"
       elif [[ "$1" == api ]]; then
@@ -167,15 +230,15 @@ def test_promotion_waits_then_requests_at_most_one_immediate_merge(tmp_path, sce
     )
     calls = (tmp_path / "calls").read_text().splitlines()
     assert "unexpected" not in calls
-    assert calls.count("poll") == (120 if scenario == "timeout" else 2)
-    if scenario in {"ready", "denied", "unmerged"}:
+    assert calls.count("poll") == (120 if scenario in {"timeout", "unknown_timeout"} else 2)
+    if scenario in {"ready", "hooks", "denied", "unmerged"}:
         assert calls[:-1] == ["poll", "poll", "verify tools/verify_release.py branches tested base"]
         assert calls[-1].startswith("merge api --method PUT repos/owner/repo/pulls/42/merge ")
         assert "-f merge_method=merge -f sha=verified" in calls[-1]
         assert "select(.merged == true) | .sha" in calls[-1]
     else:
         assert not any(line.startswith("merge ") for line in calls)
-    if scenario == "ready":
+    if scenario in {"ready", "hooks"}:
         assert result.returncode == 0, result.stderr
         assert output.read_text().strip() == f"merge_sha={merged}"
     else:
