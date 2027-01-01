@@ -225,3 +225,99 @@ def test_workflow_requires_an_explicit_retry_decision_and_uploads_first_attempts
         assert f'python3 scripts/prepare_nlt_retry.py {group} >> "$GITHUB_OUTPUT"' in workflow
         assert f"if: steps.{group.lower()}_cov.outputs.retry == 'true'" in workflow
     assert "reports/_snapshots/**/*_results.xml" in workflow
+    assert 'python3 scripts/summarize_nlt.py "$JUNIT_OUT" "$MD_OUT" >> "$GITHUB_STEP_SUMMARY"' in workflow
+
+
+def render(reports: Path, expected_exit: int = 0) -> tuple[str, str]:
+    markdown = reports / "junit-nl-suite.md"
+    result = subprocess.run([
+        sys.executable, str(ROOT / "scripts" / "summarize_nlt.py"),
+        str(reports / "junit-nl-suite.xml"), str(markdown),
+    ], capture_output=True, text=True)
+    assert result.returncode == expected_exit, result.stderr
+    return markdown.read_text(encoding="utf-8"), result.stdout
+
+
+def test_failed_evidence_survives_markdown_syntax_and_truncated_stdout(reports: Path) -> None:
+    (reports / "NL-4_results.xml").write_text(
+        '<testcase name="NL-4"><system-out>' + 'A' * 900 + '</system-out>'
+        '<system-err><![CDATA[### fake heading\n```\nERR-EVIDENCE]]></system-err>'
+        '<failure message="failed">trace</failure></testcase>'
+    )
+    run_gate(reports, 2)
+    for text in render(reports):
+        assert "25 passed, 1 failed, 26 total" in text
+        assert "system-out" in text and "system-err" in text
+        assert "ERR-EVIDENCE" in text and "trace" in text
+        assert "truncated" in text and "A" * 900 not in text
+        assert "All tests passed" not in text
+
+
+def test_only_failed_details_belong_in_job_summary(reports: Path) -> None:
+    (reports / "T-I_results.xml").write_text('<testcase name="T-I"><system-err>PASS-LOG</system-err></testcase>')
+    run_gate(reports, 0)
+    artifact, summary = render(reports)
+    assert "PASS-LOG" in artifact and "PASS-LOG" not in summary
+    assert "All tests passed" in summary
+    (reports / "T-I_results.xml").write_text(
+        '<testcase name="T-I"><error/><system-err>ERROR-ONLY</system-err></testcase>'
+    )
+    run_gate(reports, 2)
+    for text in render(reports):
+        assert "ERROR-ONLY" in text
+        assert "All tests passed" not in text
+
+
+@pytest.mark.parametrize("xml", [
+    None, "<broken", "<testsuites/>", '<testsuite><testcase name="T-A"/></testsuite>',
+])
+def test_summary_cannot_announce_success_without_a_complete_suite(reports: Path, xml: str | None) -> None:
+    if xml is not None:
+        (reports / "junit-nl-suite.xml").write_text(xml)
+    for text in render(reports, 2):
+        assert text.strip() and "All tests passed" not in text
+
+
+@pytest.mark.parametrize("change", ["wrong-root", "extra-suite", "counts", "outcome", "duplicate"])
+def test_summary_rejects_contradictory_or_replaced_junit(reports: Path, change: str) -> None:
+    suite = run_gate(reports, 0)
+    root = ET.Element("testsuites")
+    root.append(suite)
+    if change == "wrong-root":
+        root.tag = "report"
+    elif change == "extra-suite":
+        ET.SubElement(root, "testsuite", failures="1")
+    elif change == "counts":
+        suite.set("failures", "1")
+    elif change == "outcome":
+        suite[0].set("outcome", "failed")
+    else:
+        suite[0].set("name", "NL-1")
+    ET.ElementTree(root).write(reports / "junit-nl-suite.xml")
+    for text in render(reports, 2):
+        assert "All tests passed" not in text
+
+
+@pytest.mark.parametrize("marker", [
+    'ignored="true"', 'cancelled="true"', 'fail="true"', 'isSkipped="true"',
+    'xmlns:x="urn:test" x:Aborted="true"', 'result="failed"',
+])
+def test_unrecognized_outcome_cannot_pass_or_erase_diagnostics(reports: Path, marker: str) -> None:
+    (reports / "GO-10_results.xml").write_text(
+        f'<testcase name="GO-10" {marker}><system-err>UNEXECUTED</system-err></testcase>'
+    )
+    run_gate(reports, 2)
+    for text in render(reports):
+        assert "UNEXECUTED" in text
+        assert "All tests passed" not in text
+
+
+def test_skip_rejection_keeps_plain_evidence_and_excludes_unexpected_text(reports: Path) -> None:
+    (reports / "T-I_results.xml").write_text(
+        '<testcase name="T-I"><skipped/><system-out>evidence</system-out>bad tail'
+        '<system-err>details</system-err></testcase>'
+    )
+    suite = run_gate(reports, 2)
+    assert "bad tail" not in ET.tostring(suite, encoding="unicode")
+    for text in render(reports):
+        assert "evidence" in text and "details" in text

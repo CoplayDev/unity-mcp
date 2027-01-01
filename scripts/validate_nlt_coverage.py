@@ -14,9 +14,14 @@ EXPECTED = (
 )
 
 
-def failure(test_id: str, message: str) -> ET.Element:
+def failure(test_id: str, message: str, source: ET.Element | None = None) -> ET.Element:
     case = ET.Element("testcase", name=test_id, classname="UnityMCP.NL-T")
     ET.SubElement(case, "failure", message=message)
+    if source is not None:
+        # Only copy plain evidence from an identified case, never markup or tail text.
+        for child in source:
+            if child.tag in {"system-out", "system-err"} and not len(child):
+                ET.SubElement(case, child.tag).text = child.text
     return case
 
 
@@ -35,7 +40,10 @@ def read_case(test_id: str, paths: list[Path]) -> ET.Element:
         case = ET.parse(paths[0]).getroot()
     except (OSError, ET.ParseError, LookupError, ValueError) as exc:
         return failure(test_id, f"Malformed XML: {exc}")
+    return validate_case(test_id, case)
 
+
+def validate_case(test_id: str, case: ET.Element) -> ET.Element:
     # Never repair a wrong ID from the filename or salvage the first case in a suite.
     if case.tag != "testcase" or case.find(".//testcase") is not None:
         return failure(test_id, "Expected exactly one testcase root")
@@ -44,24 +52,22 @@ def read_case(test_id: str, paths: list[Path]) -> ET.Element:
     if problem(case) is not None:
         return case  # Keep the original failure, stack trace and evidence.
     if case.find("skipped") is not None:
-        return failure(test_id, "Required test was skipped")
+        return failure(test_id, "Required test was skipped", case)
     if any(child.tag not in {"system-out", "system-err"} or len(child) for child in case):
-        return failure(test_id, "Unexpected testcase content")
+        return failure(test_id, "Unexpected testcase content", case)
     # Text is evidence only inside the output elements. T-I intentionally logs failures
     # from invalid edits, so never infer a test result from words in those diagnostics.
     if (case.text or "").strip() or any((child.tail or "").strip() for child in case):
-        return failure(test_id, "Unexpected text outside testcase output")
+        return failure(test_id, "Unexpected text outside testcase output", case)
     for attr, value in case.attrib.items():
         key = attr.rsplit("}", 1)[-1].lower()
         # The prompts require child nodes for outcomes. Only status/result have
         # supported legacy spellings, so a custom marker cannot override them.
-        if key in {
-            "skip", "skipped", "disabled", "failed", "failure", "failures", "error", "errors",
-            "outcome", "state", "executed", "passed", "success",
-        }:
-            return failure(test_id, f"Unexpected outcome attribute: {key}")
-        if key in {"status", "result"} and value.lower() not in {"run", "passed", "success"}:
-            return failure(test_id, f"Non-passing {key} attribute")
+        if key in {"status", "result"}:
+            if value.lower() not in {"run", "passed", "success"}:
+                return failure(test_id, f"Non-passing {key} attribute", case)
+        elif key not in {"name", "classname", "time", "file", "line", "assertions", "timestamp"}:
+            return failure(test_id, f"Unexpected testcase attribute: {key}", case)
     return case
 
 
@@ -73,6 +79,15 @@ def fragment_paths(reports: Path) -> dict[str, list[Path]]:
     return fragments
 
 
+def suite_counts(suite: ET.Element) -> dict[str, str]:
+    problems = [node.tag for case in suite if (node := problem(case)) is not None]
+    # A required test that was skipped is converted to a coverage failure.
+    return {
+        "tests": str(len(suite)), "failures": str(problems.count("failure")),
+        "errors": str(problems.count("error")), "skipped": "0",
+    }
+
+
 def collect(reports: Path) -> ET.Element:
     fragments = fragment_paths(reports)
     suite = ET.Element("testsuite", name="UnityMCP.NL-T")
@@ -81,12 +96,7 @@ def collect(reports: Path) -> ET.Element:
     for index, name in enumerate(fragments, start=1):
         suite.append(failure(f"Unexpected-{index}", f"Unexpected fragment: {name!r}"))
 
-    suite.set("tests", str(len(suite)))
-    problems = [node.tag for case in suite if (node := problem(case)) is not None]
-    suite.set("failures", str(problems.count("failure")))
-    suite.set("errors", str(problems.count("error")))
-    # Skipping a required case is a coverage failure, so it is reported as a failure above.
-    suite.set("skipped", "0")
+    suite.attrib.update(suite_counts(suite))
     return suite
 
 

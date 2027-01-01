@@ -24,7 +24,7 @@ AllowedTools: Write(reports/**),ReadMcpResourceTool,mcp__unity__manage_editor,mc
   ]]></system-out>
 </testcase>
 
-- Keep evidence inside `<system-out>` or `<system-err>`. For a failed or unexecuted test, add a `<failure message="reason"/>` child. Do not put outcome attributes or bare text on `<testcase>`.
+- Keep evidence inside `<system-out>` or `<system-err>`. For a failed or unexecuted test, add a `<failure message="reason"/>` child. Use only `name`, `classname` and optional `time` on `<testcase>`. Do not put outcome attributes or bare text on `<testcase>`.
 - TESTID must be one of: GO-0, GO-1, GO-2, GO-3, GO-4, GO-5, GO-6, GO-7, GO-8, GO-9, GO-10
 
 ---
@@ -119,8 +119,8 @@ AllowedTools: Write(reports/**),ReadMcpResourceTool,mcp__unity__manage_editor,mc
 **Goal**: Verify legacy actions (find, get_components, etc.) return clear errors directing to new tools
 **Actions**:
 - Call removed action: `mcp__unity__manage_gameobject(action="find", search_term="Camera", search_method="by_component")`
-- Verify response contains error indicating action is unknown/removed
-- **Pass criteria**: Error response received (legacy actions were removed, not deprecated)
+- Verify that the tool schema rejects `find` as an invalid action or that the handler explicitly rejects the removed action.
+- **Pass criteria**: Record the action-specific rejection. An unrelated validation or connection error fails the test.
 
 ---
 
