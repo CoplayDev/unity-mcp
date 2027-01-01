@@ -61,6 +61,9 @@ namespace MCPForUnity.Editor.Helpers
         internal static JObject ParseJsonConfig(string json)
         {
             if (string.IsNullOrWhiteSpace(json)) return new JObject();
+            // Deserializing to JObject accepts a file that ends before its closing braces.
+            using (var reader = new JsonTextReader(new StringReader(json)) { MaxDepth = JsonSerializer.CreateDefault().MaxDepth })
+                JToken.ReadFrom(reader, new JsonLoadSettings { CommentHandling = CommentHandling.Ignore });
             return JsonConvert.DeserializeObject<JObject>(json, new JsonSerializerSettings { DateParseHandling = DateParseHandling.None })
                 ?? throw new JsonException("Expected a JSON object.");
         }
@@ -213,8 +216,9 @@ namespace MCPForUnity.Editor.Helpers
 
         public static void WriteAtomicFile(string path, string contents)
         {
-            string tmp = path + ".tmp";
-            string backup = path + ".backup";
+            string operationId = Guid.NewGuid().ToString("N");
+            string tmp = path + "." + operationId + ".tmp";
+            string backup = path + "." + operationId + ".backup";
             bool writeDone = false;
             try
             {
