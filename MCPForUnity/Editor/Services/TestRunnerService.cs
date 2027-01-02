@@ -72,69 +72,67 @@ namespace MCPForUnity.Editor.Services
 
         internal static void Restore()
         {
-            if (!TryLoad(out bool origEnabled, out EnterPlayModeOptions origOptions))
+            if (!TryLoad(out bool originalEnabled, out EnterPlayModeOptions originalOptions))
             {
                 return;
             }
 
-            EditorSettings.enterPlayModeOptions = origOptions;
-            EditorSettings.enterPlayModeOptionsEnabled = origEnabled;
-            RevertSettingsFile(origEnabled, origOptions);
-            Clear();
-            McpLog.Info("[PlayModeOptionsGuard] Restored enterPlayModeOptions after interrupted test run.");
-        }
+            // The user may have changed either setting during the run. Only undo our pair.
+            if (EditorSettings.enterPlayModeOptionsEnabled &&
+                EditorSettings.enterPlayModeOptions == (originalOptions | EnterPlayModeOptions.DisableDomainReload))
+            {
+                EditorSettings.enterPlayModeOptions = originalOptions;
+                if (!originalEnabled)
+                    EditorSettings.enterPlayModeOptionsEnabled = false;
+            }
 
-        // Not SaveAssets(): the test runner's temporary runInBackground would be saved too.
-        internal static void RevertSettingsFile(bool originalEnabled, EnterPlayModeOptions originalOptions)
-        {
+            // SaveAssets would persist unrelated edits and the runner's temporary runInBackground.
             try
             {
-                if (!File.Exists(EditorSettingsPath))
-                {
-                    return;
-                }
-
                 string text = File.ReadAllText(EditorSettingsPath);
                 string reverted = RevertTemporaryValues(text, originalEnabled, originalOptions);
                 if (reverted != text)
                 {
-                    string tempPath = EditorSettingsPath + ".tmp";
+                    string tempPath = EditorSettingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write);
                     try
                     {
-                        File.WriteAllText(tempPath, reverted);
+                        using (stream)
+                        using (var writer = new StreamWriter(stream))
+                            writer.Write(reverted);
+
+                        if (File.ReadAllText(EditorSettingsPath) != text)
+                            throw new IOException("Editor settings changed during restore.");
                         File.Replace(tempPath, EditorSettingsPath, null);
                     }
                     finally
                     {
-                        if (File.Exists(tempPath))
-                        {
-                            File.Delete(tempPath);
-                        }
+                        File.Delete(tempPath);
                     }
                 }
+                Clear();
             }
             catch (Exception ex)
             {
+                // Retain the backup for RestoreIfIdle on the next domain reload or restart.
                 McpLog.Warn($"[PlayModeOptionsGuard] Failed to update {EditorSettingsPath}: {ex.Message}");
             }
         }
 
         internal static string RevertTemporaryValues(string settingsYaml, bool originalEnabled, EnterPlayModeOptions originalOptions)
         {
-            var temporaryOptions = originalOptions | EnterPlayModeOptions.DisableDomainReload;
-            string reverted = ReplaceValue(settingsYaml, "m_EnterPlayModeOptionsEnabled", 1, originalEnabled ? 1 : 0);
-            return ReplaceValue(reverted, "m_EnterPlayModeOptions", (int)temporaryOptions, (int)originalOptions);
-        }
+            Regex Setting(string key, int value) =>
+                new Regex($@"^([ \t]*{key}:[ \t]*){value}(?=[ \t]*\r?$)", RegexOptions.Multiline);
 
-        private static string ReplaceValue(string yaml, string key, int temporaryValue, int originalValue)
-        {
-            if (temporaryValue == originalValue)
+            var enabled = Setting("m_EnterPlayModeOptionsEnabled", 1);
+            var options = Setting("m_EnterPlayModeOptions", (int)(originalOptions | EnterPlayModeOptions.DisableDomainReload));
+            if ((!originalEnabled && !enabled.IsMatch(settingsYaml)) || !options.IsMatch(settingsYaml))
             {
-                return yaml;
+                return settingsYaml;
             }
 
-            var line = new Regex($@"^([ \t]*{key}:[ \t]*){temporaryValue}(?=[ \t]*\r?$)", RegexOptions.Multiline);
-            return line.Replace(yaml, "${1}" + originalValue, 1);
+            string reverted = originalEnabled ? settingsYaml : enabled.Replace(settingsYaml, "${1}0", 1);
+            return options.Replace(reverted, "${1}" + (int)originalOptions, 1);
         }
 
         internal static void Clear()
@@ -278,8 +276,6 @@ namespace MCPForUnity.Editor.Services
             await _operationLock.WaitAsync().ConfigureAwait(true);
             Task<TestRunResult> runTask;
             bool adjustedPlayModeOptions = false;
-            bool originalEnterPlayModeOptionsEnabled = false;
-            EnterPlayModeOptions originalEnterPlayModeOptions = EnterPlayModeOptions.None;
             try
             {
                 if (_runCompletionSource != null && !_runCompletionSource.Task.IsCompleted)
@@ -301,9 +297,7 @@ namespace MCPForUnity.Editor.Services
                     // MCP bridge stays alive). We do NOT force runSynchronously here because that can freeze the
                     // editor in some projects. If the TestRunner still hits the save task after entering play, the
                     // run can fail; in that case, rerun from a clean Edit Mode state.
-                    adjustedPlayModeOptions = EnsurePlayModeRunsWithoutDomainReload(
-                        out originalEnterPlayModeOptionsEnabled,
-                        out originalEnterPlayModeOptions);
+                    adjustedPlayModeOptions = EnsurePlayModeRunsWithoutDomainReload();
                 }
 
                 _leafResults.Clear();
@@ -347,7 +341,7 @@ namespace MCPForUnity.Editor.Services
                 TestRunStatus.MarkFinished();
                 if (adjustedPlayModeOptions)
                 {
-                    RestoreEnterPlayModeOptions(originalEnterPlayModeOptionsEnabled, originalEnterPlayModeOptions);
+                    PlayModeOptionsGuard.Restore();
                 }
 
                 _operationLock.Release();
@@ -362,7 +356,7 @@ namespace MCPForUnity.Editor.Services
             {
                 if (adjustedPlayModeOptions)
                 {
-                    RestoreEnterPlayModeOptions(originalEnterPlayModeOptionsEnabled, originalEnterPlayModeOptions);
+                    PlayModeOptionsGuard.Restore();
                 }
 
                 _operationLock.Release();
@@ -573,39 +567,23 @@ namespace MCPForUnity.Editor.Services
             return total;
         }
 
-        private static bool EnsurePlayModeRunsWithoutDomainReload(
-            out bool originalEnterPlayModeOptionsEnabled,
-            out EnterPlayModeOptions originalEnterPlayModeOptions)
+        private static bool EnsurePlayModeRunsWithoutDomainReload()
         {
-            originalEnterPlayModeOptionsEnabled = EditorSettings.enterPlayModeOptionsEnabled;
-            originalEnterPlayModeOptions = EditorSettings.enterPlayModeOptions;
-
-            // When Play Mode triggers a domain reload, the MCP connection is torn down and the pending
-            // test run response never makes it back to the caller. To keep the bridge alive for this
-            // invocation, temporarily enable Enter Play Mode Options with domain reload disabled.
-            bool domainReloadDisabled = (originalEnterPlayModeOptions & EnterPlayModeOptions.DisableDomainReload) != 0;
-            bool needsChange = !originalEnterPlayModeOptionsEnabled || !domainReloadDisabled;
-            if (!needsChange)
+            var original = EditorSettings.enterPlayModeOptions;
+            var desired = original | EnterPlayModeOptions.DisableDomainReload;
+            if (EditorSettings.enterPlayModeOptionsEnabled && original == desired)
             {
                 return false;
             }
 
-            // Persist originals to SessionState so they survive domain reloads. If the run is
-            // interrupted (domain reload, crash), PlayModeOptionsGuard restores them on next load.
-            PlayModeOptionsGuard.Save(originalEnterPlayModeOptionsEnabled, originalEnterPlayModeOptions);
-
-            var desired = originalEnterPlayModeOptions | EnterPlayModeOptions.DisableDomainReload;
-            EditorSettings.enterPlayModeOptionsEnabled = true;
+            // Some editors derive enabled from the options while retaining an independent
+            // serialized flag. Only override that flag if setting the options was insufficient.
             EditorSettings.enterPlayModeOptions = desired;
+            bool enabled = EditorSettings.enterPlayModeOptionsEnabled;
+            PlayModeOptionsGuard.Save(enabled, original);
+            if (!enabled)
+                EditorSettings.enterPlayModeOptionsEnabled = true;
             return true;
-        }
-
-        private static void RestoreEnterPlayModeOptions(bool originalEnabled, EnterPlayModeOptions originalOptions)
-        {
-            EditorSettings.enterPlayModeOptions = originalOptions;
-            EditorSettings.enterPlayModeOptionsEnabled = originalEnabled;
-            PlayModeOptionsGuard.RevertSettingsFile(originalEnabled, originalOptions);
-            PlayModeOptionsGuard.Clear();
         }
 
         private static void SaveDirtyScenesIfNeeded()

@@ -64,19 +64,21 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(Settings(0, 0), reverted);
         }
 
-        [Test]
-        public void RevertTemporaryValues_WhenOnlyDomainReloadWasAdded_RestoresOptionsOnly()
+        [TestCase(0)]
+        [TestCase(1)]
+        public void RevertTemporaryValues_WhenOnlyDomainReloadWasAdded_RestoresOptionsOnly(int serializedEnabled)
         {
             string reverted = PlayModeOptionsGuard.RevertTemporaryValues(
-                Settings(1, 3), true, EnterPlayModeOptions.DisableSceneReload);
+                Settings(serializedEnabled, 3), true, EnterPlayModeOptions.DisableSceneReload);
 
-            Assert.AreEqual(Settings(1, 2), reverted);
+            Assert.AreEqual(Settings(serializedEnabled, 2), reverted);
         }
 
-        [Test]
-        public void RevertTemporaryValues_LeavesValuesItDidNotSet()
+        [TestCase(1, 2)]
+        [TestCase(0, 1)]
+        public void RevertTemporaryValues_LeavesValuesItDidNotSet(int enabled, int options)
         {
-            string settings = Settings(0, 2);
+            string settings = Settings(enabled, options);
 
             Assert.AreEqual(settings, PlayModeOptionsGuard.RevertTemporaryValues(settings, false, EnterPlayModeOptions.None));
         }
@@ -89,8 +91,9 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(Settings(0, 0, "\r\n"), reverted);
         }
 
-        [Test]
-        public void Restore_AfterAssetsWereSavedWithTemporaryValues_WritesOriginalsToDisk()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Restore_AfterAssetsWereSavedWithTemporaryValues_WritesOriginalsToDisk(bool lockedFirst)
         {
             PlayModeOptionsGuard.Save(false, EnterPlayModeOptions.None);
             EditorSettings.enterPlayModeOptionsEnabled = true;
@@ -98,8 +101,18 @@ namespace MCPForUnityTests.Editor.Services
             AssetDatabase.SaveAssets();
             StringAssert.Contains("m_EnterPlayModeOptionsEnabled: 1", File.ReadAllText(SettingsPath));
 
+            if (lockedFirst)
+            {
+                using (File.Open(SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                    PlayModeOptionsGuard.Restore();
+
+                Assert.IsTrue(PlayModeOptionsGuard.IsPending);
+                Assert.IsTrue(File.Exists(MarkerPath));
+            }
+
             PlayModeOptionsGuard.Restore();
 
+            Assert.IsFalse(PlayModeOptionsGuard.IsPending);
             string onDisk = File.ReadAllText(SettingsPath);
             StringAssert.Contains("m_EnterPlayModeOptionsEnabled: 0", onDisk);
             StringAssert.Contains("m_EnterPlayModeOptions: 0", onDisk);
