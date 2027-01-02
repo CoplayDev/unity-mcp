@@ -1467,10 +1467,11 @@ class TestCodeSearchCommand:
                 }
             }
         }
-        with patch("cli.commands.code.run_command", return_value=read_response):
+        with patch("cli.commands.code.run_command", return_value=read_response) as send:
             result = runner.invoke(
-                cli, ["code", "search", "class.*Player", "Assets/Scripts/Player.cs"])
+                cli, ["code", "search", "class.*Player", "Assets/Scripts/Player.CS"])
             assert result.exit_code == 0
+            assert send.call_args.args[1]["name"] == "Player"
             assert "Line 3" in result.output
             assert "class Player" in result.output
 

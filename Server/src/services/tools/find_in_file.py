@@ -11,6 +11,7 @@ from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 from transport.unity_transport import send_with_unity_instance
 from transport.legacy.unity_connection import async_send_command_with_retry
+from utils.script_paths import script_directory
 
 
 def _split_uri(uri: str) -> tuple[str, str]:
@@ -62,7 +63,7 @@ def _split_uri(uri: str) -> tuple[str, str]:
 
     name = os.path.splitext(os.path.basename(effective_path))[0]
     directory = os.path.dirname(effective_path)
-    return name, directory
+    return name, script_directory(directory)
 
 
 @mcp_for_unity_tool(

@@ -267,6 +267,24 @@ async def apply(edits: list[dict], **options: object) -> dict:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name,path,expected_dir", [
+    ("", "Assets/Menu.cs/Menu.cs", "Assets/Menu.cs/"),
+    ("Menu", "Assets/Menu.CS/Menu.cs", "Assets/Menu.CS/"),
+    ("Menu.CS", "Assets/UI", "Assets/UI"),
+    ("Menu", "Assets/Common.cs", "Assets/Common.cs/"),
+    ("Menu", "Assets/UI/Menu.cs", "Assets/UI"),
+])
+async def test_script_edit_keeps_the_requested_parent(
+    unity: tuple[AsyncMock, AsyncMock], name: str, path: str, expected_dir: str
+) -> None:
+    read, write = unity
+    await module.script_apply_edits(AsyncMock(), name, path, [APPEND])
+    for request in (read, write):
+        params = request.await_args.args[3]
+        assert (params["name"], params["path"]) == ("Menu", expected_dir)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("alias", ["replacement", "text", "insert", "content"])
 async def test_regex_alias_and_utf16_position(unity: tuple[AsyncMock, AsyncMock], alias: str) -> None:
     _, write = unity

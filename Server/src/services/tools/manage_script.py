@@ -12,6 +12,7 @@ from services.tools.utils import coerce_bool
 from services.tools.refresh_unity import send_mutation, verify_edit_by_sha
 from transport.unity_transport import send_with_unity_instance
 import transport.legacy.unity_connection
+from utils.script_paths import script_directory
 
 # Strong references to fire-and-forget tasks to prevent GC before completion
 _background_tasks: set = set()
@@ -66,7 +67,7 @@ def _split_uri(uri: str) -> tuple[str, str]:
 
     name = os.path.splitext(os.path.basename(effective_path))[0]
     directory = os.path.dirname(effective_path)
-    return name, directory
+    return name, script_directory(directory)
 
 
 @mcp_for_unity_tool(

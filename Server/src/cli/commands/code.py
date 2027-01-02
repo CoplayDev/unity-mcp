@@ -1,13 +1,13 @@
 """Code CLI commands - read, search, and execute source code."""
 
 import sys
-import os
 import click
 from typing import Optional, Any
 
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_read_output, print_error, print_info, print_success
 from cli.utils.connection import run_command, handle_unity_errors
+from utils.script_paths import split_script_path
 
 
 @click.group()
@@ -127,10 +127,7 @@ def read(path: str, start_line: Optional[int], line_count: Optional[int]):
     """
     config = get_config()
 
-    # Extract name and directory from path
-    parts = path.replace("\\", "/").split("/")
-    filename = os.path.splitext(parts[-1])[0]
-    directory = "/".join(parts[:-1]) or "Assets"
+    filename, directory = split_script_path(path, ignore_case=True)
 
     params: dict[str, Any] = {
         "action": "read",
@@ -174,10 +171,7 @@ def search(pattern: str, path: str, max_results: int, case_sensitive: bool):
 
     config = get_config()
 
-    # Extract name and directory from path
-    parts = path.replace("\\", "/").split("/")
-    filename = os.path.splitext(parts[-1])[0]
-    directory = "/".join(parts[:-1]) or "Assets"
+    filename, directory = split_script_path(path, ignore_case=True)
 
     # Step 1: Read the file via Unity's manage_script
     read_params: dict[str, Any] = {

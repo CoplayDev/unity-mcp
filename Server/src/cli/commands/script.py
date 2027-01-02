@@ -10,14 +10,7 @@ from cli.utils.output import format_output, print_read_output, print_error, prin
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.parsers import parse_json_list_or_exit
 from cli.utils.confirmation import confirm_destructive_action
-
-
-def _name_and_folder(path: str) -> tuple[str, str]:
-    """Split 'Assets/Scripts/Player.cs' into ('Player', 'Assets/Scripts'), the form manage_script takes."""
-    parts = path.replace("\\", "/").rsplit("/", 1)
-    filename = parts[-1]
-    directory = parts[0] if len(parts) > 1 else "Assets"
-    return (filename[:-3] if filename.endswith(".cs") else filename), directory
+from utils.script_paths import split_script_path
 
 
 @click.group()
@@ -107,7 +100,7 @@ def read(path: str, start_line: Optional[int], line_count: Optional[int]):
     """
     config = get_config()
 
-    name, directory = _name_and_folder(path)
+    name, directory = split_script_path(path)
 
     params: dict[str, Any] = {
         "action": "read",
@@ -138,7 +131,7 @@ def delete(path: str, force: bool):
 
     confirm_destructive_action("Delete", "script", path, force)
 
-    name, directory = _name_and_folder(path)
+    name, directory = split_script_path(path)
 
     params: dict[str, Any] = {
         "action": "delete",
@@ -170,7 +163,7 @@ def edit(path: str, edits: str):
     config = get_config()
 
     edits_list = parse_json_list_or_exit(edits, "edits")
-    name, directory = _name_and_folder(path)
+    name, directory = split_script_path(path)
 
     # Unity refuses an edit that does not name the version of the file it changes.
     sha_result = run_command("manage_script", {"action": "get_sha", "name": name, "path": directory}, config)
@@ -210,7 +203,7 @@ def validate(path: str, level: str):
     """
     config = get_config()
 
-    name, directory = _name_and_folder(path)
+    name, directory = split_script_path(path)
     result = run_command("manage_script", {
         "action": "validate",
         "name": name,

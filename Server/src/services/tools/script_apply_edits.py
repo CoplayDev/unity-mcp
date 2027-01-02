@@ -16,6 +16,7 @@ from services.tools.refresh_unity import send_mutation, verify_edit_by_sha
 from services.tools.utils import coerce_bool, parse_json_payload
 from transport.unity_transport import send_with_unity_instance
 from transport.legacy.unity_connection import async_send_command_with_retry
+from utils.script_paths import script_directory, split_script_path
 
 
 def _iter_csharp_tokens(text: str):
@@ -578,60 +579,22 @@ def _preview_diff(before: str, after: str) -> str:
 
 
 def _normalize_script_locator(name: str, path: str) -> tuple[str, str]:
-    """Best-effort normalization of script "name" and "path".
+    """Accept a complete filename in either field, or a name plus its directory."""
+    def clean(value: str) -> str:
+        value = (value or "").strip().replace("\\", "/")
+        return value.removeprefix("mcpforunity://path/").removeprefix("file://")
 
-    Accepts any of:
-    - name = "SmartReach", path = "Assets/Scripts/Interaction"
-    - name = "SmartReach.cs", path = "Assets/Scripts/Interaction"
-    - name = "Assets/Scripts/Interaction/SmartReach.cs", path = ""
-    - path = "Assets/Scripts/Interaction/SmartReach.cs" (name empty)
-    - name or path using uri prefixes: mcpforunity://path/..., file://...
-    - accidental duplicates like "Assets/.../SmartReach.cs/SmartReach.cs"
-
-    Returns (name_without_extension, directory_path_under_Assets).
-    """
-    n = (name or "").strip()
-    p = (path or "").strip()
-
-    def strip_prefix(s: str) -> str:
-        if s.startswith("mcpforunity://path/"):
-            return s[len("mcpforunity://path/"):]
-        if s.startswith("file://"):
-            return s[len("file://"):]
-        return s
-
-    def collapse_duplicate_tail(s: str) -> str:
-        # Collapse trailing "/X.cs/X.cs" to "/X.cs"
-        parts = s.split("/")
-        if len(parts) >= 2 and parts[-1] == parts[-2]:
-            parts = parts[:-1]
-        return "/".join(parts)
-
-    # Prefer a full path if provided in either field
-    candidate = ""
-    for v in (n, p):
-        v2 = strip_prefix(v)
-        if v2.endswith(".cs") or v2.startswith("Assets/"):
-            candidate = v2
-            break
-
-    if candidate:
-        candidate = collapse_duplicate_tail(candidate)
-        # If a directory was passed in path and file in name, join them
-        if not candidate.endswith(".cs") and n.endswith(".cs"):
-            v2 = strip_prefix(n)
-            candidate = (candidate.rstrip("/") + "/" + v2.split("/")[-1])
-        if candidate.endswith(".cs"):
-            parts = candidate.split("/")
-            file_name = parts[-1]
-            dir_path = "/".join(parts[:-1]) if len(parts) > 1 else "Assets"
-            base = file_name[:-
-                             3] if file_name.lower().endswith(".cs") else file_name
-            return base, dir_path
-
-    # Fall back: remove extension from name if present and return given path
-    base_name = n[:-3] if n.lower().endswith(".cs") else n
-    return base_name, (p or "Assets")
+    name, path = clean(name), clean(path)
+    if "/" in name and name.endswith(".cs"):
+        return split_script_path(name)
+    if name.lower().endswith(".cs"):
+        name = name[:-3]
+    # A full path can repeat the supplied name. Never collapse X.cs/X.cs.
+    if path.endswith(".cs"):
+        stem, parent = split_script_path(path)
+        if not name or name == stem:
+            return stem, parent
+    return name, script_directory(path or "Assets")
 
 
 def _with_norm(resp: dict[str, Any] | Any, edits: list[dict[str, Any]], routing: str | None = None) -> dict[str, Any] | Any:
