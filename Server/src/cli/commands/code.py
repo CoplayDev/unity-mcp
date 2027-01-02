@@ -127,7 +127,7 @@ def read(path: str, start_line: Optional[int], line_count: Optional[int]):
     """
     config = get_config()
 
-    filename, directory = split_script_path(path)
+    filename, directory = split_script_path(path, ignore_case=True)
 
     params: dict[str, Any] = {
         "action": "read",
@@ -171,7 +171,7 @@ def search(pattern: str, path: str, max_results: int, case_sensitive: bool):
 
     config = get_config()
 
-    filename, directory = split_script_path(path)
+    filename, directory = split_script_path(path, ignore_case=True)
 
     # Step 1: Read the file via Unity's manage_script
     read_params: dict[str, Any] = {

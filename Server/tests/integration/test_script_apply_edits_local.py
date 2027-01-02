@@ -270,7 +270,7 @@ async def apply(edits: list[dict], **options: object) -> dict:
 @pytest.mark.parametrize("name,path,expected_dir", [
     ("", "Assets/Menu.cs/Menu.cs", "Assets/Menu.cs/"),
     ("Menu", "Assets/Menu.CS/Menu.cs", "Assets/Menu.CS/"),
-    ("Menu.cs", "Assets/UI", "Assets/UI"),
+    ("Menu.CS", "Assets/UI", "Assets/UI"),
     ("Menu", "Assets/Common.cs", "Assets/Common.cs/"),
     ("Menu", "Assets/UI/Menu.cs", "Assets/UI"),
 ])

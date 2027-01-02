@@ -587,12 +587,14 @@ def _normalize_script_locator(name: str, path: str) -> tuple[str, str]:
     name, path = clean(name), clean(path)
     if "/" in name and name.endswith(".cs"):
         return split_script_path(name)
+    if name.lower().endswith(".cs"):
+        name = name[:-3]
+    # A full path can repeat the supplied name. Never collapse X.cs/X.cs.
     if path.endswith(".cs"):
-        # A full path can repeat the supplied name. Never collapse X.cs/X.cs.
-        filename = path.rsplit("/", 1)[-1]
-        if not name or name in (filename, filename[:-3]):
-            return split_script_path(path)
-    return name.removesuffix(".cs"), script_directory(path or "Assets")
+        stem, parent = split_script_path(path)
+        if not name or name == stem:
+            return stem, parent
+    return name, script_directory(path or "Assets")
 
 
 def _with_norm(resp: dict[str, Any] | Any, edits: list[dict[str, Any]], routing: str | None = None) -> dict[str, Any] | Any:
