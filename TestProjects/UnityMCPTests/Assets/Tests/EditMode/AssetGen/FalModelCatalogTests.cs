@@ -169,6 +169,56 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.AreEqual(Music, AssetGenModelCatalog.ForProvider("fal", "audio").Single().Id);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void BatchSchemaExpansionFailure_RetriesOnlyTheAffectedModel(bool omitSchema)
+        {
+            const string first = "test/image-ready";
+            const string second = "test/image-retry";
+            var available = Endpoint(first, "image");
+            var recovered = Endpoint(second, "image");
+            var failed = (JObject)recovered.DeepClone();
+            if (omitSchema) failed.Remove("openapi");
+            else failed["openapi"] = new JObject { ["error"] = new JObject { ["code"] = "expansion_failed" } };
+
+            Serve(available, recovered);
+            var serve = http.Handler;
+            var firstQuery = "endpoint_id=" + Uri.EscapeDataString(first) + "&";
+            var secondQuery = "endpoint_id=" + Uri.EscapeDataString(second) + "&";
+            http.Handler = request => request.Url.Contains(firstQuery) && request.Url.Contains(secondQuery)
+                ? Models(available, failed)
+                : serve(request);
+
+            Assert.IsTrue(Refresh("image"), FalModelCatalog.LastError("image"));
+            var entries = AssetGenModelCatalog.ForProvider("fal", "image");
+            CollectionAssert.AreEquivalent(new[] { first, second }, entries.Select(entry => entry.Id));
+            Assert.IsTrue(entries.All(entry => entry.VerifiedAt != null));
+            Assert.AreEqual(1, http.RecordedRequests.Count(request => request.Url.Contains(firstQuery)));
+            Assert.AreEqual(2, http.RecordedRequests.Count(request => request.Url.Contains(secondQuery)));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void BatchSchemaExpansionFailure_UnresolvedRetryRetainsSnapshot(bool emptyRetry)
+        {
+            Assert.IsTrue(Refresh());
+            var failed = Endpoint(Music);
+            failed["openapi"] = new JObject { ["error"] = "expansion_failed" };
+            var other = Endpoint("test/music-new");
+            int retries = 0;
+            http.Handler = request =>
+            {
+                if (!request.Url.Contains("endpoint_id=") || request.Url.Contains(Uri.EscapeDataString("test/music-new")))
+                    return Models(failed, other);
+                retries++;
+                return emptyRetry ? Models() : Models(failed);
+            };
+
+            Assert.IsFalse(Refresh());
+            Assert.AreEqual(Music, AssetGenModelCatalog.ForProvider("fal", "audio").Single().Id);
+            Assert.AreEqual(1, retries);
+        }
+
         [Test]
         public void Fal3D_DiscoveryAndPreflight_UseNativeTextAndImageSchemas()
         {
