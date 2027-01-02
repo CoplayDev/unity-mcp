@@ -11,8 +11,8 @@ from services.tools import get_unity_instance_from_context
 from services.tools.utils import coerce_bool
 from services.tools.refresh_unity import send_mutation, verify_edit_by_sha
 from transport.unity_transport import send_with_unity_instance
-from utils.script_paths import script_directory
 import transport.legacy.unity_connection
+from utils.script_paths import script_directory
 
 # Strong references to fire-and-forget tasks to prevent GC before completion
 _background_tasks: set = set()

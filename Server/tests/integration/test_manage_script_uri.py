@@ -4,12 +4,12 @@ from .test_helpers import DummyContext, setup_script_tools
 
 
 def test_cs_directory_is_not_passed_as_a_legacy_script_filename() -> None:
-    from cli.commands.script import _name_and_folder
+    from utils.script_paths import split_script_path
     from services.tools.find_in_file import _split_uri as split_search
     from services.tools.manage_script import _split_uri as split_script
 
     # Without the trailing slash Unity could delete Assets/Menu.cs instead.
-    for split in (split_script, split_search, _name_and_folder):
+    for split in (split_script, split_search, split_script_path):
         assert split("Assets/Menu.CS/Menu.cs") == ("Menu", "Assets/Menu.CS/")
 
 
