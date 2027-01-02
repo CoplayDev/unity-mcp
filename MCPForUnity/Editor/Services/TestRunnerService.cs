@@ -77,12 +77,12 @@ namespace MCPForUnity.Editor.Services
                 return;
             }
 
-            // The user may have changed either setting during the run. Only undo our pair.
-            if (EditorSettings.enterPlayModeOptionsEnabled &&
-                EditorSettings.enterPlayModeOptions == (originalOptions | EnterPlayModeOptions.DisableDomainReload))
+            // Turning off the checkbox can leave the temporary options set in older editors.
+            // Restore those options without turning the checkbox back on.
+            if (EditorSettings.enterPlayModeOptions == (originalOptions | EnterPlayModeOptions.DisableDomainReload))
             {
                 EditorSettings.enterPlayModeOptions = originalOptions;
-                if (!originalEnabled)
+                if (!originalEnabled && EditorSettings.enterPlayModeOptionsEnabled)
                     EditorSettings.enterPlayModeOptionsEnabled = false;
             }
 
@@ -127,7 +127,7 @@ namespace MCPForUnity.Editor.Services
 
             var enabled = Setting("m_EnterPlayModeOptionsEnabled", 1);
             var options = Setting("m_EnterPlayModeOptions", (int)(originalOptions | EnterPlayModeOptions.DisableDomainReload));
-            if ((!originalEnabled && !enabled.IsMatch(settingsYaml)) || !options.IsMatch(settingsYaml))
+            if (!options.IsMatch(settingsYaml))
             {
                 return settingsYaml;
             }

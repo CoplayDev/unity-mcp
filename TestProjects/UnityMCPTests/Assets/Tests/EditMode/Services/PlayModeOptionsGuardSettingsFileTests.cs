@@ -56,10 +56,11 @@ namespace MCPForUnityTests.Editor.Services
             else File.WriteAllBytes(MarkerPath, _marker);
         }
 
-        [Test]
-        public void RevertTemporaryValues_RestoresBothTemporaryValues()
+        [TestCase(0)]
+        [TestCase(1)]
+        public void RevertTemporaryValues_RemovesTemporaryOptionsEvenWhenDisabled(int enabled)
         {
-            string reverted = PlayModeOptionsGuard.RevertTemporaryValues(Settings(1, 1), false, EnterPlayModeOptions.None);
+            string reverted = PlayModeOptionsGuard.RevertTemporaryValues(Settings(enabled, 1), false, EnterPlayModeOptions.None);
 
             Assert.AreEqual(Settings(0, 0), reverted);
         }
@@ -74,11 +75,11 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(Settings(serializedEnabled, 2), reverted);
         }
 
-        [TestCase(1, 2)]
-        [TestCase(0, 1)]
-        public void RevertTemporaryValues_LeavesValuesItDidNotSet(int enabled, int options)
+        [TestCase(0)]
+        [TestCase(1)]
+        public void RevertTemporaryValues_LeavesUserOptionsAlone(int enabled)
         {
-            string settings = Settings(enabled, options);
+            string settings = Settings(enabled, 2);
 
             Assert.AreEqual(settings, PlayModeOptionsGuard.RevertTemporaryValues(settings, false, EnterPlayModeOptions.None));
         }
@@ -127,10 +128,13 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(userSettings, File.ReadAllText(SettingsPath));
         }
 
-        [Test]
-        public void Restore_AfterAssetsWereSavedWithTemporaryValues_WritesOriginalsToDisk()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Restore_AfterAssetsWereSavedWithTemporaryValues_WritesOriginalsToDisk(bool disableDuringRun)
         {
             string original = SaveTemporaryOptions();
+            if (disableDuringRun)
+                EditorSettings.enterPlayModeOptionsEnabled = false;
 
             PlayModeOptionsGuard.Restore();
 
