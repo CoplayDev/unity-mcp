@@ -110,13 +110,14 @@ namespace MCPForUnity.Editor.Services
                         File.Delete(tempPath);
                     }
                 }
-                Clear();
             }
             catch (Exception ex)
             {
-                // Retain the backup for RestoreIfIdle on the next domain reload or restart.
                 McpLog.Warn($"[PlayModeOptionsGuard] Failed to update {EditorSettingsPath}: {ex.Message}");
             }
+
+            // Unity can save the restored settings later. A stale backup could undo a new user choice.
+            Clear();
         }
 
         internal static string RevertTemporaryValues(string settingsYaml, bool originalEnabled, EnterPlayModeOptions originalOptions)
@@ -567,7 +568,7 @@ namespace MCPForUnity.Editor.Services
             return total;
         }
 
-        private static bool EnsurePlayModeRunsWithoutDomainReload()
+        internal static bool EnsurePlayModeRunsWithoutDomainReload()
         {
             var original = EditorSettings.enterPlayModeOptions;
             var desired = original | EnterPlayModeOptions.DisableDomainReload;

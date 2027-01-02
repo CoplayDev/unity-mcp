@@ -91,31 +91,51 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(Settings(0, 0, "\r\n"), reverted);
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void Restore_AfterAssetsWereSavedWithTemporaryValues_WritesOriginalsToDisk(bool lockedFirst)
+        private static string SaveTemporaryOptions()
         {
-            PlayModeOptionsGuard.Save(false, EnterPlayModeOptions.None);
-            EditorSettings.enterPlayModeOptionsEnabled = true;
-            EditorSettings.enterPlayModeOptions = EnterPlayModeOptions.DisableDomainReload;
+            EditorSettings.enterPlayModeOptions = EnterPlayModeOptions.None;
+            EditorSettings.enterPlayModeOptionsEnabled = false;
             AssetDatabase.SaveAssets();
-            StringAssert.Contains("m_EnterPlayModeOptionsEnabled: 1", File.ReadAllText(SettingsPath));
+            string original = File.ReadAllText(SettingsPath);
 
-            if (lockedFirst)
-            {
-                using (File.Open(SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
-                    PlayModeOptionsGuard.Restore();
+            Assert.IsTrue(TestRunnerService.EnsurePlayModeRunsWithoutDomainReload());
+            AssetDatabase.SaveAssets();
+            StringAssert.Contains("m_EnterPlayModeOptions: 1", File.ReadAllText(SettingsPath));
+            return original;
+        }
 
-                Assert.IsTrue(PlayModeOptionsGuard.IsPending);
-                Assert.IsTrue(File.Exists(MarkerPath));
-            }
+        [Test]
+        public void Restore_WhenSettingsAreLocked_DoesNotUndoALaterUserChoice()
+        {
+            SaveTemporaryOptions();
+            using (File.Open(SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                PlayModeOptionsGuard.Restore();
+
+            Assert.IsFalse(EditorSettings.enterPlayModeOptionsEnabled);
+            Assert.AreEqual(EnterPlayModeOptions.None, EditorSettings.enterPlayModeOptions);
+            Assert.IsFalse(PlayModeOptionsGuard.IsPending);
+
+            EditorSettings.enterPlayModeOptions = EnterPlayModeOptions.DisableDomainReload;
+            if (!EditorSettings.enterPlayModeOptionsEnabled)
+                EditorSettings.enterPlayModeOptionsEnabled = true;
+            AssetDatabase.SaveAssets();
+            string userSettings = File.ReadAllText(SettingsPath);
+            PlayModeOptionsGuard.RestoreIfIdle();
+
+            Assert.IsTrue(EditorSettings.enterPlayModeOptionsEnabled);
+            Assert.AreEqual(EnterPlayModeOptions.DisableDomainReload, EditorSettings.enterPlayModeOptions);
+            Assert.AreEqual(userSettings, File.ReadAllText(SettingsPath));
+        }
+
+        [Test]
+        public void Restore_AfterAssetsWereSavedWithTemporaryValues_WritesOriginalsToDisk()
+        {
+            string original = SaveTemporaryOptions();
 
             PlayModeOptionsGuard.Restore();
 
             Assert.IsFalse(PlayModeOptionsGuard.IsPending);
-            string onDisk = File.ReadAllText(SettingsPath);
-            StringAssert.Contains("m_EnterPlayModeOptionsEnabled: 0", onDisk);
-            StringAssert.Contains("m_EnterPlayModeOptions: 0", onDisk);
+            Assert.AreEqual(original, File.ReadAllText(SettingsPath));
             Assert.IsFalse(EditorSettings.enterPlayModeOptionsEnabled);
             Assert.AreEqual(EnterPlayModeOptions.None, EditorSettings.enterPlayModeOptions);
         }
