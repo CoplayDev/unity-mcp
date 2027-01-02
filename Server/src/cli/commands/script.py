@@ -10,6 +10,7 @@ from cli.utils.output import format_output, print_read_output, print_error, prin
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.parsers import parse_json_list_or_exit
 from cli.utils.confirmation import confirm_destructive_action
+from utils.script_paths import script_directory
 
 
 def _name_and_folder(path: str) -> tuple[str, str]:
@@ -17,7 +18,7 @@ def _name_and_folder(path: str) -> tuple[str, str]:
     parts = path.replace("\\", "/").rsplit("/", 1)
     filename = parts[-1]
     directory = parts[0] if len(parts) > 1 else "Assets"
-    return (filename[:-3] if filename.endswith(".cs") else filename), directory
+    return (filename[:-3] if filename.endswith(".cs") else filename), script_directory(directory)
 
 
 @click.group()
